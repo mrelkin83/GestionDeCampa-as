@@ -454,6 +454,83 @@ $salir = $app->handle(Request::create('POST', '/logout', [], ['_token' => Sessio
 comprobar('salir cierra la sesion', Session::usuarioId() === null, json_encode(Session::usuarioId()));
 comprobar('y devuelve a la entrada', ($salir->headers()['Location'] ?? '') === '/login');
 
+echo "=== 7. PWA de testigos ===\n";
+
+$_SESSION = [];
+
+$pantallas = ['/testigos', '/testigos/acta', '/testigos/pendientes', '/testigos/perfil'];
+$fallosPwa = [];
+
+foreach ($pantallas as $ruta) {
+    $respuesta = $app->handle(Request::create('GET', $ruta, [], [], $html));
+
+    if ($respuesta->status() !== 200 || !str_contains($respuesta->content(), 'testigos.js')) {
+        $fallosPwa[] = $ruta . ' (' . $respuesta->status() . ')';
+    }
+}
+
+comprobar('las cuatro pantallas de la PWA responden sin sesion de navegador', $fallosPwa === [],
+    implode(', ', $fallosPwa));
+
+$manifiesto = $app->handle(Request::create('GET', '/testigos/manifest.webmanifest', [], [], $html));
+$m = $manifiesto->decoded();
+
+comprobar('el manifiesto se sirve con su tipo propio',
+    str_contains($manifiesto->headers()['Content-Type'] ?? '', 'application/manifest+json'));
+comprobar('declara alcance e inicio en /testigos/', ($m['scope'] ?? null) === '/testigos/'
+    && ($m['start_url'] ?? null) === '/testigos/', json_encode($m['scope'] ?? null));
+comprobar('es instalable: display standalone y ocho iconos', ($m['display'] ?? null) === 'standalone'
+    && count($m['icons'] ?? []) === 8, json_encode(count($m['icons'] ?? [])));
+
+$iconosEnDisco = glob($base . '/assets/icons/icon-*.png') ?: [];
+comprobar('los iconos existen en disco', count($iconosEnDisco) === 8, (string) count($iconosEnDisco));
+
+$sw = $app->handle(Request::create('GET', '/testigos/sw.js', [], [], $html));
+comprobar('el trabajador de servicio se sirve como JavaScript',
+    str_contains($sw->headers()['Content-Type'] ?? '', 'javascript'));
+comprobar('con alcance /testigos/ y sin cache',
+    ($sw->headers()['Service-Worker-Allowed'] ?? '') === '/testigos/'
+    && str_contains($sw->headers()['Cache-Control'] ?? '', 'no-store'));
+comprobar('la version del cache se sustituye en el script',
+    !str_contains($sw->content(), '__VERSION__') && str_contains($sw->content(), 'testigos-'));
+comprobar('la API nunca se cachea en el trabajador de servicio',
+    str_contains($sw->content(), "indexOf('/api/')"));
+
+$mesasSinToken = $app->handle(Request::create('GET', '/testigos/mis-mesas', [], [], $html));
+comprobar('mis-mesas exige token portador', $mesasSinToken->status() === 401,
+    (string) $mesasSinToken->status());
+
+// Un testigo con zona asignada ve las mesas de los puestos de su zona.
+$zona = \App\Models\ZonaElectoral::create([
+    'codigo' => '25001001', 'municipio_id' => $mpio->getKey(),
+    'tipo' => 'comuna', 'nombre' => 'Comuna 1', 'numero' => 1,
+]);
+$puesto = \App\Models\PuestoVotacion::create([
+    'codigo' => 'PV-001', 'municipio_id' => $mpio->getKey(),
+    'zona_electoral_id' => $zona->getKey(), 'nombre' => 'Colegio Nacional',
+    'direccion' => 'Calle 1', 'numero_mesas' => 2,
+]);
+\App\Models\Mesa::create(['numero' => '001', 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 350]);
+\App\Models\Mesa::create(['numero' => '002', 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 350]);
+
+$rolTestigo = Role::where('name', 'testigo')->first();
+$testigo = crearUsuario($rolTestigo, 'testigo@plataforma.test', '4444444444');
+$testigo->campanas()->attach($campana->getKey(), [
+    'role_id' => $rolTestigo->getKey(), 'is_active' => 1, 'zona_electoral_id' => $zona->getKey(),
+]);
+
+$tokenTestigo = \App\Core\Auth::createToken($testigo, 'pwa');
+$misMesas = $app->handle(Request::create('GET', '/testigos/mis-mesas', [], [], [
+    'Accept' => 'application/json', 'Authorization' => 'Bearer ' . $tokenTestigo,
+]));
+
+comprobar('con token, mis-mesas responde 200', $misMesas->status() === 200, $misMesas->content());
+comprobar('y trae las dos mesas de la zona asignada',
+    count($misMesas->decoded()['data'] ?? []) === 2,
+    json_encode(count($misMesas->decoded()['data'] ?? [])));
+comprobar('cada mesa viene con su puesto y municipio',
+    ($misMesas->decoded()['data'][0]['puesto'] ?? null) === 'Colegio Nacional');
+
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 
 exit($falla === 0 ? 0 : 1);

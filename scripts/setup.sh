@@ -1,119 +1,61 @@
-#!/bin/bash
+#!/usr/bin/env bash
+#
+# Puesta en marcha de la plataforma.
+#
+# Sustituye al script del stack anterior, que levantaba cinco
+# aplicaciones con Docker, PostgreSQL y Redis. Ahora hace falta PHP 8.2 o
+# superior y MySQL 8; nada mas.
+#
+#   bash scripts/setup.sh
+#
+set -euo pipefail
 
-# Script de setup inicial para Plataforma Electoral Colombia
-# Ejecutar después de clonar el repositorio
+cd "$(dirname "$0")/.."
 
-set -e  # Exit on error
+echo "==> Comprobando requisitos"
+command -v php >/dev/null || { echo "Falta PHP 8.2 o superior."; exit 1; }
+command -v mysql >/dev/null || echo "Aviso: no se encontro el cliente de mysql; crea la base a mano."
 
-echo "🚀 Plataforma Electoral Colombia - Setup Inicial"
-echo "================================================"
-echo ""
+php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' || { echo "Se necesita PHP 8.2 o superior."; exit 1; }
 
-# Colores
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-RED='\033[0;31m'
-NC='\033[0m' # No Color
+for extension in pdo_mysql mbstring json curl gd; do
+    php -m | grep -qi "^${extension}$" || echo "Aviso: falta la extension de PHP '${extension}'."
+done
 
-# Verificar requisitos
-echo "📋 Verificando requisitos..."
-
-# Docker
-if ! command -v docker &> /dev/null; then
-    echo -e "${RED}❌ Docker no está instalado${NC}"
-    exit 1
-fi
-echo -e "${GREEN}✅ Docker instalado${NC}"
-
-# Docker Compose
-if ! command -v docker-compose &> /dev/null; then
-    echo -e "${RED}❌ Docker Compose no está instalado${NC}"
-    exit 1
-fi
-echo -e "${GREEN}✅ Docker Compose instalado${NC}"
-
-echo ""
-echo "🔧 Configurando entorno..."
-
-# Copiar archivos de entorno si no existen
-if [ ! -f "backend-core/.env" ]; then
-    echo "📝 Creando archivo .env para backend-core..."
-    cp backend-core/.env.example backend-core/.env
-    echo -e "${YELLOW}⚠️  Recuerda configurar las variables de entorno en backend-core/.env${NC}"
+echo "==> Configuracion"
+if [ ! -f .env ]; then
+    cp .env.example .env
+    echo "    .env creado desde el ejemplo: ajusta las credenciales de MySQL."
 fi
 
-if [ ! -f "frontend-web/.env" ]; then
-    echo "📝 Creando archivo .env para frontend-web..."
-    cp frontend-web/.env.example frontend-web/.env 2>/dev/null || echo "VITE_API_URL=http://localhost:8000/api" > frontend-web/.env
-    echo -e "${YELLOW}⚠️  Recuerda configurar las variables de entorno en frontend-web/.env${NC}"
+echo "==> Base de datos"
+DB_NAME="$(grep -E '^DB_DATABASE=' .env | cut -d= -f2-)"
+DB_USER="$(grep -E '^DB_USERNAME=' .env | cut -d= -f2-)"
+
+if command -v mysql >/dev/null; then
+    mysql -u "${DB_USER}" -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+    mysql -u "${DB_USER}" "${DB_NAME}" < database/schema.sql
+    mysql -u "${DB_USER}" "${DB_NAME}" < database/seeds/01_roles_permissions.sql
+    echo "    Esquema y semillas aplicados."
 fi
 
-echo ""
-echo "🐳 Iniciando contenedores Docker..."
-docker-compose up -d postgres redis
-
-echo ""
-echo "⏳ Esperando a que PostgreSQL esté listo..."
-sleep 10
-
-echo ""
-echo "📦 Instalando dependencias del backend..."
-cd backend-core
-if command -v composer &> /dev/null; then
-    composer install --no-interaction
+echo "==> Dependencias de PHP (dompdf y PhpSpreadsheet, para los reportes)"
+if command -v composer >/dev/null; then
+    composer install --no-dev --no-interaction
 else
-    echo -e "${YELLOW}⚠️  Composer no encontrado, saltando instalación de dependencias PHP${NC}"
+    echo "    Composer no esta instalado. La aplicacion arranca igual;"
+    echo "    sin vendor/ solo dejan de funcionar los reportes en PDF y Excel."
 fi
 
-echo ""
-echo "🔑 Generando application key..."
-php artisan key:generate || echo -e "${YELLOW}⚠️  No se pudo generar la key${NC}"
+echo "==> Permisos de escritura"
+mkdir -p storage/{logs,cache,uploads,reportes}
+chmod -R 775 storage 2>/dev/null || true
 
-echo ""
-echo "🗄️  Ejecutando migraciones..."
-php artisan migrate --force || echo -e "${YELLOW}⚠️  Error en migraciones${NC}"
-
-echo ""
-echo "🌱 Ejecutando seeders..."
-php artisan db:seed || echo -e "${YELLOW}⚠️  Error en seeders${NC}"
-
-echo ""
-echo "🔗 Creando storage link..."
-php artisan storage:link || echo -e "${YELLOW}⚠️  Error creando storage link${NC}"
-
-cd ..
-
-echo ""
-echo "📦 Instalando dependencias del frontend..."
-cd frontend-web
-if command -v npm &> /dev/null; then
-    npm install
-else
-    echo -e "${YELLOW}⚠️  npm no encontrado, saltando instalación de dependencias frontend${NC}"
-fi
-cd ..
-
-echo ""
-echo "✅ Setup completado!"
-echo ""
-echo "📝 Próximos pasos:"
-echo ""
-echo "1. Configurar variables de entorno:"
-echo "   - backend-core/.env (Twilio, AWS SES, WhatsApp)"
-echo "   - frontend-web/.env (API URL)"
-echo ""
-echo "2. Importar datos:"
-echo "   cd backend-core"
-echo "   php artisan import:censo archivo.xlsx --user_id=1"
-echo ""
-echo "3. Iniciar servicios:"
-echo "   Backend:  cd backend-core && php artisan serve"
-echo "   Frontend: cd frontend-web && npm run dev"
-echo "   Workers:  cd backend-core && php artisan queue:work"
-echo ""
-echo "4. Acceder a:"
-echo "   Frontend: http://localhost:3000"
-echo "   Backend:  http://localhost:8000"
-echo "   API Docs: http://localhost:8000/api/health"
-echo ""
-echo "🎉 ¡Listo para comenzar!"
+echo
+echo "Listo. Para levantar el servidor de desarrollo:"
+echo "    php -S localhost:8000"
+echo
+echo "Y en otra terminal, el proceso trabajador de la cola:"
+echo "    php scripts/worker.php"
+echo
+echo "Si vas a editar las vistas, recompila el CSS con:  npm install && npm run css"

@@ -544,6 +544,83 @@ demás modelos acotados por campaña sí lo traían; en el CRM el filtro se
 escribía a mano en el controlador. Ahora está donde corresponde y lo usan
 las dos superficies.
 
+### Fase 8 — PWA de testigos. **Completada y verificada**
+
+`TestigoWebController`, el layout y las cinco plantillas de
+`views/pages/testigos/`, `assets/js/testigos.js`, el trabajador de
+servicio `assets/js/testigos-sw.js` y los ocho iconos de
+`assets/icons/`. Se prueba junto con la interfaz web: **64 de 64 pruebas
+correctas** entre las dos.
+
+Es una aplicación instalable servida por el mismo PHP, en `/testigos/`.
+Cuatro pantallas —mis mesas, capturar acta, pendientes de enviar y
+cuenta—, pensadas para un teléfono con una mano: navegación abajo,
+objetivos grandes, teclado numérico y el estado de la red siempre visible,
+que es el dato que más importa en un puesto de votación.
+
+**Lo esencial del día D es que un acta no se pierda.** Todo lo que el
+testigo escribe se guarda primero en IndexedDB y solo después se intenta
+enviar: sin cobertura, el acta espera en la cola y sale en cuanto vuelva
+la red. Es el criterio que tenía el `SyncService` de la PWA anterior, sin
+framework. Las actas se envían de una en una y en orden, porque el
+servidor versiona cada reporte y mandarlas en paralelo mezclaría las
+versiones. Un error de datos —un 422— no se reintenta a ciegas: se queda
+en la cola con su motivo a la vista del testigo.
+
+El trabajador de servicio guarda el armazón de la aplicación al instalar y
+**nunca cachea la API**: en un preconteo, un resultado viejo es peor que
+ninguno. Se sirve desde una ruta de PHP y no como archivo estático porque
+su alcance es el directorio desde el que responde, y la versión del caché
+sale de la fecha del archivo, de modo que un despliegue nuevo invalida el
+anterior sin que nadie borre nada a mano.
+
+**Con esto se cierra la decisión 3 del plan:** la app de Android queda
+absorbida. Un testigo instala esto desde el navegador, así que no hay
+build nativo que firmar, ni credenciales de EAS, ni tienda que atender, ni
+mapa nativo de Google que configurar.
+
+### Fase 10 — Suite de pruebas. **Completada**
+
+Diez suites, **756 pruebas, todas correctas**, que cubren las dos
+superficies: los 112 endpoints de la API, las 19 páginas de la interfaz
+web, la PWA, la cola y el proceso trabajador. Son pruebas de integración
+de extremo a extremo contra MySQL real —no dobles de base de datos—, cada
+una en su propio proceso para que no compartan estado estático, y cada una
+limpia las tablas que toca, así que son repetibles en cualquier orden.
+
+Equivalen a los 147 + 18 + 57 tests del sistema anterior y cubren, además,
+lo que aquel no probaba: los webhooks de los tres proveedores, el
+aislamiento entre campañas en cada endpoint, los topes legales del CNE y
+los comportamientos del original que se conservan a propósito —fijados en
+una prueba cada uno, para que nadie los "arregle" por descuido.
+
+### Fase 11 — Retiro de las aplicaciones antiguas. **Completada**
+
+Salen del repositorio las cinco aplicaciones migradas —`backend-core`,
+`backend-diad`, `frontend-web`, `pwa-testigos` y `app-movil-testigos`—
+junto con lo que solo existía para sostenerlas: el bootstrap de esquemas
+de PostgreSQL (`database/init/`), los dos `docker-compose` que orquestaban
+los cinco servicios con PostgreSQL y Redis, y los scripts de despliegue,
+instalación, pruebas y build de Android. **411 archivos.**
+
+El historial de git las conserva íntegras: `git show 510a0e1` es el último
+commit en que existían.
+
+`scripts/setup.sh` se reescribe para el stack nuevo: comprueba PHP 8.2 y
+sus extensiones, crea la base, aplica el esquema y las semillas, instala
+las dos dependencias de Composer y prepara los permisos de `storage`.
+Donde antes hacían falta Docker, PostgreSQL, Redis, Node y cinco procesos,
+ahora hacen falta PHP y MySQL.
+
+Tailwind pasa a ser dependencia del propio proyecto (`npm install` en la
+raíz), porque el CLI vivía en `frontend-web/node_modules`. **El despliegue
+no necesita Node**: el CSS compilado va versionado y solo hay que
+recompilarlo si se editan las vistas.
+
+Nota: los directorios retirados pueden seguir en disco con sus
+`node_modules` y `vendor` locales, que nunca estuvieron versionados. Se
+pueden borrar a mano cuando se quiera; el repositorio ya está limpio.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -561,11 +638,11 @@ php tests/run.php
 # OK  Preconteo del dia D               81 pruebas
 # OK  Analitica y reportes              81 pruebas
 # OK  Cola y proceso trabajador         46 pruebas
-# OK  Interfaz web                      51 pruebas
-# TOTAL: 743 correctas, 0 fallidas
+# OK  Interfaz web                      64 pruebas
+# TOTAL: 756 correctas, 0 fallidas
 ```
 
-### Fases pendientes
+### Estado de las fases
 
 | Fase | Contenido | Estado |
 |---|---|---|
@@ -573,10 +650,10 @@ php tests/run.php
 | 5 | **Completada**: los 17 controladores y los 112 endpoints | Hecha |
 | 6 | **Completada**: los 6 servicios, con el transporte real de los tres proveedores | Hecha |
 | 7 | **Completada**: 19 páginas y 7 componentes en plantillas PHP + Tailwind + JS vanilla | Hecha |
-| 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
+| 8 | **Completada**: PWA instalable en /testigos/, con la app Android absorbida | Hecha |
 | 9 | **Completada**: SSE del preconteo y proceso trabajador de la cola | Hecha |
-| 10 | Suite de tests (equivalente a los 147 + 18 + 57 actuales) | Pendiente |
-| 11 | Retiro de las 5 aplicaciones antiguas | Pendiente |
+| 10 | **Completada**: 10 suites, 756 pruebas de integracion | Hecha |
+| 11 | **Completada**: 411 archivos retirados del repositorio | Hecha |
 
 ---
 
@@ -635,7 +712,7 @@ es un rediseño; se dejan registradas para que sean decisión de producto.
 
 ---
 
-## 7. Cómo levantar lo que ya existe
+## 7. Cómo levantar la plataforma
 
 ```bash
 # 1. Base de datos
@@ -656,5 +733,44 @@ curl http://localhost:8000/api/health
 php tests/run.php
 ```
 
-`vendor/` todavía no es necesario: el autoloader propio cubre todo el código
-actual. Hará falta `composer install` al llegar a la fase 6 (reportes PDF/Excel).
+O de una sola vez, con el script de puesta en marcha:
+
+```bash
+bash scripts/setup.sh
+```
+
+Y en otra terminal, el proceso trabajador que entrega los mensajes de la
+cola:
+
+```bash
+php scripts/worker.php
+# o, en hosting sin procesos persistentes, desde cron cada minuto:
+# php scripts/worker.php --una-pasada
+```
+
+### Qué hace falta instalado
+
+| | Antes | Ahora |
+|---|---|---|
+| Lenguajes | PHP 8.2, Node 20 | PHP 8.2 |
+| Bases de datos | PostgreSQL + PostGIS, Redis | MySQL 8 |
+| Procesos | 5 servicios con Docker | 1 servidor web + 1 trabajador |
+| Dependencias | 4 árboles de `node_modules` + Composer | 2 librerías de Composer |
+
+`vendor/` solo aporta `dompdf` y `PhpSpreadsheet`, para los reportes en PDF
+y Excel. La aplicación arranca sin él —el autoloader propio cubre todo el
+código del proyecto— y en ese caso el reporte lo dice en su mensaje de
+error en lugar de quedar colgado.
+
+Node solo hace falta para recompilar el CSS si se editan las vistas
+(`npm install && npm run css`); el compilado va versionado, así que
+desplegar no lo necesita.
+
+### Las dos superficies
+
+| Dirección | Qué es | Autenticación |
+|---|---|---|
+| `/` | Interfaz web de la campaña, 19 páginas | Sesión con cookie |
+| `/testigos/` | PWA instalable de testigos | Token portador, funciona sin red |
+| `/api/*` | 112 endpoints | Token portador compatible con Sanctum |
+

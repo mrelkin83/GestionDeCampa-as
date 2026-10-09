@@ -20,6 +20,7 @@ use App\Controllers\Web\DashboardWebController;
 use App\Controllers\Web\EventoWebController;
 use App\Controllers\Web\FinanzasWebController;
 use App\Controllers\Web\SegmentoWebController;
+use App\Controllers\Web\TestigoWebController;
 use App\Controllers\Web\VotanteWebController;
 use App\Core\Request;
 use App\Core\Response;
@@ -118,6 +119,22 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
     $router->post('/perfil/clave', [CuentaWebController::class, 'cambiarClave']);
     $router->get('/configuracion', [CuentaWebController::class, 'configuracion']);
 });
+
+/*
+|----------------------------------------------------------------------
+| PWA de testigos
+|----------------------------------------------------------------------
+| No pasa por la sesion de la interfaz web: la aplicacion se autentica
+| con token portador contra la API y tiene que poder abrir sin red. El
+| trabajador de servicio se sirve desde /testigos/ porque su alcance es
+| el directorio desde el que responde.
+*/
+$router->get('/testigos/manifest.webmanifest', [TestigoWebController::class, 'manifiesto']);
+$router->get('/testigos/sw.js', [TestigoWebController::class, 'serviceWorker']);
+$router->get('/testigos/mis-mesas', [TestigoWebController::class, 'misMesas'])
+    ->middleware('auth', 'active');
+$router->get('/testigos', [TestigoWebController::class, 'pantalla']);
+$router->get('/testigos/{vista?}', [TestigoWebController::class, 'pantalla']);
 
 /*
 |----------------------------------------------------------------------
