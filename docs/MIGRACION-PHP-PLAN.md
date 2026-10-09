@@ -59,7 +59,7 @@ app/
     Autoloader, Env, Config, App, Router, Route, PendingGroup,
     Request, Response, Middleware, Controller,
     Database, QueryBuilder, Expression, Model, Relations/*,
-    Auth, Hash, Validator, View, Dates, Logger, ExceptionHandler
+    Auth, Hash, Validator, View, Dates, Logger, ExceptionHandler, Queue
   Middleware/          <- auth, active, role, permission, campana, throttle, cors
   Models/
   Controllers/{Api,Web}/
@@ -262,6 +262,77 @@ Dos divisiones por cero que el original no comprobaba: un tope legal en
 cero hacía fallar con un 500 las estadísticas de donaciones y de gastos, y
 también el recálculo de alertas. Ahora el porcentaje se informa como 0.
 
+### Fase 4-5 — Comunicaciones y webhooks. **Completada y verificada**
+
+Modelos `ComunicacionTemplate`, `CampanaComunicacion` y `Mensaje`;
+`ComunicacionService`; `ComunicacionController` con las 19 rutas de
+`/api/comunicacion/*` y `WebhookController` con las 3 públicas de
+`/api/webhooks/*`. **110 de 110 pruebas correctas.**
+
+**Dónde termina esta fase.** Al enviar, los mensajes se crean en estado
+`pendiente` con su contenido ya personalizado y su trabajo encolado en la
+tabla `jobs`. Quien los entrega a Twilio, SES o WhatsApp son los servicios
+de proveedor (fase 6) y el proceso trabajador (fase 9). Lo que sí funciona
+de extremo a extremo es todo lo demás: plantillas, audiencias, variables,
+materialización de los mensajes, acuses de los proveedores y cifras del
+envío.
+
+Añadido en el núcleo: **`Queue`**, la cola sobre la tabla `jobs` que
+sustituye a la de Laravel y a la de `bull`. Un trabajo es una fila con su
+cola, su carga útil en JSON —legible con SQL, sin deserializar objetos de
+PHP— y el momento desde el que puede ejecutarse. Los envíos masivos salen
+escalonados a diez por segundo, como hacía el trabajo anterior.
+
+Un cambio de esquema, el primero desde la fase 2:
+
+- **`mensajes.campana_comunicacion_id` pasa a admitir nulos.** Un mensaje
+  individual no pertenece a ningún envío masivo, pero la columna era
+  `NOT NULL` con clave ajena y `enviarMensajeIndividual()` insertaba nulo:
+  **ese endpoint fallaba siempre**. Ahora los mensajes individuales existen,
+  y su campaña se deduce del votante, que es de donde cuelgan.
+
+Cuatro defectos del original que esta fase resuelve porque sin ellos el
+módulo no funciona:
+
+- **Los eventos de apertura y click escribían en `estado` valores que el
+  `ENUM` no admite** (`abierto`, `click`, `queja`), de modo que el trabajo
+  que procesaba los acuses fallaba en cada apertura y en cada click. Ahora
+  la apertura y el click no son estados de entrega: sellan `fecha_apertura`
+  y `fecha_click` y suman en `numero_aperturas` y `numero_clicks`, columnas
+  que ya existían sin usarse. Una queja por correo no deseado tampoco es un
+  rebote —el mensaje sí llegó—, así que se registra sin tocar el estado.
+- **El envío se podía relanzar.** El guardia comprobaba el estado `enviada`,
+  que el `ENUM` nunca tuvo: un envío ya `completada` se podía mandar otra
+  vez y duplicar los mensajes, y el coste, sin un solo aviso.
+- **`fecha_completada` no es una columna.** Al cerrar el envío se escribía
+  ese nombre y se descartaba en silencio; la columna real es
+  `fecha_fin_envio`.
+- **La tasa de clicks se leía de una propiedad que no existe** y las
+  estadísticas la publicaban como nula. No hay columna donde guardarla, así
+  que se calcula al pedirla.
+
+Y tres decisiones menores, todas en el mismo sentido:
+
+- **El borrado de plantillas es lógico.** La tabla ya traía `deleted_at`,
+  pero el modelo no la usaba: borrar una plantilla la destruía y, por la
+  clave ajena, dejaba en nulo el `template_id` de los envíos ya hechos con
+  ella, perdiendo el rastro de con qué se escribió cada uno.
+- **El historial de mensajes filtra por la campaña del votante**, no por la
+  del envío masivo, así que ahora incluye también los individuales —que es
+  justo lo que la vista de historial decía necesitar.
+- **El buscador del historial funciona.** El cliente ya enviaba `search` y
+  el original lo ignoraba.
+
+Endurecimientos: la plantilla y el segmento de un envío tienen que ser de
+la misma campaña (si no, se podía leer el contenido y la audiencia de otra),
+y el canal `multiple` se rechaza aunque el `ENUM` lo tenga, porque ningún
+camino sabe enviar por él.
+
+Las tres firmas de webhook se validan sin SDK y fallan cerradas: HMAC-SHA1
+sobre URL y parámetros en Twilio, verificación del certificado X.509 del
+sobre SNS en SES —con la descarga restringida a hosts oficiales de AWS— y
+HMAC-SHA256 del cuerpo crudo en WhatsApp.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -275,16 +346,17 @@ php tests/run.php
 # OK  CRM de votantes y segmentos       75 pruebas
 # OK  Campanas y eventos                98 pruebas
 # OK  Finanzas: donantes, donaciones y gastos  113 pruebas
-# TOTAL: 374 correctas, 0 fallidas
+# OK  Comunicaciones y webhooks        110 pruebas
+# TOTAL: 484 correctas, 0 fallidas
 ```
 
 ### Fases pendientes
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 4 | 14 modelos restantes (de 35; hechos 21) | Pendiente |
-| 5 | 5 controladores de API restantes (40 endpoints de los ~111) | Pendiente |
-| 6 | 6 servicios (Analytics, Reportes, Agregados, SES, Twilio, WhatsApp) | Pendiente |
+| 4 | 11 modelos restantes (de 35; hechos 24) | Pendiente |
+| 5 | 3 controladores de API restantes (18 endpoints de los ~111) | Pendiente |
+| 6 | 5 servicios (Analytics, Reportes, Agregados, y el transporte real de SES/Twilio/WhatsApp) | Pendiente |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
 | 9 | Preconteo en vivo por SSE + proceso trabajador de la cola | Pendiente |

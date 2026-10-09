@@ -63,7 +63,7 @@ echo "=== 2. Escritura, hashing y serializacion ===\n";
 
 // Limpieza de una corrida anterior.
 $db->exec('SET FOREIGN_KEY_CHECKS = 0');
-foreach (['donaciones', 'donantes', 'gastos', 'topes_legales', 'eventos_asistencia', 'eventos', 'personal_access_tokens', 'campana_user', 'users'] as $tabla) {
+foreach (['jobs', 'mensajes', 'campanas_comunicacion', 'templates_comunicacion', 'donaciones', 'donantes', 'gastos', 'topes_legales', 'eventos_asistencia', 'eventos', 'personal_access_tokens', 'campana_user', 'users'] as $tabla) {
     $db->affectingStatement("DELETE FROM {$tabla}");
 }
 $db->exec('SET FOREIGN_KEY_CHECKS = 1');

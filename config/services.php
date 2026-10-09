@@ -32,6 +32,8 @@ return [
         'access_token' => Env::get('WHATSAPP_ACCESS_TOKEN'),
         // Token que Meta envia en la verificacion del webhook (hub.verify_token).
         'verify_token' => Env::get('WHATSAPP_VERIFY_TOKEN'),
+        // Secreto de la app de Meta: firma X-Hub-Signature-256 del webhook.
+        'app_secret' => Env::get('WHATSAPP_APP_SECRET'),
         'api_version' => Env::get('WHATSAPP_API_VERSION', 'v21.0'),
     ],
 

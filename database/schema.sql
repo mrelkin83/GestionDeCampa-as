@@ -726,7 +726,11 @@ CREATE TABLE IF NOT EXISTS `campanas_comunicacion` (
 
 CREATE TABLE IF NOT EXISTS `mensajes` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `campana_comunicacion_id` BIGINT UNSIGNED NOT NULL,
+    -- Nulo en los mensajes individuales: no pertenecen a ninguna campana
+    -- de comunicacion masiva. El original la declaraba NOT NULL y
+    -- enviarMensajeIndividual() insertaba null, asi que ese endpoint
+    -- fallaba siempre contra la clave ajena.
+    `campana_comunicacion_id` BIGINT UNSIGNED NULL,
     `votante_id` BIGINT UNSIGNED NOT NULL,
     `canal` ENUM('sms', 'email', 'whatsapp') NOT NULL,
     `destinatario` VARCHAR(255) NOT NULL COMMENT 'Numero o correo',

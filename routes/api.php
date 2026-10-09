@@ -14,6 +14,7 @@ declare(strict_types=1);
 
 use App\Controllers\Api\AuthController;
 use App\Controllers\Api\CampanaController;
+use App\Controllers\Api\ComunicacionController;
 use App\Controllers\Api\DepartamentoController;
 use App\Controllers\Api\DonacionController;
 use App\Controllers\Api\DonanteController;
@@ -24,6 +25,7 @@ use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\RoleController;
 use App\Controllers\Api\SegmentoController;
 use App\Controllers\Api\VotanteController;
+use App\Controllers\Api\WebhookController;
 use App\Core\Dates;
 use App\Core\Response;
 use App\Core\Router;
@@ -198,7 +200,61 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('role:admin_campana,super_admin');
         $router->post('/gastos/{id}/reportar-cne', [GastoController::class, 'reportarCNE'])
             ->middleware('role:admin_campana,super_admin');
+        /*
+        |--------------------------------------------------------------
+        | Comunicacion - Plantillas
+        |--------------------------------------------------------------
+        */
+        $router->get('/comunicacion/templates', [ComunicacionController::class, 'indexTemplates']);
+        $router->post('/comunicacion/templates', [ComunicacionController::class, 'storeTemplate']);
+        $router->get('/comunicacion/templates/{id}', [ComunicacionController::class, 'showTemplate']);
+        $router->put('/comunicacion/templates/{id}', [ComunicacionController::class, 'updateTemplate']);
+        $router->delete('/comunicacion/templates/{id}', [ComunicacionController::class, 'destroyTemplate']);
+        $router->get('/comunicacion/templates/{id}/preview/{votanteId}', [ComunicacionController::class, 'previewTemplate']);
 
+        /*
+        |--------------------------------------------------------------
+        | Comunicacion - Envios masivos
+        |--------------------------------------------------------------
+        | Enviar, programar y cancelar son acciones de direccion de
+        | campana: mueven dinero y llegan a miles de personas.
+        */
+        $router->get('/comunicacion/campanas', [ComunicacionController::class, 'indexCampanas']);
+        $router->post('/comunicacion/campanas', [ComunicacionController::class, 'storeCampana']);
+        $router->get('/comunicacion/campanas/{id}', [ComunicacionController::class, 'showCampana']);
+        $router->put('/comunicacion/campanas/{id}', [ComunicacionController::class, 'updateCampana']);
+        $router->delete('/comunicacion/campanas/{id}', [ComunicacionController::class, 'destroyCampana']);
+        $router->get('/comunicacion/campanas/{id}/estadisticas', [ComunicacionController::class, 'estadisticasCampana']);
+        $router->post('/comunicacion/campanas/{id}/enviar', [ComunicacionController::class, 'enviarCampana'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/comunicacion/campanas/{id}/programar', [ComunicacionController::class, 'programarCampana'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/comunicacion/campanas/{id}/cancelar', [ComunicacionController::class, 'cancelarCampana'])
+            ->middleware('role:admin_campana,super_admin');
 
+        /*
+        |--------------------------------------------------------------
+        | Comunicacion - Mensajes
+        |--------------------------------------------------------------
+        */
+        $router->get('/comunicacion/mensajes', [ComunicacionController::class, 'indexMensajes']);
+        // '/individual' antes de '/{id}', por el orden de resolucion.
+        $router->post('/comunicacion/mensajes/individual', [ComunicacionController::class, 'enviarMensajeIndividual']);
+        $router->get('/comunicacion/mensajes/{id}', [ComunicacionController::class, 'showMensaje']);
+        $router->post('/comunicacion/mensajes/{id}/reenviar', [ComunicacionController::class, 'reenviarMensaje']);
     });
+
+    /*
+    |------------------------------------------------------------------
+    | Webhooks de los proveedores de mensajeria (publico)
+    |------------------------------------------------------------------
+    | Los llama el proveedor, no un usuario, asi que no pasan por el
+    | middleware de autenticacion: cada uno se valida con la firma
+    | criptografica de su peticion y falla cerrado si no cuadra.
+    */
+    $router->post('/webhooks/twilio/sms', [WebhookController::class, 'twilioSMS']);
+    $router->post('/webhooks/ses/events', [WebhookController::class, 'sesEvents']);
+    // Meta verifica el webhook por GET y envia los eventos por POST.
+    $router->get('/webhooks/whatsapp/events', [WebhookController::class, 'whatsappEvents']);
+    $router->post('/webhooks/whatsapp/events', [WebhookController::class, 'whatsappEvents']);
 });

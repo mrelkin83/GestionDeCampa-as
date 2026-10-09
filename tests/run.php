@@ -20,6 +20,7 @@ $suites = [
     'CRM de votantes y segmentos' => __DIR__ . '/CrmVotantesTest.php',
     'Campanas y eventos' => __DIR__ . '/CampanasEventosTest.php',
     'Finanzas: donantes, donaciones y gastos' => __DIR__ . '/FinanzasTest.php',
+    'Comunicaciones y webhooks' => __DIR__ . '/ComunicacionTest.php',
 ];
 
 $php = PHP_BINARY;

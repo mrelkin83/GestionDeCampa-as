@@ -55,6 +55,8 @@ function comprobar(string $titulo, bool $ok, string $detalle = ''): void
 
 $db->exec('SET FOREIGN_KEY_CHECKS = 0');
 foreach ([
+    'jobs', 'mensajes', 'campanas_comunicacion', 'templates_comunicacion',
+    'eventos_asistencia', 'eventos', 'donaciones', 'donantes', 'gastos', 'topes_legales',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
     'campana_user', 'campanas', 'cargos_electorales',
     'personal_access_tokens', 'users',
