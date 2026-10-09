@@ -1,0 +1,1405 @@
+-- =====================================================================
+-- Plataforma de Gestion de Campanas Electorales
+-- Esquema de base de datos - MySQL 8.0+
+-- =====================================================================
+--
+-- Traduccion fiel del esquema anterior (21 migraciones de Laravel sobre
+-- PostgreSQL) a MySQL, incluidas las 7 migraciones de correccion
+-- posteriores, que aqui ya vienen aplicadas sobre la definicion final de
+-- cada tabla.
+--
+-- Diferencias deliberadas respecto al original, por motor:
+--
+--   * PostGIS -> soporte espacial nativo de MySQL 8. Las columnas
+--     geometricas se conservan (MULTIPOLYGON / POINT con SRID 4326), pero
+--     SIN indice espacial: MySQL exige que una columna con indice espacial
+--     sea NOT NULL y estas son opcionales. Las consultas de proximidad
+--     ("puestos cercanos") usan latitud/longitud, que existen como
+--     columnas DECIMAL indexables y es lo que ya consultaba la API.
+--
+--   * CHECK constraints de estado -> ENUM nativo de MySQL. El original
+--     termino con un CHECK sobre precount_records.estado que incluia
+--     'REPORTADA'; aqui ese valor ya forma parte del ENUM.
+--
+-- El orden de creacion respeta las dependencias de claves ajenas.
+-- Codificacion utf8mb4 en todo: los nombres colombianos llevan tildes y
+-- la letra n con virgulilla.
+-- =====================================================================
+
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+-- =====================================================================
+-- 1. Roles y permisos
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `roles` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `name` VARCHAR(50) NOT NULL COMMENT 'super_admin, admin_campana, coordinador, operador_call_center, testigo',
+    `display_name` VARCHAR(100) NOT NULL,
+    `description` TEXT NULL,
+    `permissions` JSON NULL COMMENT 'Arreglo de permisos, admite comodin modulo.*',
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `roles_name_unique` (`name`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `permissions` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `module` VARCHAR(50) NOT NULL COMMENT 'crm, electoral, communication, events, donations, diad',
+    `action` VARCHAR(50) NOT NULL COMMENT 'view, create, edit, delete, export',
+    `resource` VARCHAR(100) NOT NULL,
+    `name` VARCHAR(100) NOT NULL COMMENT 'crm.votantes.view',
+    `description` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `permissions_name_unique` (`name`),
+    KEY `permissions_module_action_index` (`module`, `action`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `role_permission` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `role_id` BIGINT UNSIGNED NOT NULL,
+    `permission_id` BIGINT UNSIGNED NOT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `role_permission_role_id_permission_id_unique` (`role_id`, `permission_id`),
+    KEY `role_permission_permission_id_foreign` (`permission_id`),
+    CONSTRAINT `role_permission_role_id_foreign`
+        FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `role_permission_permission_id_foreign`
+        FOREIGN KEY (`permission_id`) REFERENCES `permissions` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 2. Usuarios, sesiones y tokens
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `users` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `email` VARCHAR(255) NOT NULL,
+    `password` VARCHAR(255) NOT NULL COMMENT 'bcrypt; los hashes del sistema anterior siguen siendo validos',
+    `first_name` VARCHAR(100) NOT NULL,
+    `last_name` VARCHAR(100) NOT NULL,
+    `phone` VARCHAR(20) NULL,
+    `document_type` VARCHAR(10) NOT NULL DEFAULT 'CC' COMMENT 'CC, CE, TI, PAS',
+    `document_number` VARCHAR(20) NOT NULL,
+    `role_id` BIGINT UNSIGNED NOT NULL,
+    `avatar_url` VARCHAR(255) NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `email_verified_at` TIMESTAMP NULL DEFAULT NULL,
+    `last_login_at` TIMESTAMP NULL DEFAULT NULL,
+    `last_login_ip` VARCHAR(45) NULL,
+    `remember_token` VARCHAR(100) NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `users_email_unique` (`email`),
+    UNIQUE KEY `users_document_number_unique` (`document_number`),
+    KEY `users_is_active_index` (`is_active`),
+    KEY `users_role_id_foreign` (`role_id`),
+    CONSTRAINT `users_role_id_foreign`
+        FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `sessions` (
+    `id` VARCHAR(255) NOT NULL,
+    `user_id` BIGINT UNSIGNED NULL,
+    `ip_address` VARCHAR(45) NULL,
+    `user_agent` TEXT NULL,
+    `payload` LONGTEXT NOT NULL,
+    `last_activity` INT NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `sessions_user_id_index` (`user_id`),
+    KEY `sessions_last_activity_index` (`last_activity`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Tokens de API. Se guarda solo el hash SHA-256 del secreto; el texto
+-- plano del token nunca se persiste.
+CREATE TABLE IF NOT EXISTS `personal_access_tokens` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `tokenable_type` VARCHAR(255) NOT NULL,
+    `tokenable_id` BIGINT UNSIGNED NOT NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `token` VARCHAR(64) NOT NULL,
+    `abilities` TEXT NULL,
+    `last_used_at` TIMESTAMP NULL DEFAULT NULL,
+    `expires_at` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `personal_access_tokens_token_unique` (`token`),
+    KEY `personal_access_tokens_tokenable_type_tokenable_id_index` (`tokenable_type`, `tokenable_id`),
+    KEY `personal_access_tokens_expires_at_index` (`expires_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `password_reset_tokens` (
+    `email` VARCHAR(255) NOT NULL,
+    `token` VARCHAR(255) NOT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`email`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 3. Estructura electoral (division territorial y puestos de votacion)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `departamentos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `codigo` VARCHAR(2) NOT NULL COMMENT '05, 08, 11, 13...',
+    `nombre` VARCHAR(100) NOT NULL,
+    `nombre_oficial` VARCHAR(150) NULL,
+    `capital` VARCHAR(100) NULL,
+    `poblacion` INT NULL,
+    `area_km2` DECIMAL(10, 2) NULL,
+    `region` VARCHAR(50) NULL COMMENT 'Andina, Caribe, Pacifica, Orinoquia, Amazonia, Insular',
+    `geom` MULTIPOLYGON SRID 4326 NULL COMMENT 'Limite territorial',
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `departamentos_codigo_unique` (`codigo`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `municipios` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `codigo` VARCHAR(5) NOT NULL COMMENT 'departamento + municipio: 05001, 11001',
+    `codigo_departamento` VARCHAR(2) NOT NULL,
+    `codigo_municipio` VARCHAR(3) NOT NULL,
+    `nombre` VARCHAR(100) NOT NULL,
+    `nombre_oficial` VARCHAR(150) NULL,
+    `departamento_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` VARCHAR(20) NOT NULL DEFAULT 'municipio' COMMENT 'municipio, distrito, corregimiento_departamental',
+    `poblacion` INT NULL,
+    `area_km2` DECIMAL(10, 2) NULL,
+    `altitud` INT NULL COMMENT 'metros sobre el nivel del mar',
+    `geom` MULTIPOLYGON SRID 4326 NULL,
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `municipios_codigo_unique` (`codigo`),
+    KEY `municipios_codigo_departamento_index` (`codigo_departamento`),
+    KEY `municipios_departamento_id_index` (`departamento_id`),
+    CONSTRAINT `municipios_departamento_id_foreign`
+        FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `zonas_electorales` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `codigo` VARCHAR(10) NOT NULL,
+    `municipio_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` VARCHAR(20) NOT NULL COMMENT 'comuna, corregimiento, zona',
+    `nombre` VARCHAR(100) NOT NULL,
+    `numero` INT NULL,
+    `poblacion` INT NULL,
+    `geom` MULTIPOLYGON SRID 4326 NULL,
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `zonas_electorales_codigo_unique` (`codigo`),
+    KEY `zonas_electorales_municipio_id_index` (`municipio_id`),
+    KEY `zonas_electorales_tipo_index` (`tipo`),
+    CONSTRAINT `zonas_electorales_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `puestos_votacion` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `codigo` VARCHAR(15) NOT NULL COMMENT 'Codigo Registraduria',
+    `municipio_id` BIGINT UNSIGNED NOT NULL,
+    `zona_electoral_id` BIGINT UNSIGNED NULL,
+    `nombre` VARCHAR(200) NOT NULL,
+    `direccion` VARCHAR(255) NOT NULL,
+    `barrio` VARCHAR(100) NULL,
+    `tipo_ubicacion` VARCHAR(50) NULL COMMENT 'colegio, universidad, coliseo...',
+    `numero_mesas` INT NOT NULL DEFAULT 0,
+    `votantes_habilitados` INT NOT NULL DEFAULT 0,
+    `zona` VARCHAR(20) NULL COMMENT 'urbana, rural',
+    `latitud` DECIMAL(10, 7) NULL,
+    `longitud` DECIMAL(10, 7) NULL,
+    `location` POINT SRID 4326 NULL,
+    `accesibilidad_discapacitados` TINYINT(1) NOT NULL DEFAULT 0,
+    `transporte_publico` TINYINT(1) NOT NULL DEFAULT 0,
+    `parqueadero` TINYINT(1) NOT NULL DEFAULT 0,
+    `observaciones` TEXT NULL,
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `puestos_votacion_codigo_unique` (`codigo`),
+    KEY `puestos_votacion_municipio_id_index` (`municipio_id`),
+    KEY `puestos_votacion_zona_electoral_id_index` (`zona_electoral_id`),
+    KEY `puestos_votacion_zona_index` (`zona`),
+    -- Indice de apoyo para la busqueda de puestos cercanos, que filtra por
+    -- un recuadro de latitud/longitud antes de calcular distancias.
+    KEY `puestos_votacion_lat_lng_index` (`latitud`, `longitud`),
+    CONSTRAINT `puestos_votacion_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `puestos_votacion_zona_electoral_id_foreign`
+        FOREIGN KEY (`zona_electoral_id`) REFERENCES `zonas_electorales` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mesas` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `numero` VARCHAR(10) NOT NULL,
+    `puesto_votacion_id` BIGINT UNSIGNED NOT NULL,
+    `genero` VARCHAR(1) NULL COMMENT 'M, F, X (mixta)',
+    `votantes_habilitados` INT NOT NULL DEFAULT 0,
+    `numero_inicial` INT NULL,
+    `numero_final` INT NULL,
+    `es_especial` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'militar, carcelaria...',
+    `tipo_especial` VARCHAR(50) NULL,
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `mesas_puesto_votacion_id_numero_unique` (`puesto_votacion_id`, `numero`),
+    KEY `mesas_numero_index` (`numero`),
+    KEY `mesas_genero_index` (`genero`),
+    CONSTRAINT `mesas_puesto_votacion_id_foreign`
+        FOREIGN KEY (`puesto_votacion_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 4. Campanas electorales (multi-campana)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `cargos_electorales` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `nombre` VARCHAR(100) NOT NULL COMMENT 'Gobernador, Alcalde, Senador...',
+    `tipo_eleccion` VARCHAR(50) NOT NULL COMMENT 'territorial, legislativa, presidencial',
+    `nivel` VARCHAR(50) NOT NULL COMMENT 'nacional, departamental, municipal, local',
+    `descripcion` TEXT NULL,
+    `periodo_anos` INT NOT NULL DEFAULT 4,
+    `permite_reeleccion` TINYINT(1) NOT NULL DEFAULT 0,
+    `requisitos` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `cargos_electorales_tipo_eleccion_index` (`tipo_eleccion`),
+    KEY `cargos_electorales_nivel_index` (`nivel`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `campanas` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `nombre` VARCHAR(200) NOT NULL,
+    `slug` VARCHAR(200) NOT NULL,
+    `cargo_electoral_id` BIGINT UNSIGNED NOT NULL,
+    `fecha_eleccion` DATE NOT NULL,
+    `tipo_eleccion` VARCHAR(50) NOT NULL COMMENT 'primera_vuelta, segunda_vuelta, consulta',
+    `departamento_id` BIGINT UNSIGNED NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `candidato_nombre` VARCHAR(200) NOT NULL,
+    `candidato_documento` VARCHAR(20) NULL,
+    `partido_politico` VARCHAR(150) NULL,
+    `coalicion` VARCHAR(200) NULL,
+    `slogan` TEXT NULL,
+    `logo_url` VARCHAR(255) NULL,
+    `colores_campana` JSON NULL,
+    `tope_gastos` DECIMAL(15, 2) NULL COMMENT 'Tope legal CNE en COP',
+    `tope_donaciones_individuales` DECIMAL(15, 2) NULL,
+    `total_donaciones` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `total_gastos` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `estado` ENUM('planificacion', 'activa', 'finalizada', 'suspendida') NOT NULL DEFAULT 'planificacion',
+    `fecha_inicio` DATE NULL,
+    `fecha_fin` DATE NULL,
+    `votos_obtenidos` INT NULL,
+    `porcentaje_votos` DECIMAL(5, 2) NULL,
+    `resultado_ganador` TINYINT(1) NULL,
+    `configuracion` JSON NULL,
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `campanas_slug_unique` (`slug`),
+    KEY `campanas_fecha_eleccion_index` (`fecha_eleccion`),
+    KEY `campanas_estado_index` (`estado`),
+    KEY `campanas_cargo_electoral_id_index` (`cargo_electoral_id`),
+    KEY `campanas_departamento_id_municipio_id_index` (`departamento_id`, `municipio_id`),
+    KEY `campanas_municipio_id_foreign` (`municipio_id`),
+    CONSTRAINT `campanas_cargo_electoral_id_foreign`
+        FOREIGN KEY (`cargo_electoral_id`) REFERENCES `cargos_electorales` (`id`),
+    CONSTRAINT `campanas_departamento_id_foreign`
+        FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campanas_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Pivote de acceso multi-campana. is_active decide la autorizacion: un
+-- vinculo inactivo no concede acceso a los datos de la campana.
+CREATE TABLE IF NOT EXISTS `campana_user` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NOT NULL,
+    `role_id` BIGINT UNSIGNED NOT NULL COMMENT 'Rol dentro de esta campana',
+    `departamento_id` BIGINT UNSIGNED NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `zona_electoral_id` BIGINT UNSIGNED NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `fecha_asignacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `campana_user_campana_id_user_id_unique` (`campana_id`, `user_id`),
+    KEY `campana_user_user_id_index` (`user_id`),
+    KEY `campana_user_role_id_index` (`role_id`),
+    KEY `campana_user_departamento_id_foreign` (`departamento_id`),
+    KEY `campana_user_municipio_id_foreign` (`municipio_id`),
+    KEY `campana_user_zona_electoral_id_foreign` (`zona_electoral_id`),
+    CONSTRAINT `campana_user_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `campana_user_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `campana_user_role_id_foreign`
+        FOREIGN KEY (`role_id`) REFERENCES `roles` (`id`),
+    CONSTRAINT `campana_user_departamento_id_foreign`
+        FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campana_user_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campana_user_zona_electoral_id_foreign`
+        FOREIGN KEY (`zona_electoral_id`) REFERENCES `zonas_electorales` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 5. Censo electoral (versionado)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `censo_versiones` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `nombre` VARCHAR(100) NOT NULL COMMENT 'Censo 2027 - Corte Marzo',
+    `codigo` VARCHAR(50) NOT NULL COMMENT '2027-03',
+    `fecha_corte` DATE NOT NULL,
+    `fecha_publicacion` DATE NULL,
+    `fuente` VARCHAR(100) NOT NULL DEFAULT 'Registraduria Nacional',
+    `total_registros` INT NOT NULL DEFAULT 0,
+    `estado` ENUM('borrador', 'procesando', 'activa', 'historica') NOT NULL DEFAULT 'borrador',
+    `descripcion` TEXT NULL,
+    `metadata` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `censo_versiones_codigo_unique` (`codigo`),
+    KEY `censo_versiones_fecha_corte_index` (`fecha_corte`),
+    KEY `censo_versiones_estado_index` (`estado`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `censo_electoral` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `version_id` BIGINT UNSIGNED NOT NULL,
+    `documento` VARCHAR(20) NOT NULL,
+    `tipo_documento` VARCHAR(10) NOT NULL DEFAULT 'CC',
+    `primer_nombre` VARCHAR(50) NOT NULL,
+    `segundo_nombre` VARCHAR(50) NULL,
+    `primer_apellido` VARCHAR(50) NOT NULL,
+    `segundo_apellido` VARCHAR(50) NULL,
+    `genero` VARCHAR(1) NOT NULL,
+    `fecha_nacimiento` DATE NULL,
+    `edad` INT NULL,
+    `departamento_id` BIGINT UNSIGNED NOT NULL,
+    `municipio_id` BIGINT UNSIGNED NOT NULL,
+    `puesto_votacion_id` BIGINT UNSIGNED NULL,
+    `mesa_id` BIGINT UNSIGNED NULL,
+    `numero_mesa` VARCHAR(10) NULL,
+    `departamento_residencia_id` BIGINT UNSIGNED NULL,
+    `municipio_residencia_id` BIGINT UNSIGNED NULL,
+    `direccion_residencia` VARCHAR(255) NULL,
+    `barrio_residencia` VARCHAR(100) NULL,
+    `telefono` VARCHAR(20) NULL,
+    `celular` VARCHAR(20) NULL,
+    `email` VARCHAR(150) NULL,
+    `estado_activo` TINYINT(1) NOT NULL DEFAULT 1 COMMENT 'Habilitado para votar',
+    `estado_registro` VARCHAR(50) NOT NULL DEFAULT 'activo' COMMENT 'activo, fallecido, suspendido, trasladado',
+    `hash_registro` VARCHAR(64) NOT NULL COMMENT 'SHA-256 de datos clave, para detectar duplicados',
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `censo_electoral_version_id_documento_unique` (`version_id`, `documento`),
+    KEY `censo_electoral_hash_registro_index` (`hash_registro`),
+    KEY `censo_electoral_documento_index` (`documento`),
+    KEY `censo_electoral_version_depto_mpio_index` (`version_id`, `departamento_id`, `municipio_id`),
+    KEY `censo_electoral_version_puesto_index` (`version_id`, `puesto_votacion_id`),
+    KEY `censo_electoral_version_mesa_index` (`version_id`, `mesa_id`),
+    KEY `censo_electoral_apellido_nombre_index` (`primer_apellido`, `primer_nombre`),
+    KEY `censo_electoral_genero_index` (`genero`),
+    KEY `censo_electoral_edad_index` (`edad`),
+    KEY `censo_electoral_estado_activo_index` (`estado_activo`),
+    KEY `censo_electoral_departamento_id_foreign` (`departamento_id`),
+    KEY `censo_electoral_municipio_id_foreign` (`municipio_id`),
+    KEY `censo_electoral_mesa_id_foreign` (`mesa_id`),
+    KEY `censo_electoral_depto_residencia_foreign` (`departamento_residencia_id`),
+    KEY `censo_electoral_mpio_residencia_foreign` (`municipio_residencia_id`),
+    CONSTRAINT `censo_electoral_version_id_foreign`
+        FOREIGN KEY (`version_id`) REFERENCES `censo_versiones` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `censo_electoral_departamento_id_foreign`
+        FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`),
+    CONSTRAINT `censo_electoral_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`),
+    CONSTRAINT `censo_electoral_puesto_votacion_id_foreign`
+        FOREIGN KEY (`puesto_votacion_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `censo_electoral_mesa_id_foreign`
+        FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `censo_electoral_depto_residencia_foreign`
+        FOREIGN KEY (`departamento_residencia_id`) REFERENCES `departamentos` (`id`),
+    CONSTRAINT `censo_electoral_mpio_residencia_foreign`
+        FOREIGN KEY (`municipio_residencia_id`) REFERENCES `municipios` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `censo_importaciones` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `version_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NOT NULL,
+    `archivo_original` VARCHAR(255) NOT NULL,
+    `archivo_s3_key` VARCHAR(255) NULL,
+    `total_filas` INT NOT NULL DEFAULT 0,
+    `filas_exitosas` INT NOT NULL DEFAULT 0,
+    `filas_errores` INT NOT NULL DEFAULT 0,
+    `filas_duplicadas` INT NOT NULL DEFAULT 0,
+    `estado` ENUM('pendiente', 'procesando', 'completada', 'fallida') NOT NULL DEFAULT 'pendiente',
+    `progreso_porcentaje` INT NOT NULL DEFAULT 0,
+    `mensaje_error` TEXT NULL,
+    `errores_detalle` JSON NULL,
+    `estadisticas` JSON NULL,
+    `fecha_inicio` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_fin` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `censo_importaciones_version_id_index` (`version_id`),
+    KEY `censo_importaciones_user_id_index` (`user_id`),
+    KEY `censo_importaciones_estado_index` (`estado`),
+    CONSTRAINT `censo_importaciones_version_id_foreign`
+        FOREIGN KEY (`version_id`) REFERENCES `censo_versiones` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `censo_importaciones_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 6. CRM de votantes
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `votantes` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `censo_id` BIGINT UNSIGNED NULL,
+    `documento` VARCHAR(20) NOT NULL,
+    `tipo_documento` VARCHAR(10) NOT NULL DEFAULT 'CC',
+    `primer_nombre` VARCHAR(50) NOT NULL,
+    `segundo_nombre` VARCHAR(50) NULL,
+    `primer_apellido` VARCHAR(50) NOT NULL,
+    `segundo_apellido` VARCHAR(50) NULL,
+    `genero` VARCHAR(1) NULL,
+    `fecha_nacimiento` DATE NULL,
+    `edad` INT NULL,
+    `celular` VARCHAR(20) NULL,
+    `telefono` VARCHAR(20) NULL,
+    `email` VARCHAR(150) NULL,
+    `direccion` VARCHAR(255) NULL,
+    `barrio` VARCHAR(100) NULL,
+    `departamento_id` BIGINT UNSIGNED NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `zona_electoral_id` BIGINT UNSIGNED NULL,
+    `puesto_votacion_id` BIGINT UNSIGNED NULL,
+    `mesa_id` BIGINT UNSIGNED NULL,
+    `intencion_voto` VARCHAR(20) NOT NULL DEFAULT 'sin_definir' COMMENT 'a_favor, en_contra, indeciso, sin_definir',
+    `probabilidad_voto` INT NOT NULL DEFAULT 50 COMMENT '0-100',
+    `scoring` INT NOT NULL DEFAULT 50 COMMENT '0-100',
+    `intereses` JSON NULL,
+    `observaciones` TEXT NULL,
+    `es_lider` TINYINT(1) NOT NULL DEFAULT 0,
+    `tipo_lider` VARCHAR(50) NULL COMMENT 'barrial, empresarial, social, religioso...',
+    `alcance_estimado` INT NULL COMMENT 'Votos que puede movilizar',
+    `lider_asignado_id` BIGINT UNSIGNED NULL,
+    `tags` JSON NULL,
+    `ocupacion` VARCHAR(100) NULL,
+    `nivel_educativo` VARCHAR(50) NULL,
+    `estrato_socioeconomico` DECIMAL(2, 1) NULL COMMENT '1.0 a 6.0',
+    `numero_contactos` INT NOT NULL DEFAULT 0,
+    `ultimo_contacto` TIMESTAMP NULL DEFAULT NULL,
+    `ultima_actualizacion_datos` TIMESTAMP NULL DEFAULT NULL,
+    `acepta_comunicaciones` TINYINT(1) NOT NULL DEFAULT 1,
+    `canales_preferidos` JSON NULL COMMENT '[sms, email, whatsapp, llamada]',
+    `estado` ENUM('activo', 'inactivo', 'fallecido', 'no_contactable') NOT NULL DEFAULT 'activo',
+    `es_verificado` TINYINT(1) NOT NULL DEFAULT 0,
+    `verificado_por_id` BIGINT UNSIGNED NULL,
+    `fecha_verificacion` TIMESTAMP NULL DEFAULT NULL,
+    `datos_adicionales` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `votantes_campana_id_documento_unique` (`campana_id`, `documento`),
+    KEY `votantes_documento_index` (`documento`),
+    KEY `votantes_campana_intencion_index` (`campana_id`, `intencion_voto`),
+    KEY `votantes_campana_lider_index` (`campana_id`, `es_lider`),
+    KEY `votantes_campana_scoring_index` (`campana_id`, `scoring`),
+    KEY `votantes_campana_municipio_index` (`campana_id`, `municipio_id`),
+    KEY `votantes_estado_index` (`estado`),
+    KEY `votantes_apellido_nombre_index` (`primer_apellido`, `primer_nombre`),
+    KEY `votantes_censo_id_foreign` (`censo_id`),
+    KEY `votantes_departamento_id_foreign` (`departamento_id`),
+    KEY `votantes_zona_electoral_id_foreign` (`zona_electoral_id`),
+    KEY `votantes_puesto_votacion_id_foreign` (`puesto_votacion_id`),
+    KEY `votantes_mesa_id_foreign` (`mesa_id`),
+    KEY `votantes_lider_asignado_id_foreign` (`lider_asignado_id`),
+    KEY `votantes_verificado_por_id_foreign` (`verificado_por_id`),
+    CONSTRAINT `votantes_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `votantes_censo_id_foreign`
+        FOREIGN KEY (`censo_id`) REFERENCES `censo_electoral` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `votantes_departamento_id_foreign`
+        FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`),
+    CONSTRAINT `votantes_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`),
+    CONSTRAINT `votantes_zona_electoral_id_foreign`
+        FOREIGN KEY (`zona_electoral_id`) REFERENCES `zonas_electorales` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `votantes_puesto_votacion_id_foreign`
+        FOREIGN KEY (`puesto_votacion_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `votantes_mesa_id_foreign`
+        FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `votantes_lider_asignado_id_foreign`
+        FOREIGN KEY (`lider_asignado_id`) REFERENCES `votantes` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `votantes_verificado_por_id_foreign`
+        FOREIGN KEY (`verificado_por_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `contactos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `votante_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NOT NULL COMMENT 'Quien hizo el contacto',
+    `tipo` VARCHAR(30) NOT NULL COMMENT 'llamada, visita, sms, email, whatsapp, evento',
+    `resultado` ENUM('exitoso', 'sin_respuesta', 'rechazado', 'pendiente') NOT NULL DEFAULT 'pendiente',
+    `notas` TEXT NULL,
+    `datos_adicionales` JSON NULL,
+    `intencion_voto_antes` VARCHAR(20) NULL,
+    `intencion_voto_despues` VARCHAR(20) NULL,
+    `cambio_datos_contacto` TINYINT(1) NOT NULL DEFAULT 0,
+    `requiere_seguimiento` TINYINT(1) NOT NULL DEFAULT 0,
+    `fecha_seguimiento` DATE NULL,
+    `asignado_a_id` BIGINT UNSIGNED NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `contactos_votante_id_index` (`votante_id`),
+    KEY `contactos_campana_id_index` (`campana_id`),
+    KEY `contactos_user_id_index` (`user_id`),
+    KEY `contactos_tipo_index` (`tipo`),
+    KEY `contactos_created_at_index` (`created_at`),
+    KEY `contactos_asignado_a_id_foreign` (`asignado_a_id`),
+    CONSTRAINT `contactos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `contactos_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `contactos_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `contactos_asignado_a_id_foreign`
+        FOREIGN KEY (`asignado_a_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `segmentos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `created_by_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `descripcion` TEXT NULL,
+    -- Nullable por la correccion del 2024-05-13: un segmento estatico se
+    -- define por su pivote, no por criterios.
+    `criterios` JSON NULL,
+    `total_votantes` INT NOT NULL DEFAULT 0,
+    `es_dinamico` TINYINT(1) NOT NULL DEFAULT 1,
+    `ultima_actualizacion` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `segmentos_campana_id_index` (`campana_id`),
+    KEY `segmentos_created_by_id_foreign` (`created_by_id`),
+    CONSTRAINT `segmentos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `segmentos_created_by_id_foreign`
+        FOREIGN KEY (`created_by_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `segmento_votante` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `segmento_id` BIGINT UNSIGNED NOT NULL,
+    `votante_id` BIGINT UNSIGNED NOT NULL,
+    `agregado_en` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `segmento_votante_segmento_id_votante_id_unique` (`segmento_id`, `votante_id`),
+    KEY `segmento_votante_votante_id_index` (`votante_id`),
+    CONSTRAINT `segmento_votante_segmento_id_foreign`
+        FOREIGN KEY (`segmento_id`) REFERENCES `segmentos` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `segmento_votante_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 7. Comunicacion (plantillas, envios masivos, mensajes, webhooks)
+-- =====================================================================
+
+-- Nombres de columna ya corregidos (2024-05-11): canal y activo, no tipo
+-- y es_activo.
+CREATE TABLE IF NOT EXISTS `templates_comunicacion` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `created_by_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `canal` ENUM('sms', 'email', 'whatsapp') NOT NULL DEFAULT 'sms',
+    `asunto` VARCHAR(255) NULL COMMENT 'Solo email',
+    `contenido` TEXT NOT NULL COMMENT 'Admite variables: {nombre}, {puesto_votacion}...',
+    `variables_disponibles` JSON NULL,
+    `activo` TINYINT(1) NOT NULL DEFAULT 1,
+    `veces_usado` INT NOT NULL DEFAULT 0,
+    `ultima_vez_usado` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `templates_comunicacion_campana_canal_index` (`campana_id`, `canal`),
+    KEY `templates_comunicacion_activo_index` (`activo`),
+    KEY `templates_comunicacion_created_by_id_foreign` (`created_by_id`),
+    CONSTRAINT `templates_comunicacion_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `templates_comunicacion_created_by_id_foreign`
+        FOREIGN KEY (`created_by_id`) REFERENCES `users` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `campanas_comunicacion` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `template_id` BIGINT UNSIGNED NULL,
+    `segmento_id` BIGINT UNSIGNED NULL,
+    `created_by_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(200) NOT NULL,
+    `descripcion` TEXT NULL,
+    `canal` ENUM('sms', 'email', 'whatsapp', 'multiple') NOT NULL DEFAULT 'sms',
+    `canales` JSON NULL COMMENT 'Si canal = multiple',
+    -- Agregadas el 2024-05-10: permiten un envio sin plantilla previa.
+    `asunto` VARCHAR(200) NULL,
+    `contenido` TEXT NULL,
+    `audiencia_tipo` ENUM('todos', 'segmento', 'manual') NOT NULL DEFAULT 'todos',
+    `votantes_ids` JSON NULL COMMENT 'Si audiencia_tipo = manual',
+    `total_destinatarios` INT NOT NULL DEFAULT 0,
+    `estado` ENUM('borrador', 'programada', 'enviando', 'completada', 'cancelada', 'fallida') NOT NULL DEFAULT 'borrador',
+    `fecha_programada` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_inicio_envio` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_fin_envio` TIMESTAMP NULL DEFAULT NULL,
+    `total_enviados` INT NOT NULL DEFAULT 0,
+    `total_entregados` INT NOT NULL DEFAULT 0,
+    `total_fallidos` INT NOT NULL DEFAULT 0,
+    `total_abiertos` INT NOT NULL DEFAULT 0,
+    `total_clicks` INT NOT NULL DEFAULT 0,
+    `tasa_entrega` DECIMAL(5, 2) NOT NULL DEFAULT 0,
+    `tasa_apertura` DECIMAL(5, 2) NOT NULL DEFAULT 0,
+    `costo_estimado` DECIMAL(10, 2) NOT NULL DEFAULT 0,
+    `costo_real` DECIMAL(10, 2) NOT NULL DEFAULT 0,
+    `configuracion` JSON NULL,
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `campanas_comunicacion_campana_id_index` (`campana_id`),
+    KEY `campanas_comunicacion_estado_index` (`estado`),
+    KEY `campanas_comunicacion_fecha_programada_index` (`fecha_programada`),
+    KEY `campanas_comunicacion_template_id_foreign` (`template_id`),
+    KEY `campanas_comunicacion_segmento_id_foreign` (`segmento_id`),
+    KEY `campanas_comunicacion_created_by_id_foreign` (`created_by_id`),
+    CONSTRAINT `campanas_comunicacion_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `campanas_comunicacion_template_id_foreign`
+        FOREIGN KEY (`template_id`) REFERENCES `templates_comunicacion` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campanas_comunicacion_segmento_id_foreign`
+        FOREIGN KEY (`segmento_id`) REFERENCES `segmentos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campanas_comunicacion_created_by_id_foreign`
+        FOREIGN KEY (`created_by_id`) REFERENCES `users` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mensajes` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_comunicacion_id` BIGINT UNSIGNED NOT NULL,
+    `votante_id` BIGINT UNSIGNED NOT NULL,
+    `canal` ENUM('sms', 'email', 'whatsapp') NOT NULL,
+    `destinatario` VARCHAR(255) NOT NULL COMMENT 'Numero o correo',
+    `contenido` TEXT NOT NULL COMMENT 'Mensaje con variables ya reemplazadas',
+    `asunto` VARCHAR(255) NULL,
+    `estado` ENUM('pendiente', 'enviando', 'enviado', 'entregado', 'fallido', 'rebotado') NOT NULL DEFAULT 'pendiente',
+    `fecha_envio` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_entrega` TIMESTAMP NULL DEFAULT NULL,
+    `error_mensaje` TEXT NULL,
+    `fecha_apertura` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_click` TIMESTAMP NULL DEFAULT NULL,
+    `numero_aperturas` INT NOT NULL DEFAULT 0,
+    `numero_clicks` INT NOT NULL DEFAULT 0,
+    `proveedor` VARCHAR(50) NULL COMMENT 'twilio, ses, whatsapp',
+    `mensaje_id_externo` VARCHAR(255) NULL,
+    `metadata_proveedor` JSON NULL,
+    `costo` DECIMAL(8, 4) NOT NULL DEFAULT 0,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `mensajes_campana_comunicacion_id_index` (`campana_comunicacion_id`),
+    KEY `mensajes_votante_id_index` (`votante_id`),
+    KEY `mensajes_estado_index` (`estado`),
+    KEY `mensajes_canal_index` (`canal`),
+    KEY `mensajes_fecha_envio_index` (`fecha_envio`),
+    -- Los webhooks de los proveedores buscan por este identificador.
+    KEY `mensajes_mensaje_id_externo_index` (`mensaje_id_externo`),
+    CONSTRAINT `mensajes_campana_comunicacion_id_foreign`
+        FOREIGN KEY (`campana_comunicacion_id`) REFERENCES `campanas_comunicacion` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `mensajes_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `webhooks_comunicacion` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `mensaje_id` BIGINT UNSIGNED NULL,
+    `proveedor` VARCHAR(50) NOT NULL COMMENT 'twilio, ses, whatsapp',
+    `evento` VARCHAR(100) NOT NULL COMMENT 'delivered, bounced, opened, clicked',
+    `payload` JSON NOT NULL COMMENT 'Cuerpo completo recibido del proveedor',
+    `mensaje_id_externo` VARCHAR(255) NULL,
+    `fecha_evento` TIMESTAMP NULL DEFAULT NULL,
+    `procesado` TINYINT(1) NOT NULL DEFAULT 0,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `webhooks_comunicacion_mensaje_id_index` (`mensaje_id`),
+    KEY `webhooks_comunicacion_proveedor_index` (`proveedor`),
+    KEY `webhooks_comunicacion_procesado_index` (`procesado`),
+    CONSTRAINT `webhooks_comunicacion_mensaje_id_foreign`
+        FOREIGN KEY (`mensaje_id`) REFERENCES `mensajes` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 8. Eventos y trabajo de campo
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `eventos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `created_by_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(200) NOT NULL,
+    `descripcion` TEXT NULL,
+    `tipo` ENUM('mitin', 'reunion', 'puerta_puerta', 'capacitacion', 'movilizacion', 'otro') NOT NULL DEFAULT 'mitin',
+    `fecha_inicio` DATETIME NOT NULL,
+    `fecha_fin` DATETIME NULL,
+    `duracion_estimada` INT NULL COMMENT 'minutos',
+    `ubicacion_nombre` VARCHAR(200) NULL,
+    `direccion` VARCHAR(255) NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `zona_electoral_id` BIGINT UNSIGNED NULL,
+    `latitud` DECIMAL(10, 7) NULL,
+    `longitud` DECIMAL(10, 7) NULL,
+    `location` POINT SRID 4326 NULL,
+    `capacidad_maxima` INT NULL,
+    `meta_asistentes` INT NULL,
+    `total_confirmados` INT NOT NULL DEFAULT 0,
+    `total_asistentes` INT NOT NULL DEFAULT 0,
+    `total_ausentes` INT NOT NULL DEFAULT 0,
+    `coordinador_id` BIGINT UNSIGNED NULL,
+    `responsables_ids` JSON NULL,
+    `agenda` TEXT NULL,
+    `materiales_necesarios` TEXT NULL,
+    `estado` ENUM('planificado', 'confirmado', 'en_curso', 'finalizado', 'cancelado', 'pospuesto') NOT NULL DEFAULT 'planificado',
+    `presupuesto_estimado` DECIMAL(10, 2) NOT NULL DEFAULT 0,
+    `costo_real` DECIMAL(10, 2) NOT NULL DEFAULT 0,
+    `qr_code_url` VARCHAR(255) NULL,
+    `qr_code_token` VARCHAR(100) NULL COMMENT 'Token de check-in por QR',
+    `notas_finales` TEXT NULL,
+    `calificacion` DECIMAL(3, 1) NULL COMMENT '0.0 a 10.0',
+    `fotos_urls` JSON NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `eventos_qr_code_token_unique` (`qr_code_token`),
+    KEY `eventos_campana_id_index` (`campana_id`),
+    KEY `eventos_fecha_inicio_index` (`fecha_inicio`),
+    KEY `eventos_estado_index` (`estado`),
+    KEY `eventos_tipo_index` (`tipo`),
+    KEY `eventos_municipio_id_index` (`municipio_id`),
+    KEY `eventos_created_by_id_foreign` (`created_by_id`),
+    KEY `eventos_zona_electoral_id_foreign` (`zona_electoral_id`),
+    KEY `eventos_coordinador_id_foreign` (`coordinador_id`),
+    CONSTRAINT `eventos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `eventos_created_by_id_foreign`
+        FOREIGN KEY (`created_by_id`) REFERENCES `users` (`id`),
+    CONSTRAINT `eventos_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`),
+    CONSTRAINT `eventos_zona_electoral_id_foreign`
+        FOREIGN KEY (`zona_electoral_id`) REFERENCES `zonas_electorales` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `eventos_coordinador_id_foreign`
+        FOREIGN KEY (`coordinador_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `eventos_asistencia` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `evento_id` BIGINT UNSIGNED NOT NULL,
+    `votante_id` BIGINT UNSIGNED NOT NULL,
+    `confirmado` TINYINT(1) NOT NULL DEFAULT 0,
+    `fecha_confirmacion` TIMESTAMP NULL DEFAULT NULL,
+    `medio_confirmacion` ENUM('app', 'sms', 'llamada', 'presencial', 'otro') NULL,
+    `asistio` TINYINT(1) NOT NULL DEFAULT 0,
+    `fecha_checkin` TIMESTAMP NULL DEFAULT NULL,
+    `metodo_checkin` ENUM('qr', 'manual', 'app') NULL,
+    `registrado_por_id` BIGINT UNSIGNED NULL,
+    `checkin_latitud` DECIMAL(10, 7) NULL,
+    `checkin_longitud` DECIMAL(10, 7) NULL,
+    `notas` TEXT NULL,
+    `trajo_acompanantes` TINYINT(1) NOT NULL DEFAULT 0,
+    `numero_acompanantes` INT NOT NULL DEFAULT 0,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `eventos_asistencia_evento_id_votante_id_unique` (`evento_id`, `votante_id`),
+    KEY `eventos_asistencia_votante_id_index` (`votante_id`),
+    KEY `eventos_asistencia_asistio_index` (`asistio`),
+    KEY `eventos_asistencia_registrado_por_id_foreign` (`registrado_por_id`),
+    CONSTRAINT `eventos_asistencia_evento_id_foreign`
+        FOREIGN KEY (`evento_id`) REFERENCES `eventos` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `eventos_asistencia_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `eventos_asistencia_registrado_por_id_foreign`
+        FOREIGN KEY (`registrado_por_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `rutas_puerta_puerta` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `evento_id` BIGINT UNSIGNED NULL,
+    `asignado_a_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `municipio_id` BIGINT UNSIGNED NOT NULL,
+    `zona_electoral_id` BIGINT UNSIGNED NULL,
+    `barrio` VARCHAR(100) NULL,
+    `direcciones` JSON NULL,
+    `total_viviendas` INT NOT NULL DEFAULT 0,
+    `viviendas_visitadas` INT NOT NULL DEFAULT 0,
+    `contactos_exitosos` INT NOT NULL DEFAULT 0,
+    `fecha_asignacion` DATE NOT NULL,
+    `fecha_limite` DATE NULL,
+    `fecha_completado` DATE NULL,
+    `estado` ENUM('pendiente', 'en_progreso', 'completada', 'cancelada') NOT NULL DEFAULT 'pendiente',
+    `observaciones` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `rutas_puerta_puerta_campana_id_index` (`campana_id`),
+    KEY `rutas_puerta_puerta_asignado_a_id_index` (`asignado_a_id`),
+    KEY `rutas_puerta_puerta_estado_index` (`estado`),
+    KEY `rutas_puerta_puerta_evento_id_foreign` (`evento_id`),
+    KEY `rutas_puerta_puerta_municipio_id_foreign` (`municipio_id`),
+    KEY `rutas_puerta_puerta_zona_electoral_id_foreign` (`zona_electoral_id`),
+    CONSTRAINT `rutas_puerta_puerta_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `rutas_puerta_puerta_evento_id_foreign`
+        FOREIGN KEY (`evento_id`) REFERENCES `eventos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `rutas_puerta_puerta_asignado_a_id_foreign`
+        FOREIGN KEY (`asignado_a_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `rutas_puerta_puerta_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`),
+    CONSTRAINT `rutas_puerta_puerta_zona_electoral_id_foreign`
+        FOREIGN KEY (`zona_electoral_id`) REFERENCES `zonas_electorales` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 9. Finanzas de campana (donantes, donaciones, gastos, topes CNE)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `donantes` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` ENUM('persona_natural', 'persona_juridica', 'anonimo') NOT NULL DEFAULT 'persona_natural',
+    `documento` VARCHAR(20) NULL,
+    `tipo_documento` VARCHAR(10) NULL,
+    `nombres` VARCHAR(150) NULL,
+    `apellidos` VARCHAR(150) NULL,
+    `razon_social` VARCHAR(200) NULL,
+    `nit` VARCHAR(20) NULL,
+    `representante_legal` VARCHAR(200) NULL,
+    `email` VARCHAR(150) NULL,
+    `telefono` VARCHAR(20) NULL,
+    `direccion` VARCHAR(255) NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `total_donado` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `numero_donaciones` INT NOT NULL DEFAULT 0,
+    `fecha_primera_donacion` DATE NULL,
+    `fecha_ultima_donacion` DATE NULL,
+    `categoria` ENUM('recurrente', 'ocasional', 'grande', 'pequeno') NOT NULL DEFAULT 'ocasional',
+    `notas` TEXT NULL,
+    `acepta_publicacion` TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'El CNE exige publicar donantes',
+    `es_valido` TINYINT(1) NOT NULL DEFAULT 1,
+    `razon_invalido` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `donantes_campana_id_index` (`campana_id`),
+    KEY `donantes_tipo_index` (`tipo`),
+    KEY `donantes_documento_campana_id_index` (`documento`, `campana_id`),
+    KEY `donantes_total_donado_index` (`total_donado`),
+    KEY `donantes_municipio_id_foreign` (`municipio_id`),
+    CONSTRAINT `donantes_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `donantes_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `donaciones` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `donante_id` BIGINT UNSIGNED NOT NULL,
+    `registrado_por_id` BIGINT UNSIGNED NOT NULL,
+    `monto` DECIMAL(15, 2) NOT NULL,
+    `moneda` ENUM('COP', 'USD') NOT NULL DEFAULT 'COP',
+    `tipo` ENUM('efectivo', 'transferencia', 'cheque', 'especie', 'servicio') NOT NULL DEFAULT 'efectivo',
+    `fecha_donacion` DATE NOT NULL,
+    `fecha_registro` DATE NOT NULL DEFAULT (CURRENT_DATE),
+    `concepto` TEXT NULL,
+    `numero_comprobante` VARCHAR(100) NULL,
+    `numero_cuenta_destino` VARCHAR(50) NULL,
+    `descripcion_especie` TEXT NULL,
+    `valor_estimado_especie` DECIMAL(15, 2) NULL,
+    `documentos_soporte` JSON NULL,
+    `recibo_url` VARCHAR(255) NULL,
+    `estado` ENUM('pendiente', 'confirmada', 'rechazada', 'reportada_cne') NOT NULL DEFAULT 'pendiente',
+    `notas` TEXT NULL,
+    `reportada_cne` TINYINT(1) NOT NULL DEFAULT 0,
+    `fecha_reporte_cne` DATE NULL,
+    `numero_reporte_cne` VARCHAR(100) NULL,
+    `excede_tope_individual` TINYINT(1) NOT NULL DEFAULT 0,
+    `requiere_validacion` TINYINT(1) NOT NULL DEFAULT 0,
+    `observaciones_validacion` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `donaciones_campana_id_index` (`campana_id`),
+    KEY `donaciones_donante_id_index` (`donante_id`),
+    KEY `donaciones_fecha_donacion_index` (`fecha_donacion`),
+    KEY `donaciones_estado_index` (`estado`),
+    KEY `donaciones_reportada_cne_index` (`reportada_cne`),
+    KEY `donaciones_registrado_por_id_foreign` (`registrado_por_id`),
+    CONSTRAINT `donaciones_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `donaciones_donante_id_foreign`
+        FOREIGN KEY (`donante_id`) REFERENCES `donantes` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `donaciones_registrado_por_id_foreign`
+        FOREIGN KEY (`registrado_por_id`) REFERENCES `users` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Columnas ya con los nombres corregidos el 2024-05-12: responsable_id
+-- (antes registrado_por_id) y los campos de pago/comprobante que el
+-- modelo declaraba pero la tabla no tenia.
+CREATE TABLE IF NOT EXISTS `gastos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `responsable_id` BIGINT UNSIGNED NOT NULL,
+    `aprobado_por_id` BIGINT UNSIGNED NULL,
+    `monto` DECIMAL(15, 2) NOT NULL,
+    `moneda` ENUM('COP', 'USD') NOT NULL DEFAULT 'COP',
+    `fecha_gasto` DATE NOT NULL,
+    `fecha_registro` DATE NOT NULL DEFAULT (CURRENT_DATE),
+    `categoria` ENUM(
+        'publicidad', 'eventos', 'logistica', 'personal',
+        'materiales', 'transporte', 'servicios_profesionales', 'otro'
+    ) NOT NULL DEFAULT 'otro',
+    `subcategoria` VARCHAR(100) NULL,
+    `descripcion` TEXT NOT NULL,
+    `proveedor` VARCHAR(200) NULL,
+    `nit_proveedor` VARCHAR(20) NULL,
+    `numero_factura` VARCHAR(100) NULL,
+    `metodo_pago` ENUM('efectivo', 'transferencia', 'cheque', 'tarjeta') NULL,
+    `cuenta_bancaria` VARCHAR(50) NULL,
+    `numero_comprobante` VARCHAR(100) NULL,
+    `documentos_soporte` JSON NULL,
+    `estado` ENUM('pendiente', 'aprobado', 'rechazado', 'pagado', 'reportado_cne') NOT NULL DEFAULT 'pendiente',
+    `requiere_validacion` TINYINT(1) NOT NULL DEFAULT 0,
+    `observaciones_validacion` TEXT NULL,
+    `fecha_aprobacion` DATE NULL,
+    `notas_aprobacion` TEXT NULL,
+    `reportado_cne` TINYINT(1) NOT NULL DEFAULT 0,
+    `fecha_reporte_cne` DATE NULL,
+    `numero_reporte_cne` VARCHAR(100) NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `deleted_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `gastos_campana_id_index` (`campana_id`),
+    KEY `gastos_fecha_gasto_index` (`fecha_gasto`),
+    KEY `gastos_categoria_index` (`categoria`),
+    KEY `gastos_estado_index` (`estado`),
+    KEY `gastos_responsable_id_foreign` (`responsable_id`),
+    KEY `gastos_aprobado_por_id_foreign` (`aprobado_por_id`),
+    CONSTRAINT `gastos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `gastos_responsable_id_foreign`
+        FOREIGN KEY (`responsable_id`) REFERENCES `users` (`id`),
+    CONSTRAINT `gastos_aprobado_por_id_foreign`
+        FOREIGN KEY (`aprobado_por_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `topes_legales` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `tipo_eleccion` VARCHAR(50) NOT NULL,
+    `nivel` VARCHAR(50) NOT NULL,
+    `ano_eleccion` INT NOT NULL,
+    `tope_gastos` DECIMAL(15, 2) NOT NULL,
+    `tope_donaciones_individuales` DECIMAL(15, 2) NOT NULL,
+    `limite_efectivo` DECIMAL(15, 2) NULL,
+    `total_donaciones_actual` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `total_gastos_actual` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `porcentaje_tope_gastos` DECIMAL(5, 2) NOT NULL DEFAULT 0,
+    `porcentaje_tope_donaciones` DECIMAL(5, 2) NOT NULL DEFAULT 0,
+    `alerta_80_porciento` TINYINT(1) NOT NULL DEFAULT 0,
+    `alerta_90_porciento` TINYINT(1) NOT NULL DEFAULT 0,
+    `alerta_excedido` TINYINT(1) NOT NULL DEFAULT 0,
+    `ultima_actualizacion` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `topes_legales_campana_id_unique` (`campana_id`),
+    KEY `topes_legales_tipo_eleccion_index` (`tipo_eleccion`),
+    CONSTRAINT `topes_legales_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `reportes_cne` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `generado_por_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` ENUM('inicial', 'parcial', 'final', 'extraordinario') NOT NULL DEFAULT 'parcial',
+    `fecha_inicio_periodo` DATE NOT NULL,
+    `fecha_fin_periodo` DATE NOT NULL,
+    `total_donaciones` INT NOT NULL DEFAULT 0,
+    `monto_total_donaciones` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `total_gastos` INT NOT NULL DEFAULT 0,
+    `monto_total_gastos` DECIMAL(15, 2) NOT NULL DEFAULT 0,
+    `archivo_pdf_url` VARCHAR(255) NULL,
+    `archivo_excel_url` VARCHAR(255) NULL,
+    `estado` ENUM('borrador', 'generado', 'enviado_cne', 'aprobado_cne') NOT NULL DEFAULT 'borrador',
+    `fecha_envio_cne` DATE NULL,
+    `numero_radicado_cne` VARCHAR(100) NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `reportes_cne_campana_id_index` (`campana_id`),
+    KEY `reportes_cne_tipo_index` (`tipo`),
+    KEY `reportes_cne_estado_index` (`estado`),
+    KEY `reportes_cne_periodo_index` (`fecha_inicio_periodo`, `fecha_fin_periodo`),
+    KEY `reportes_cne_generado_por_id_foreign` (`generado_por_id`),
+    CONSTRAINT `reportes_cne_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `reportes_cne_generado_por_id_foreign`
+        FOREIGN KEY (`generado_por_id`) REFERENCES `users` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 10. Referencia electoral del Dia D (elecciones, cargos, candidatos)
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `elections` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `year` INT NOT NULL,
+    `tipo` VARCHAR(50) NOT NULL COMMENT 'territorial, legislativa, presidencial',
+    `fecha` DATE NOT NULL,
+    `nombre` VARCHAR(200) NOT NULL,
+    `activa` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `elections_activa_index` (`activa`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `election_positions` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `election_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` VARCHAR(50) NOT NULL COMMENT 'alcaldia, concejo, gobernacion, asamblea...',
+    `nombre` VARCHAR(150) NOT NULL,
+    `nivel` VARCHAR(50) NOT NULL COMMENT 'municipal, departamental, nacional',
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `election_positions_election_id_index` (`election_id`),
+    CONSTRAINT `election_positions_election_id_foreign`
+        FOREIGN KEY (`election_id`) REFERENCES `elections` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `candidates` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(200) NOT NULL,
+    `partido_politico` VARCHAR(150) NULL,
+    `numero_tarjeton` VARCHAR(20) NULL,
+    `foto_url` VARCHAR(255) NULL,
+    `activo` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `candidates_position_activo_index` (`election_position_id`, `activo`),
+    CONSTRAINT `candidates_election_position_id_foreign`
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 11. Preconteo electoral (Dia D)
+-- =====================================================================
+
+-- El ENUM de estado ya incluye REPORTADA, que es el estado del camino
+-- feliz cuando un acta no genera alertas criticas.
+CREATE TABLE IF NOT EXISTS `precount_records` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `polling_table_id` BIGINT UNSIGNED NOT NULL COMMENT 'ID de la mesa',
+    `election_position_id` BIGINT UNSIGNED NOT NULL COMMENT 'ID del cargo electoral',
+    `version` INT NOT NULL DEFAULT 1 COMMENT 'Version del acta',
+    `total_sufragantes` INT NOT NULL,
+    `votos_nulos` INT NOT NULL DEFAULT 0,
+    `votos_no_marcados` INT NOT NULL DEFAULT 0,
+    `observaciones` TEXT NULL,
+    `estado` ENUM('CARGADA', 'REPORTADA', 'OBSERVADA', 'VALIDADA') NOT NULL DEFAULT 'CARGADA',
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `unique_acta_version` (`polling_table_id`, `election_position_id`, `version`),
+    KEY `idx_precount_records_table` (`polling_table_id`),
+    KEY `idx_precount_records_cargo` (`election_position_id`),
+    KEY `idx_precount_records_estado` (`estado`),
+    KEY `idx_records_election_mesa_estado` (`election_position_id`, `polling_table_id`, `estado`),
+    KEY `idx_records_estado_created` (`estado`, `created_at`),
+    KEY `idx_records_cargo_estado` (`election_position_id`, `estado`),
+    CONSTRAINT `precount_records_election_position_id_foreign`
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE RESTRICT
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `precount_votes` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `precount_record_id` BIGINT UNSIGNED NOT NULL,
+    `candidate_id` BIGINT UNSIGNED NOT NULL,
+    `votos` INT NOT NULL DEFAULT 0,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_precount_votes_record` (`precount_record_id`),
+    KEY `idx_precount_votes_candidate` (`candidate_id`),
+    KEY `idx_votes_record_candidate` (`precount_record_id`, `candidate_id`),
+    CONSTRAINT `precount_votes_precount_record_id_foreign`
+        FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `precount_votes_candidate_id_foreign`
+        FOREIGN KEY (`candidate_id`) REFERENCES `candidates` (`id`) ON DELETE RESTRICT
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `precount_evidence` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `precount_record_id` BIGINT UNSIGNED NOT NULL,
+    `imagen_url` VARCHAR(500) NOT NULL,
+    `thumbnail_url` VARCHAR(500) NULL,
+    `hash_imagen` VARCHAR(64) NOT NULL COMMENT 'SHA-256 de la imagen, para integridad',
+    `ocr_text` TEXT NULL,
+    `legible` TINYINT(1) NOT NULL DEFAULT 0,
+    `procesado` TINYINT(1) NOT NULL DEFAULT 0,
+    `procesado_at` TIMESTAMP NULL DEFAULT NULL,
+    `tamanio_kb` FLOAT NULL,
+    `error_procesamiento` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `precount_evidence_precount_record_id_foreign` (`precount_record_id`),
+    KEY `idx_evidence_hash` (`hash_imagen`),
+    CONSTRAINT `precount_evidence_precount_record_id_foreign`
+        FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Cadena de custodia del acta: quien la reporto, desde donde y con que
+-- dispositivo. Es la trazabilidad que da valor probatorio al preconteo.
+CREATE TABLE IF NOT EXISTS `precount_metadata` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `precount_record_id` BIGINT UNSIGNED NOT NULL,
+    `reportado_por_usuario_id` BIGINT UNSIGNED NOT NULL,
+    `rol` VARCHAR(50) NOT NULL COMMENT 'testigo, coordinador...',
+    `gps_lat` DECIMAL(10, 8) NULL,
+    `gps_lng` DECIMAL(11, 8) NULL,
+    `dispositivo` VARCHAR(200) NULL COMMENT 'User-Agent del dispositivo',
+    `offline` TINYINT(1) NOT NULL DEFAULT 0,
+    `sincronizado_at` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_metadata_usuario` (`reportado_por_usuario_id`),
+    KEY `precount_metadata_precount_record_id_foreign` (`precount_record_id`),
+    CONSTRAINT `precount_metadata_precount_record_id_foreign`
+        FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `precount_validations` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `precount_record_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` ENUM(
+        'SUMA_INVALIDA', 'VOTOS_SUPERAN_SUFRAGANTES', 'ACTA_ILEGIBLE',
+        'MESA_DUPLICADA', 'VERSION_DUPLICADA'
+    ) NOT NULL,
+    `severidad` ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL DEFAULT 'WARNING',
+    `mensaje` TEXT NOT NULL,
+    `resuelta` TINYINT(1) NOT NULL DEFAULT 0,
+    `resuelta_at` TIMESTAMP NULL DEFAULT NULL,
+    `resuelta_por` BIGINT UNSIGNED NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_validations_record` (`precount_record_id`),
+    KEY `idx_validations_tipo_resuelta` (`tipo`, `resuelta`),
+    KEY `idx_validations_record_severidad` (`precount_record_id`, `severidad`),
+    KEY `idx_validations_tipo_severidad` (`tipo`, `severidad`, `created_at`),
+    CONSTRAINT `precount_validations_precount_record_id_foreign`
+        FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `precount_aggregates` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `scope_type` ENUM('MESA', 'PUESTO', 'MUNICIPIO', 'DEPARTAMENTO') NOT NULL,
+    `scope_id` BIGINT UNSIGNED NOT NULL,
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `candidate_id` BIGINT UNSIGNED NOT NULL,
+    `votos` INT NOT NULL DEFAULT 0,
+    `porcentaje` DECIMAL(5, 2) NOT NULL DEFAULT 0,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `unique_aggregate` (`scope_type`, `scope_id`, `election_position_id`, `candidate_id`),
+    KEY `idx_aggregates_scope` (`scope_type`, `scope_id`),
+    KEY `idx_aggregates_cargo_candidato` (`election_position_id`, `candidate_id`),
+    KEY `idx_aggregates_updated` (`updated_at`),
+    KEY `idx_aggregates_scope_position` (`scope_type`, `scope_id`, `election_position_id`),
+    KEY `idx_aggregates_votos` (`scope_type`, `scope_id`, `election_position_id`, `votos`),
+    KEY `precount_aggregates_candidate_id_foreign` (`candidate_id`),
+    CONSTRAINT `precount_aggregates_election_position_id_foreign`
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE RESTRICT,
+    CONSTRAINT `precount_aggregates_candidate_id_foreign`
+        FOREIGN KEY (`candidate_id`) REFERENCES `candidates` (`id`) ON DELETE RESTRICT
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `mesa_cargo_status` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `mesa_id` BIGINT UNSIGNED NOT NULL,
+    `cargo_id` BIGINT UNSIGNED NOT NULL,
+    `estado` ENUM('PENDIENTE', 'REPORTADA', 'OBSERVADA', 'VALIDADA') NOT NULL DEFAULT 'PENDIENTE',
+    `precount_record_id` BIGINT UNSIGNED NULL,
+    `reportada_at` TIMESTAMP NULL DEFAULT NULL,
+    `validada_at` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `unique_mesa_cargo` (`mesa_id`, `cargo_id`),
+    KEY `idx_mesa_cargo_status` (`mesa_id`, `cargo_id`),
+    KEY `idx_mesa_cargo_estado` (`estado`),
+    KEY `idx_status_mesa_cargo_estado` (`mesa_id`, `cargo_id`, `estado`),
+    KEY `idx_status_estado_updated` (`estado`, `updated_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `preconteo_snapshots` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `scope_type` ENUM('PUESTO', 'MUNICIPIO', 'DEPARTAMENTO', 'NACIONAL') NOT NULL,
+    `scope_id` BIGINT UNSIGNED NOT NULL,
+    `resultados` JSON NOT NULL COMMENT 'Resultados por candidato',
+    `total_mesas` INT NOT NULL,
+    `mesas_reportadas` INT NOT NULL,
+    `porcentaje_avance` DECIMAL(5, 2) NOT NULL,
+    `snapshot_at` TIMESTAMP NOT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_snapshots_cargo_fecha` (`election_position_id`, `snapshot_at`),
+    KEY `idx_snapshots_scope` (`scope_type`, `scope_id`),
+    KEY `idx_snapshots_scope_fecha` (`scope_type`, `scope_id`, `election_position_id`, `snapshot_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 12. Reportes exportables
+-- =====================================================================
+
+CREATE TABLE IF NOT EXISTS `reportes` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `generado_por_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(200) NOT NULL,
+    `descripcion` VARCHAR(500) NULL,
+    `tipo` ENUM('votantes', 'financiero', 'comunicacion', 'eventos', 'general') NOT NULL,
+    `formato` ENUM('pdf', 'excel', 'csv') NOT NULL,
+    `filtros` JSON NULL,
+    `incluir_graficos` TINYINT(1) NOT NULL DEFAULT 1,
+    `incluir_tablas_detalle` TINYINT(1) NOT NULL DEFAULT 1,
+    `incluir_comparativas` TINYINT(1) NOT NULL DEFAULT 1,
+    `estado` ENUM('generando', 'completado', 'error') NOT NULL DEFAULT 'generando',
+    `archivo_path` VARCHAR(255) NULL,
+    `mensaje_error` TEXT NULL,
+    `fecha_generacion` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `reportes_campana_id_created_at_index` (`campana_id`, `created_at`),
+    KEY `reportes_generado_por_id_foreign` (`generado_por_id`),
+    CONSTRAINT `reportes_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `reportes_generado_por_id_foreign`
+        FOREIGN KEY (`generado_por_id`) REFERENCES `users` (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- =====================================================================
+-- 13. Cola de trabajos
+-- =====================================================================
+--
+-- El envio masivo de SMS/correo/WhatsApp no puede ocurrir dentro de la
+-- peticion HTTP: son miles de mensajes. Estas tablas sostienen la cola
+-- que consume el proceso trabajador del proyecto (scripts/worker.php).
+
+CREATE TABLE IF NOT EXISTS `jobs` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `queue` VARCHAR(255) NOT NULL,
+    `payload` LONGTEXT NOT NULL,
+    `attempts` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `reserved_at` INT UNSIGNED NULL,
+    `available_at` INT UNSIGNED NOT NULL,
+    `created_at` INT UNSIGNED NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `jobs_queue_index` (`queue`),
+    -- El trabajador reclama trabajos por cola, disponibilidad y reserva.
+    KEY `jobs_queue_reserved_available_index` (`queue`, `reserved_at`, `available_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `job_batches` (
+    `id` VARCHAR(255) NOT NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `total_jobs` INT NOT NULL,
+    `pending_jobs` INT NOT NULL,
+    `failed_jobs` INT NOT NULL,
+    `failed_job_ids` LONGTEXT NOT NULL,
+    `options` MEDIUMTEXT NULL,
+    `cancelled_at` INT NULL,
+    `created_at` INT NOT NULL,
+    `finished_at` INT NULL,
+    PRIMARY KEY (`id`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `failed_jobs` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `uuid` VARCHAR(255) NOT NULL,
+    `connection` TEXT NOT NULL,
+    `queue` TEXT NOT NULL,
+    `payload` LONGTEXT NOT NULL,
+    `exception` LONGTEXT NOT NULL,
+    `failed_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `failed_jobs_uuid_unique` (`uuid`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+SET FOREIGN_KEY_CHECKS = 1;

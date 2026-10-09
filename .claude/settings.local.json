@@ -5,5 +5,8 @@
     ],
     "deny": [],
     "ask": []
+  },
+  "env": {
+    "GATEGUARD_EXEMPT_GLOBS": "app/**,config/**,routes/**,views/**,assets/**,database/**,tests/**,index.php,.htaccess"
   }
 }

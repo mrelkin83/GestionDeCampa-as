@@ -1,0 +1,65 @@
+-- =====================================================================
+-- Roles y permisos base del sistema
+-- =====================================================================
+--
+-- Traduccion literal de RolesAndPermissionsSeeder del sistema anterior.
+-- Los valores de `permissions` se conservan tal cual porque de ellos
+-- depende la autorizacion ya existente.
+--
+-- Nota sobre el rol 'analista': su permiso '*.view' usa el comodin al
+-- principio, y la comprobacion de permisos solo reconoce el comodin al
+-- final ('modulo.*'). Es decir, '*.view' no concede nada hoy. Se conserva
+-- igual para no alterar el comportamiento durante la migracion; corregirlo
+-- es una decision de producto, no de traduccion.
+-- =====================================================================
+
+INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_active`, `created_at`, `updated_at`) VALUES
+('super_admin', 'Super Administrador',
+ 'Acceso total al sistema, gestion de multiples campanas',
+ '["*"]', 1, NOW(), NOW()),
+
+('admin_campana', 'Administrador de Campana',
+ 'Acceso completo a su campana asignada',
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*"]', 1, NOW(), NOW()),
+
+('coordinador', 'Coordinador Territorial',
+ 'Gestion territorial, lideres y votantes de su zona',
+ '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view"]', 1, NOW(), NOW()),
+
+('operador_call_center', 'Operador Call Center',
+ 'Registro de contactos y actualizacion de votantes',
+ '["crm.view","crm.edit","comunicacion.view"]', 1, NOW(), NOW()),
+
+('analista', 'Analista',
+ 'Solo visualizacion de datos y reportes',
+ '["*.view","reportes.*"]', 1, NOW(), NOW()),
+
+('testigo', 'Testigo Electoral',
+ 'Acceso solo a la aplicacion de Dia D para reportar actas',
+ '["diad.actas.create","diad.actas.view"]', 1, NOW(), NOW());
+
+INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`, `created_at`, `updated_at`) VALUES
+-- CRM
+('crm', 'view', 'votantes', 'crm.votantes.view', 'Ver listado de votantes', NOW(), NOW()),
+('crm', 'create', 'votantes', 'crm.votantes.create', 'Crear nuevos votantes', NOW(), NOW()),
+('crm', 'edit', 'votantes', 'crm.votantes.edit', 'Editar votantes', NOW(), NOW()),
+('crm', 'delete', 'votantes', 'crm.votantes.delete', 'Eliminar votantes', NOW(), NOW()),
+('crm', 'export', 'votantes', 'crm.votantes.export', 'Exportar votantes', NOW(), NOW()),
+-- Comunicacion
+('comunicacion', 'view', 'campanas', 'comunicacion.campanas.view', 'Ver campanas de comunicacion', NOW(), NOW()),
+('comunicacion', 'create', 'campanas', 'comunicacion.campanas.create', 'Crear campanas de comunicacion', NOW(), NOW()),
+('comunicacion', 'send', 'sms', 'comunicacion.sms.send', 'Enviar SMS', NOW(), NOW()),
+('comunicacion', 'send', 'email', 'comunicacion.email.send', 'Enviar correos', NOW(), NOW()),
+('comunicacion', 'send', 'whatsapp', 'comunicacion.whatsapp.send', 'Enviar WhatsApp', NOW(), NOW()),
+-- Eventos
+('eventos', 'view', 'eventos', 'eventos.eventos.view', 'Ver eventos', NOW(), NOW()),
+('eventos', 'create', 'eventos', 'eventos.eventos.create', 'Crear eventos', NOW(), NOW()),
+('eventos', 'edit', 'eventos', 'eventos.eventos.edit', 'Editar eventos', NOW(), NOW()),
+-- Donaciones
+('donaciones', 'view', 'donaciones', 'donaciones.donaciones.view', 'Ver donaciones', NOW(), NOW()),
+('donaciones', 'create', 'donaciones', 'donaciones.donaciones.create', 'Registrar donaciones', NOW(), NOW()),
+('donaciones', 'export', 'reportes_cne', 'donaciones.reportes_cne.export', 'Exportar reportes CNE', NOW(), NOW()),
+-- Dia D
+('diad', 'view', 'actas', 'diad.actas.view', 'Ver actas', NOW(), NOW()),
+('diad', 'create', 'actas', 'diad.actas.create', 'Crear o reportar actas', NOW(), NOW()),
+('diad', 'validate', 'actas', 'diad.actas.validate', 'Validar actas', NOW(), NOW());

@@ -20,6 +20,16 @@
 .temp/
 tmp/
 
+# ========== PROYECTO PHP (migración sin frameworks) ==========
+# Contenido generado en tiempo de ejecución: registros, caché del limitador
+# de intentos, archivos subidos y reportes PDF/Excel generados. La
+# estructura de carpetas sí se versiona, mediante .gitkeep.
+/storage/logs/*
+/storage/cache/*
+/storage/uploads/*
+/storage/reportes/*
+!/storage/**/.gitkeep
+
 # ================== NODE.JS ==================
 # package-lock.json/yarn.lock SI se versionan a propósito: los scripts de
 # deploy.sh y build-android.sh usan `npm ci`, que exige un lockfile ya
@@ -171,3 +181,13 @@ Icon
 .Trashes
 .VolumeIcon.icns
 .com.apple.timemachine.donotpresent
+
+# ========== PROYECTO PHP: carpeta de registros ==========
+# Va al final a propósito: la regla general `logs/` de más arriba excluye el
+# directorio entero, y git no puede reincluir un archivo dentro de un
+# directorio excluido. Primero se reincluye la carpeta, luego se vuelven a
+# excluir sus contenidos salvo el .gitkeep, para que el proyecto recién
+# clonado tenga dónde escribir sus registros.
+!/storage/logs/
+/storage/logs/*
+!/storage/logs/.gitkeep

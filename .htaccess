@@ -1,0 +1,46 @@
+# Plataforma Electoral - front controller en la raiz
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Forzar HTTPS en produccion (desactivado en local por APP_ENV)
+    # RewriteCond %{HTTPS} off
+    # RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Quitar barra final (salvo directorios reales)
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^(.+)/$ /$1 [L,R=301]
+
+    # Servir archivos y directorios existentes tal cual (assets, uploads publicos)
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # Todo lo demas al front controller
+    RewriteRule ^ index.php [L]
+</IfModule>
+
+# Bloquear acceso directo a carpetas internas del proyecto
+RedirectMatch 404 ^/(app|config|routes|views|storage|database|tests|vendor)(/|$)
+RedirectMatch 404 ^/\.env
+RedirectMatch 404 ^/composer\.(json|lock)$
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always unset X-Powered-By
+</IfModule>
+
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/css application/javascript application/json image/svg+xml
+</IfModule>
+
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/css "access plus 1 year"
+    ExpiresByType application/javascript "access plus 1 year"
+    ExpiresByType image/svg+xml "access plus 1 month"
+</IfModule>
+
+DirectoryIndex index.php
+Options -Indexes
