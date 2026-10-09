@@ -34,6 +34,7 @@ final class App
         $app = new self(rtrim($basePath, '/\\'));
         self::$instance = $app;
 
+        $app->loadComposer();
         $app->loadEnvironment();
         $app->loadConfiguration();
         $app->configureErrorHandling();
@@ -66,6 +67,23 @@ final class App
     public function router(): Router
     {
         return $this->router;
+    }
+
+    /**
+     * Carga el autoloader de Composer si existe.
+     *
+     * Composer es opcional: solo aporta dompdf y PhpSpreadsheet para
+     * los reportes. index.php ya lo carga antes de arrancar; esto
+     * cubre a quien arranca el nucleo por su cuenta, como las pruebas
+     * o un proceso de consola.
+     */
+    private function loadComposer(): void
+    {
+        $autoload = $this->basePath . '/vendor/autoload.php';
+
+        if (is_file($autoload)) {
+            require_once $autoload;
+        }
     }
 
     private function loadEnvironment(): void

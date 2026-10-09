@@ -22,6 +22,7 @@ $suites = [
     'Finanzas: donantes, donaciones y gastos' => __DIR__ . '/FinanzasTest.php',
     'Comunicaciones y webhooks' => __DIR__ . '/ComunicacionTest.php',
     'Preconteo del dia D' => __DIR__ . '/PreconteoTest.php',
+    'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
 ];
 
 $php = PHP_BINARY;

@@ -12,6 +12,7 @@ declare(strict_types=1);
  * @var App\Core\Router $router
  */
 
+use App\Controllers\Api\AnalyticsController;
 use App\Controllers\Api\AuthController;
 use App\Controllers\Api\CampanaController;
 use App\Controllers\Api\ComunicacionController;
@@ -23,6 +24,7 @@ use App\Controllers\Api\GastoController;
 use App\Controllers\Api\MunicipioController;
 use App\Controllers\Api\PrecountController;
 use App\Controllers\Api\PuestoVotacionController;
+use App\Controllers\Api\ReporteController;
 use App\Controllers\Api\RoleController;
 use App\Controllers\Api\SegmentoController;
 use App\Controllers\Api\VotanteController;
@@ -254,6 +256,27 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas']);
         $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
             ->middleware('role:coordinador,admin_campana,super_admin');
+        /*
+        |--------------------------------------------------------------
+        | Analitica
+        |--------------------------------------------------------------
+        */
+        $router->get('/analytics/general', [AnalyticsController::class, 'general']);
+        $router->get('/analytics/votantes', [AnalyticsController::class, 'votantes']);
+        $router->get('/analytics/financiero', [AnalyticsController::class, 'financiero']);
+        $router->get('/analytics/comunicacion', [AnalyticsController::class, 'comunicacion']);
+        $router->get('/analytics/eventos', [AnalyticsController::class, 'eventos']);
+
+        /*
+        |--------------------------------------------------------------
+        | Reportes exportables
+        |--------------------------------------------------------------
+        */
+        $router->get('/reportes', [ReporteController::class, 'index']);
+        $router->post('/reportes/generar', [ReporteController::class, 'generar']);
+        $router->get('/reportes/{id}/descargar', [ReporteController::class, 'descargar']);
+        $router->delete('/reportes/{id}', [ReporteController::class, 'destroy']);
+
 
     });
 

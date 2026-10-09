@@ -391,6 +391,53 @@ tabla de agregados ya **es** la precomputación, una lectura por clave con
 índice— y en un tablero electoral en vivo cinco minutos de retraso son
 demasiados.
 
+### Fases 5 y 6 — Analítica y reportes. **Completadas y verificadas**
+
+Modelo `Reporte`; `AnalyticsService` y `ReporteService`;
+`AnalyticsController` y `ReporteController` con las 9 rutas de
+`/api/analytics/*` y `/api/reportes/*`, más la plantilla
+`views/reportes/pdf.php`. **81 de 81 pruebas correctas.**
+
+**Con esto cierran las fases 4, 5 y 6: los 112 endpoints, los 35 modelos,
+los 17 controladores y los 6 servicios del sistema anterior.**
+
+`vendor/` ya está instalado: dompdf 3.1.6 y PhpSpreadsheet 5.10 son las dos
+únicas librerías de terceros del proyecto, y son las que generan el PDF y
+el Excel de verdad —no hay simulación. El CSV no depende de nada. El núcleo
+carga el autoloader de Composer si existe, de modo que la aplicación sigue
+arrancando sin `vendor/`; lo único que deja de funcionar entonces son esos
+dos formatos, y el reporte lo dice en su mensaje de error en vez de quedar
+colgado.
+
+La analítica son cinco vistas —general, votantes, financiero, comunicación
+y eventos— sobre un rango de fechas, con series mensuales y comparativas
+contra el periodo anterior de la misma duración. Van en SQL directo: son
+agregaciones con agrupaciones y sumas condicionales, que leídas como SQL se
+entienden mejor que encadenadas sobre el constructor de consultas.
+
+Tres traducciones de motor:
+
+- **`total_asistentes::float` → división en SQL estándar.** La conversión
+  con `::` es de PostgreSQL; la media de la tasa de asistencia se promedia
+  ahora en PHP, que además es más claro.
+- **`whereHas` → `JOIN`.** No hay equivalente en el ORM propio, y el
+  resultado es el mismo con una lectura más directa.
+- **`segmentos` no lleva borrado lógico**, a diferencia de casi todas las
+  demás tablas: su consulta no filtra por `deleted_at`.
+
+Una corrección de alcance: **la analítica de comunicación no contaba los
+mensajes individuales.** Filtraba por el envío masivo del mensaje, y un
+mensaje individual no tiene ninguno, así que quedaba fuera del total, de
+las tasas y del reparto por canal. Ahora la campaña se resuelve por el
+envío o, si no hay, por el votante.
+
+El PDF se arma con una plantilla propia y barras dibujadas con `div`:
+dompdf no ejecuta JavaScript, así que no hay librería de gráficos posible.
+`incluir_comparativas` se guarda pero todavía no cambia la salida —exige
+duplicar cada consulta con el rango desplazado y decidir cómo presentarlo
+por tipo—; el reporte se genera igual, sin esa sección, en lugar de darse
+por completado con datos inventados.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -406,7 +453,8 @@ php tests/run.php
 # OK  Finanzas: donantes, donaciones y gastos  113 pruebas
 # OK  Comunicaciones y webhooks        110 pruebas
 # OK  Preconteo del dia D               81 pruebas
-# TOTAL: 565 correctas, 0 fallidas
+# OK  Analitica y reportes              81 pruebas
+# TOTAL: 646 correctas, 0 fallidas
 ```
 
 ### Fases pendientes
@@ -414,8 +462,8 @@ php tests/run.php
 | Fase | Contenido | Estado |
 |---|---|---|
 | 4 | **Completada**: los 35 modelos migrados | Hecha |
-| 5 | 2 controladores restantes (Analytics y Reportes, 9 endpoints) | Pendiente |
-| 6 | 5 servicios (Analytics, Reportes, Agregados, y el transporte real de SES/Twilio/WhatsApp) | Pendiente |
+| 5 | **Completada**: los 17 controladores y los 112 endpoints | Hecha |
+| 6 | **Completada**, salvo el transporte real de SES/Twilio/WhatsApp | Casi |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
 | 9 | Preconteo en vivo por SSE + proceso trabajador de la cola | Pendiente |
