@@ -220,6 +220,48 @@ asistencia se verifica que el votante pertenezca a la campaña del evento.
 Antes bastaba enviar el id de un votante ajeno para sumarlo a la lista de
 asistentes de otra campaña.
 
+### Fase 4-5 — Finanzas: donantes, donaciones y gastos. **Completada y verificada**
+
+Modelos `Donante`, `Donacion`, `Gasto` y `TopeLegal`; `DonanteController`,
+`DonacionController` y `GastoController` con las 22 rutas de
+`/api/donantes/*`, `/api/donaciones/*` y `/api/gastos/*`. **113 de 113
+pruebas correctas.**
+
+Es el módulo del cumplimiento ante el CNE. Una donación nace `pendiente` y
+solo cuenta para el tope cuando se confirma; un gasto nace `pendiente` y
+solo cuenta cuando se aprueba. Confirmar, rechazar, aprobar, pagar y
+reportar al CNE quedan restringidos a `admin_campana` y `super_admin`, como
+antes de la migración. Al cruzar un tope la operación no se bloquea: se
+registra marcada para validación y la respuesta lleva el aviso, que es el
+flujo que el frontend ya espera.
+
+Dos añadidos en el núcleo, necesarios para este módulo:
+
+- **La regla `required_if`.** La usan las donaciones en especie, donde la
+  descripción y el valor estimado solo se exigen si el tipo es `especie` o
+  `servicio`. El validador no la tenía y el módulo de CRM había resuelto el
+  caso a mano; ahora está en el validador, donde corresponde.
+- **Agregados sobre SQL crudo.** `sum()`, `avg()`, `max()` y `min()`
+  aceptan una `Expression`, porque todas las sumas de donaciones van sobre
+  `COALESCE(valor_estimado_especie, monto)`: una donación en especie lleva
+  el importe en la segunda columna, no en la primera.
+
+Tres traducciones de motor resueltas aquí:
+
+- **`DATE_TRUNC('month', ...)` → `DATE_FORMAT(..., '%Y-%m-01')`.** El
+  resumen de gastos por mes usaba la función de PostgreSQL.
+- **`ILIKE` → `LIKE`** en la búsqueda de donantes.
+- **El catálogo de `donantes.categoria`.** `update()` validaba contra
+  `menor, regular, mayor, frecuente`, valores que la columna nunca admitió
+  —el catálogo real es `recurrente, ocasional, grande, pequeno`—, así que
+  cualquier intento de cambiar la categoría terminaba en un error del motor
+  en vez de guardarse. Ahora la validación es la de la tabla y el caso
+  responde 422 cuando el valor no existe.
+
+Dos divisiones por cero que el original no comprobaba: un tope legal en
+cero hacía fallar con un 500 las estadísticas de donaciones y de gastos, y
+también el recálculo de alertas. Ahora el porcentaje se informa como 0.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -232,15 +274,16 @@ php tests/run.php
 # OK  Estructura electoral              47 pruebas
 # OK  CRM de votantes y segmentos       75 pruebas
 # OK  Campanas y eventos                98 pruebas
-# TOTAL: 261 correctas, 0 fallidas
+# OK  Finanzas: donantes, donaciones y gastos  113 pruebas
+# TOTAL: 374 correctas, 0 fallidas
 ```
 
 ### Fases pendientes
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 4 | 18 modelos restantes (de 35; hechos 17) | Pendiente |
-| 5 | 8 controladores de API restantes (62 endpoints de los ~111) | Pendiente |
+| 4 | 14 modelos restantes (de 35; hechos 21) | Pendiente |
+| 5 | 5 controladores de API restantes (40 endpoints de los ~111) | Pendiente |
 | 6 | 6 servicios (Analytics, Reportes, Agregados, SES, Twilio, WhatsApp) | Pendiente |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
@@ -277,6 +320,20 @@ es un rediseño; se dejan registradas para que sean decisión de producto.
 6. **El listado de campañas no mira `is_active` de la pivote.** Una
    asignación desactivada sigue apareciendo en `/campanas`, aunque
    `/campanas/{id}` la rechace con un 403. Era así antes de la migración.
+7. **Los acumulados del donante van por detrás de la realidad.**
+   `total_donado` y `numero_donaciones` solo se rehacen al registrar una
+   donación nueva, nunca al confirmarla, y el cálculo cuenta únicamente las
+   ya confirmadas —así que la donación que se acaba de registrar no entra, y
+   confirmarla después no actualiza nada. Los totales fiables son los de
+   `topes_legales`, que sí se recalculan al confirmar.
+8. **Un gasto pagado deja de contar para el tope legal.** El acumulado suma
+   solo los que están exactamente en estado `aprobado`, de modo que al
+   marcar un gasto como pagado —o como reportado al CNE— el total gastado
+   baja y el disponible sube.
+9. **`campanas.total_donaciones` y `campanas.total_gastos` no los escribe
+   nadie.** Los acumulados reales viven en `topes_legales`; esas dos
+   columnas se quedan en cero y las estadísticas de campaña las publican
+   así.
 
 ---
 

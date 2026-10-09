@@ -74,10 +74,11 @@ final class Validator
             }
 
             $nullable = in_array('nullable', $rules, true);
+            $obligatorio = in_array('required', $rules, true) || $this->requiredIfAplica($rules);
             $isEmpty = $value === null || $value === '' || (is_array($value) && $value === []);
 
             if ($isEmpty) {
-                if (in_array('required', $rules, true)) {
+                if ($obligatorio) {
                     $this->addError($field, 'required', 'El campo :campo es obligatorio.');
 
                     continue;
@@ -98,7 +99,11 @@ final class Validator
             $this->currentRules = array_values($rules);
 
             foreach ($rules as $rule) {
-                if (in_array($rule, ['required', 'nullable', 'sometimes'], true)) {
+                // required_if ya se resolvio arriba, al decidir si el campo
+                // vacio era obligatorio; aqui no tiene nada que comprobar.
+                if (in_array($rule, ['required', 'nullable', 'sometimes'], true)
+                    || str_starts_with(strtolower($rule), 'required_if:')
+                ) {
                     continue;
                 }
 
@@ -111,6 +116,39 @@ final class Validator
                 $this->validated[$field] = $value;
             }
         }
+    }
+
+    /**
+     * Resuelve 'required_if:otro_campo,valor[,valor...]': el campo es
+     * obligatorio solo cuando otro campo de la misma peticion vale alguno
+     * de los valores indicados. Es lo que usan, por ejemplo, las
+     * donaciones en especie, donde la descripcion y el valor estimado solo
+     * se exigen si el tipo es 'especie' o 'servicio'.
+     *
+     * @param list<string> $rules
+     */
+    private function requiredIfAplica(array $rules): bool
+    {
+        foreach ($rules as $rule) {
+            if (!str_starts_with(strtolower($rule), 'required_if:')) {
+                continue;
+            }
+
+            $params = array_map('trim', explode(',', substr($rule, 12)));
+            $otroCampo = array_shift($params);
+
+            if ($otroCampo === null || $otroCampo === '' || $params === []) {
+                continue;
+            }
+
+            $otroValor = $this->data[$otroCampo] ?? null;
+
+            if (is_scalar($otroValor) && in_array((string) $otroValor, $params, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function applyRule(string $field, mixed $value, string $rule): bool

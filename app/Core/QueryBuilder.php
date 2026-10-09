@@ -894,38 +894,49 @@ class QueryBuilder
         return (int) $this->aggregate('COUNT', $column);
     }
 
-    public function sum(string $column): float
+    /**
+     * Admite una Expression para sumar algo que no es una columna, como
+     * COALESCE(valor_estimado_especie, monto) en las donaciones.
+     */
+    public function sum(string|Expression $column): float
     {
         return (float) ($this->aggregate('SUM', $column) ?? 0);
     }
 
-    public function avg(string $column): ?float
+    public function avg(string|Expression $column): ?float
     {
         $value = $this->aggregate('AVG', $column);
 
         return $value === null ? null : (float) $value;
     }
 
-    public function max(string $column): mixed
+    public function max(string|Expression $column): mixed
     {
         return $this->aggregate('MAX', $column);
     }
 
-    public function min(string $column): mixed
+    public function min(string|Expression $column): mixed
     {
         return $this->aggregate('MIN', $column);
     }
 
-    private function aggregate(string $function, string $column): mixed
+    private function aggregate(string $function, string|Expression $column): mixed
     {
         $clone = clone $this;
         $clone->orders = [];
         $clone->limit = null;
         $clone->offset = null;
 
-        $expression = $column === '*'
-            ? new Expression($function . '(*) AS aggregate')
-            : new Expression($function . '(' . $this->wrap($column) . ') AS aggregate');
+        if ($column instanceof Expression) {
+            $expression = new Expression(
+                $function . '(' . $column->value() . ') AS aggregate',
+                $column->bindings()
+            );
+        } else {
+            $expression = $column === '*'
+                ? new Expression($function . '(*) AS aggregate')
+                : new Expression($function . '(' . $this->wrap($column) . ') AS aggregate');
+        }
 
         // Con GROUP BY el agregado debe envolverse en una subconsulta, o
         // MySQL devuelve una fila por grupo en lugar del total.

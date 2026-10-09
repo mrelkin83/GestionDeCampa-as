@@ -15,7 +15,10 @@ declare(strict_types=1);
 use App\Controllers\Api\AuthController;
 use App\Controllers\Api\CampanaController;
 use App\Controllers\Api\DepartamentoController;
+use App\Controllers\Api\DonacionController;
+use App\Controllers\Api\DonanteController;
 use App\Controllers\Api\EventoController;
+use App\Controllers\Api\GastoController;
 use App\Controllers\Api\MunicipioController;
 use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\RoleController;
@@ -143,6 +146,59 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->post('/eventos/{id}/confirmar-asistencia', [EventoController::class, 'confirmarAsistencia']);
         $router->get('/eventos/{id}/estadisticas', [EventoController::class, 'estadisticas']);
         $router->get('/eventos/{id}/asistencias', [EventoController::class, 'asistencias']);
+        /*
+        |--------------------------------------------------------------
+        | Donantes
+        |--------------------------------------------------------------
+        */
+        $router->get('/donantes', [DonanteController::class, 'index']);
+        $router->post('/donantes', [DonanteController::class, 'store']);
+        $router->get('/donantes/{id}', [DonanteController::class, 'show']);
+        $router->put('/donantes/{id}', [DonanteController::class, 'update']);
+        $router->post('/donantes/{id}/marcar-invalido', [DonanteController::class, 'marcarInvalido']);
+        $router->get('/donantes/{id}/historial', [DonanteController::class, 'historialDonaciones']);
+
+        /*
+        |--------------------------------------------------------------
+        | Donaciones
+        |--------------------------------------------------------------
+        | Confirmar, rechazar y reportar al CNE son acciones de direccion
+        | de campana, no de quien registra la donacion.
+        */
+        $router->get('/donaciones', [DonacionController::class, 'index']);
+        $router->post('/donaciones', [DonacionController::class, 'store']);
+        // '/estadisticas' antes de '/{id}', por el orden de resolucion.
+        $router->get('/donaciones/estadisticas', [DonacionController::class, 'estadisticas']);
+        $router->get('/donaciones/{id}', [DonacionController::class, 'show']);
+        $router->post('/donaciones/{id}/confirmar', [DonacionController::class, 'confirmar'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/donaciones/{id}/rechazar', [DonacionController::class, 'rechazar'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/donaciones/{id}/reportar-cne', [DonacionController::class, 'reportarCNE'])
+            ->middleware('role:admin_campana,super_admin');
+
+        /*
+        |--------------------------------------------------------------
+        | Gastos
+        |--------------------------------------------------------------
+        | Aprobar, rechazar, pagar y reportar al CNE son acciones de
+        | direccion de campana, no de quien registra el gasto.
+        */
+        $router->get('/gastos', [GastoController::class, 'index']);
+        $router->post('/gastos', [GastoController::class, 'store']);
+        // '/estadisticas' antes de '/{id}', por el orden de resolucion.
+        $router->get('/gastos/estadisticas', [GastoController::class, 'estadisticas']);
+        $router->get('/gastos/{id}', [GastoController::class, 'show']);
+        $router->put('/gastos/{id}', [GastoController::class, 'update']);
+        $router->post('/gastos/{id}/aprobar', [GastoController::class, 'aprobar'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/gastos/{id}/rechazar', [GastoController::class, 'rechazar'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/gastos/{id}/pagar', [GastoController::class, 'pagar'])
+            ->middleware('role:admin_campana,super_admin');
+        $router->post('/gastos/{id}/reportar-cne', [GastoController::class, 'reportarCNE'])
+            ->middleware('role:admin_campana,super_admin');
+
 
     });
 });
