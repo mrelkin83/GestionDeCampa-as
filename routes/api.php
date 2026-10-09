@@ -13,6 +13,9 @@ declare(strict_types=1);
  */
 
 use App\Controllers\Api\AuthController;
+use App\Controllers\Api\DepartamentoController;
+use App\Controllers\Api\MunicipioController;
+use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\RoleController;
 use App\Core\Dates;
 use App\Core\Response;
@@ -53,5 +56,27 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
 
         // Selector de roles al crear usuarios.
         $router->get('/roles', [RoleController::class, 'index'])->middleware('role:super_admin');
+
+        /*
+        |--------------------------------------------------------------
+        | Estructura electoral
+        |--------------------------------------------------------------
+        */
+        $router->get('/electoral/departamentos', [DepartamentoController::class, 'index']);
+        $router->get('/electoral/departamentos/{id}', [DepartamentoController::class, 'show']);
+        $router->get('/electoral/departamentos/{id}/municipios', [DepartamentoController::class, 'municipios']);
+        $router->get('/electoral/departamentos/{id}/estadisticas', [DepartamentoController::class, 'estadisticas']);
+
+        $router->get('/electoral/municipios', [MunicipioController::class, 'index']);
+        $router->get('/electoral/municipios/{id}', [MunicipioController::class, 'show']);
+        $router->get('/electoral/municipios/{id}/puestos', [MunicipioController::class, 'puestos']);
+        $router->get('/electoral/municipios/{id}/estadisticas', [MunicipioController::class, 'estadisticas']);
+
+        $router->get('/electoral/puestos', [PuestoVotacionController::class, 'index']);
+        // '/cercanos' va antes de '/{id}': el enrutador resuelve en orden de
+        // registro y, al contrario, "cercanos" entraria como si fuera un id.
+        $router->get('/electoral/puestos/cercanos', [PuestoVotacionController::class, 'cercanos']);
+        $router->get('/electoral/puestos/{id}', [PuestoVotacionController::class, 'show']);
+        $router->get('/electoral/puestos/{id}/estadisticas', [PuestoVotacionController::class, 'estadisticas']);
     });
 });

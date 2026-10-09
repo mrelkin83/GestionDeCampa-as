@@ -23,6 +23,18 @@ final class Validator
     private array $validated = [];
 
     /**
+     * Reglas del campo que se esta validando.
+     *
+     * min/max necesitan saberlo: por HTTP todo llega como cadena, asi que
+     * el tipo de PHP no basta para decidir si "200" es un numero que debe
+     * compararse por valor o un texto que debe medirse por longitud. Se
+     * decide por las reglas declaradas, igual que hace Laravel.
+     *
+     * @var list<string>
+     */
+    private array $currentRules = [];
+
+    /**
      * @param array<string, mixed> $data
      * @param array<string, string|list<string>> $rules
      * @param array<string, string> $messages mensajes a medida por "campo.regla"
@@ -83,6 +95,7 @@ final class Validator
             }
 
             $failed = false;
+            $this->currentRules = array_values($rules);
 
             foreach ($rules as $rule) {
                 if (in_array($rule, ['required', 'nullable', 'sometimes'], true)) {
@@ -196,44 +209,83 @@ final class Validator
         return Dates::parse($value) !== null;
     }
 
+    /**
+     * Decide como interpretar min/max: por valor numerico, por numero de
+     * elementos o por longitud de texto.
+     */
+    private function sizeMode(mixed $value): string
+    {
+        if (is_array($value)) {
+            return 'array';
+        }
+
+        // Si el campo se declaro numerico, "200" se compara como 200 y no
+        // como un texto de 3 caracteres.
+        foreach ($this->currentRules as $rule) {
+            if (in_array(strtolower($rule), ['numeric', 'integer', 'int'], true)) {
+                return 'numeric';
+            }
+        }
+
+        return (is_int($value) || is_float($value)) ? 'numeric' : 'string';
+    }
+
     private function checkMin(string $field, mixed $value, float $min): bool
     {
-        if (is_numeric($value) && !is_string($value)) {
-            return $this->check($field, (float) $value >= $min, 'min', "El campo :campo debe ser al menos {$min}.");
+        switch ($this->sizeMode($value)) {
+            case 'numeric':
+                return $this->check(
+                    $field,
+                    is_numeric($value) && (float) $value >= $min,
+                    'min',
+                    "El campo :campo debe ser al menos {$min}."
+                );
+
+            case 'array':
+                return $this->check(
+                    $field,
+                    count((array) $value) >= $min,
+                    'min',
+                    'El campo :campo debe tener al menos ' . (int) $min . ' elementos.'
+                );
+
+            default:
+                return $this->check(
+                    $field,
+                    mb_strlen((string) $value) >= $min,
+                    'min',
+                    'El campo :campo debe tener al menos ' . (int) $min . ' caracteres.'
+                );
         }
-
-        if (is_array($value)) {
-            return $this->check($field, count($value) >= $min, 'min', "El campo :campo debe tener al menos {$min} elementos.");
-        }
-
-        $length = mb_strlen((string) $value);
-
-        return $this->check(
-            $field,
-            $length >= $min,
-            'min',
-            'El campo :campo debe tener al menos ' . (int) $min . ' caracteres.'
-        );
     }
 
     private function checkMax(string $field, mixed $value, float $max): bool
     {
-        if (is_numeric($value) && !is_string($value)) {
-            return $this->check($field, (float) $value <= $max, 'max', "El campo :campo no puede ser mayor que {$max}.");
+        switch ($this->sizeMode($value)) {
+            case 'numeric':
+                return $this->check(
+                    $field,
+                    is_numeric($value) && (float) $value <= $max,
+                    'max',
+                    "El campo :campo no puede ser mayor que {$max}."
+                );
+
+            case 'array':
+                return $this->check(
+                    $field,
+                    count((array) $value) <= $max,
+                    'max',
+                    'El campo :campo no puede tener mas de ' . (int) $max . ' elementos.'
+                );
+
+            default:
+                return $this->check(
+                    $field,
+                    mb_strlen((string) $value) <= $max,
+                    'max',
+                    'El campo :campo no puede tener mas de ' . (int) $max . ' caracteres.'
+                );
         }
-
-        if (is_array($value)) {
-            return $this->check($field, count($value) <= $max, 'max', "El campo :campo no puede tener mas de {$max} elementos.");
-        }
-
-        $length = mb_strlen((string) $value);
-
-        return $this->check(
-            $field,
-            $length <= $max,
-            'max',
-            'El campo :campo no puede tener mas de ' . (int) $max . ' caracteres.'
-        );
     }
 
     private function checkDateComparison(string $field, mixed $value, string $other, string $rule): bool

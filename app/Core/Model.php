@@ -46,6 +46,19 @@ abstract class Model implements JsonSerializable
 
     protected static string $deletedAt = 'deleted_at';
 
+    /**
+     * Columnas geometricas (POINT, MULTIPOLYGON...).
+     *
+     * MySQL las devuelve y las espera en binario (WKB), que no es
+     * representable en JSON. Al leer se convierten a texto (WKT) y al
+     * escribir se interpretan desde texto, de modo que el resto del
+     * codigo trabaja siempre con cadenas como "POINT(-74.07 4.71)" -el
+     * mismo formato que exponia la capa PostGIS anterior.
+     *
+     * @var list<string>
+     */
+    protected static array $spatial = [];
+
     /** @var array<string, mixed> */
     protected array $attributes = [];
 
@@ -111,7 +124,28 @@ abstract class Model implements JsonSerializable
 
     public static function query(): QueryBuilder
     {
-        return (new QueryBuilder(static::table()))->setModel(static::class);
+        $query = (new QueryBuilder(static::table()))->setModel(static::class);
+
+        if (static::$spatial === []) {
+            return $query;
+        }
+
+        // Se pide '*' y, despues, la version en texto de cada columna
+        // geometrica con el mismo nombre: al repetirse el nombre de
+        // columna, el valor que queda en la fila es el ultimo, es decir
+        // el texto legible y no el binario.
+        $query->addSelect(new Expression(static::table() . '.*'));
+
+        foreach (static::$spatial as $column) {
+            $query->addSelect(new Expression(sprintf(
+                'ST_AsText(`%s`.`%s`) AS `%s`',
+                static::table(),
+                $column,
+                $column
+            )));
+        }
+
+        return $query;
     }
 
     public static function where(string|\Closure|array $column, mixed $operator = null, mixed $value = null): QueryBuilder
@@ -359,8 +393,20 @@ abstract class Model implements JsonSerializable
         return $model;
     }
 
+    /**
+     * Gancho que se ejecuta antes de cada escritura. Las subclases lo
+     * sobrescriben para derivar columnas a partir de otras (por ejemplo
+     * la geometria de un puesto a partir de su latitud y longitud).
+     */
+    protected function beforeSave(): void
+    {
+        // Sin comportamiento por omision.
+    }
+
     public function save(): bool
     {
+        $this->beforeSave();
+
         $now = Dates::nowString();
 
         if ($this->exists) {
@@ -429,6 +475,15 @@ abstract class Model implements JsonSerializable
         foreach ($values as $key => $value) {
             if ($value instanceof Expression) {
                 $prepared[$key] = $value;
+
+                continue;
+            }
+
+            // Columna geometrica: el valor llega como WKT y MySQL necesita
+            // que se interprete con el sistema de referencia 4326 (el de
+            // las coordenadas GPS).
+            if (in_array($key, static::$spatial, true) && is_string($value) && $value !== '') {
+                $prepared[$key] = new Expression('ST_GeomFromText(?, 4326)', [$value]);
 
                 continue;
             }

@@ -1048,13 +1048,39 @@ class QueryBuilder
             throw new InvalidArgumentException('No hay valores para insertar.');
         }
 
-        $columns = array_keys($values);
-        $wrapped = implode(', ', array_map(fn (string $c): string => $this->wrap($c), $columns));
-        $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+        $wrapped = [];
+        $placeholders = [];
+        $bindings = [];
 
-        $sql = sprintf('INSERT INTO %s (%s) VALUES (%s)', $this->wrap($this->table), $wrapped, $placeholders);
+        foreach ($values as $column => $value) {
+            $wrapped[] = $this->wrap((string) $column);
 
-        return $this->database()->insert($sql, array_values($values));
+            // Una expresion se inserta como SQL (por ejemplo
+            // ST_GeomFromText(?, 4326) para una columna geometrica), no
+            // como un valor enlazado: MySQL no acepta texto crudo en una
+            // columna GEOMETRY.
+            if ($value instanceof Expression) {
+                $placeholders[] = $value->value();
+
+                foreach ($value->bindings() as $binding) {
+                    $bindings[] = $binding;
+                }
+
+                continue;
+            }
+
+            $placeholders[] = '?';
+            $bindings[] = $value;
+        }
+
+        $sql = sprintf(
+            'INSERT INTO %s (%s) VALUES (%s)',
+            $this->wrap($this->table),
+            implode(', ', $wrapped),
+            implode(', ', $placeholders)
+        );
+
+        return $this->database()->insert($sql, $bindings);
     }
 
     /** @param list<array<string, mixed>> $rows */
@@ -1066,20 +1092,37 @@ class QueryBuilder
 
         $columns = array_keys($rows[0]);
         $wrapped = implode(', ', array_map(fn (string $c): string => $this->wrap($c), $columns));
-        $rowPlaceholder = '(' . implode(', ', array_fill(0, count($columns), '?')) . ')';
         $bindings = [];
+        $grupos = [];
 
         foreach ($rows as $row) {
+            $placeholders = [];
+
             foreach ($columns as $column) {
-                $bindings[] = $row[$column] ?? null;
+                $value = $row[$column] ?? null;
+
+                if ($value instanceof Expression) {
+                    $placeholders[] = $value->value();
+
+                    foreach ($value->bindings() as $binding) {
+                        $bindings[] = $binding;
+                    }
+
+                    continue;
+                }
+
+                $placeholders[] = '?';
+                $bindings[] = $value;
             }
+
+            $grupos[] = '(' . implode(', ', $placeholders) . ')';
         }
 
         $sql = sprintf(
             'INSERT INTO %s (%s) VALUES %s',
             $this->wrap($this->table),
             $wrapped,
-            implode(', ', array_fill(0, count($rows), $rowPlaceholder))
+            implode(', ', $grupos)
         );
 
         return $this->database()->affectingStatement($sql, $bindings);
