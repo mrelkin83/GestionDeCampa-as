@@ -117,12 +117,35 @@ regresiones de seguridad: token falso → 401, token revocado → 401, usuario
 desactivado → 403 aun con token válido, testigo → 403 en ruta de super_admin,
 y el sexto intento de login → 429.
 
+### Fase 4-5 (en curso) — Estructura electoral. **Completada y verificada**
+
+Modelos `Departamento`, `Municipio`, `ZonaElectoral`, `PuestoVotacion`, `Mesa`;
+controladores y las 12 rutas de `/api/electoral/*`. **47 de 47 pruebas correctas.**
+
+Tres traducciones de motor resueltas aquí:
+
+- **Columnas geométricas.** El modelo base declara sus columnas geométricas: al
+  leer se convierten a texto con `ST_AsText` y al escribir se interpretan con
+  `ST_GeomFromText`, así que el código sigue trabajando con cadenas
+  `POINT(lng lat)` como con PostGIS. Se conserva la derivación automática de la
+  geometría del puesto desde su latitud/longitud.
+- **Búsqueda por proximidad sin PostGIS.** `ST_DWithin`/`ST_Distance` pasan a la
+  fórmula del semiverseno sobre latitud/longitud, con prefiltro por recuadro que
+  sí usa el índice. Verificado: a 5 km encuentra 2 puestos, descarta el de 30 km
+  y el sin coordenadas; distancias de 0 m y ~2000 m.
+- **`ILIKE` → `LIKE`**, equivalente bajo la coteja `utf8mb4_unicode_ci`.
+
+También corrigió un defecto propio del validador: por HTTP todo llega como
+cadena, así que `min`/`max` medían longitud de texto en vez de valor numérico
+(`"200"` pasaba un `max:90`). Ahora el modo se decide por las reglas del campo,
+como en Laravel. Afectaba a toda validación numérica de la API.
+
 ### Fases pendientes
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 4 | 31 modelos restantes | Pendiente |
-| 5 | 15 controladores de API restantes (~100 endpoints) | Pendiente |
+| 4 | 26 modelos restantes (de 35; hechos 9) | Pendiente |
+| 5 | 12 controladores de API restantes (~95 endpoints) | Pendiente |
 | 6 | 6 servicios (Analytics, Reportes, Agregados, SES, Twilio, WhatsApp) | Pendiente |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
