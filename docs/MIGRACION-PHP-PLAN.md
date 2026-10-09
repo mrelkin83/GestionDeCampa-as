@@ -117,7 +117,7 @@ regresiones de seguridad: token falso → 401, token revocado → 401, usuario
 desactivado → 403 aun con token válido, testigo → 403 en ruta de super_admin,
 y el sexto intento de login → 429.
 
-### Fase 4-5 (en curso) — Estructura electoral. **Completada y verificada**
+### Fase 4-5 — Estructura electoral. **Completada y verificada**
 
 Modelos `Departamento`, `Municipio`, `ZonaElectoral`, `PuestoVotacion`, `Mesa`;
 controladores y las 12 rutas de `/api/electoral/*`. **47 de 47 pruebas correctas.**
@@ -140,12 +140,107 @@ cadena, así que `min`/`max` medían longitud de texto en vez de valor numérico
 (`"200"` pasaba un `max:90`). Ahora el modo se decide por las reglas del campo,
 como en Laravel. Afectaba a toda validación numérica de la API.
 
+### Fase 4-5 — CRM de votantes y segmentos. **Completada y verificada**
+
+Modelos `Votante`, `Contacto`, `Segmento`, `CensoElectoral`, `CensoVersion` y
+`CensoImportacion`; `VotanteController` y `SegmentoController` con las 16 rutas
+de `/api/crm/*`. **75 de 75 pruebas correctas.**
+
+Se conservan las URLs y las formas de respuesta, incluido el paginador plano de
+`/crm/segmentos/{id}/votantes`: el frontend lo consume con el tipo
+`VotantePagination` y, a diferencia del resto de la API, no va envuelto en
+`{success, data}`.
+
+Tres traducciones de motor resueltas aquí:
+
+- **`EXTRACT(YEAR FROM AGE(...))` → `TIMESTAMPDIFF`.** El criterio `rango_edad`
+  de los segmentos dinámicos usaba la función `AGE()`, propia de PostgreSQL.
+- **`ILIKE` → `LIKE`**, igual que en la fase anterior.
+- **Un criterio de segmento desconocido se ignora** en lugar de llevar su clave
+  al SQL como nombre de columna arbitrario.
+
+Dos correcciones en el núcleo, nacidas de este módulo:
+
+- **Los timestamps no se convertían a fecha.** `created_at`, `updated_at` y
+  `deleted_at` salían como texto de MySQL en vez de ISO 8601, y cualquier código
+  que los tratara como fecha fallaba con error de tipo —es lo que ocurría en
+  `recalcular()`. Ahora se convierten siempre, sin declararlos en `$casts`, igual
+  que hacía Eloquent. Afectaba a todas las respuestas de la API.
+- **El historial de contactos desempata por `id`.** Dos contactos registrados en
+  el mismo segundo comparten `created_at` y su orden quedaba al azar, justo lo
+  que pasa al registrar varios seguidos.
+
+Dos endurecimientos deliberados, que el original no tenía:
+
+- Al agregar votantes a un segmento estático se filtran los ids a los que
+  pertenecen a la campaña del segmento. Antes bastaba enviar el id de un votante
+  ajeno para cruzar datos entre campañas a través de la pivote.
+- `store()` y `update()` escriben solo los campos validados. De lo contrario se
+  podrían fijar `scoring`, `es_lider` o `es_verificado` al crear un votante, o
+  cambiar su identidad y su campaña al editarlo.
+
+### Fase 4-5 — Campañas y eventos. **Completada y verificada**
+
+Modelos `Evento` y `EventoAsistencia`, más el `Campana` ya existente
+completado con sus relaciones territoriales, sus scopes y la generación de
+slug; `CampanaController` y `EventoController` con las 13 rutas de
+`/api/campanas/*` y `/api/eventos/*`. **98 de 98 pruebas correctas.**
+
+El alcance del listado de campañas depende del rol: un `super_admin` ve
+todas, cualquier otro usuario solo las asignadas. Crear una campaña sigue
+restringido a `super_admin`, porque quien la crea queda como su
+`admin_campana`.
+
+Una corrección en el núcleo, descubierta aquí y de alcance general:
+
+- **Las relaciones se serializaban con el nombre del método.** La API
+  publicaba `cargoElectoral`, `puestoVotacion` o `zonaElectoral`, mientras
+  el frontend lee `cargo_electoral` y `puesto_votacion` —es la grafía que
+  producía Eloquent, que pasa los nombres de relación a snake_case al
+  serializar. Cualquier relación de dos palabras llegaba al cliente con una
+  clave que no sabía leer; se ve, por ejemplo, en `DashboardDiaD.tsx`, que
+  encadena `polling_table.puesto_votacion`. Afectaba también a los módulos
+  de estructura electoral y CRM ya migrados.
+
+Tres correcciones propias del módulo:
+
+- **El slug cuenta también las campañas borradas.** La columna es única en
+  la tabla y una campaña con borrado lógico sigue ocupando su slug, así que
+  el criterio anterior —que las ignoraba— acababa en un choque de clave
+  única.
+- **Crear la campaña y asignar a su creador van en una transacción**, y el
+  rol `admin_campana` se comprueba antes de escribir nada: una campaña sin
+  usuarios asignados sería invisible para siempre.
+- **`update()` de campaña validaba cuatro campos y escribía ocho.** Ahora se
+  validan los ocho, de modo que `logo_url`, `fecha_inicio`, `fecha_fin` y
+  `configuracion` siguen siendo editables pero ya comprobados.
+
+Y un endurecimiento, el mismo patrón que en los segmentos: al confirmar
+asistencia se verifica que el votante pertenezca a la campaña del evento.
+Antes bastaba enviar el id de un votante ajeno para sumarlo a la lista de
+asistentes de otra campaña.
+
+### Suite de pruebas, ya versionada
+
+`tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
+fuera. El lanzador ejecuta cada suite en un proceso aparte, así que son
+repetibles:
+
+```bash
+php tests/run.php
+# OK  Autenticacion y autorizacion      41 pruebas
+# OK  Estructura electoral              47 pruebas
+# OK  CRM de votantes y segmentos       75 pruebas
+# OK  Campanas y eventos                98 pruebas
+# TOTAL: 261 correctas, 0 fallidas
+```
+
 ### Fases pendientes
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 4 | 26 modelos restantes (de 35; hechos 9) | Pendiente |
-| 5 | 12 controladores de API restantes (~95 endpoints) | Pendiente |
+| 4 | 18 modelos restantes (de 35; hechos 17) | Pendiente |
+| 5 | 8 controladores de API restantes (62 endpoints de los ~111) | Pendiente |
 | 6 | 6 servicios (Analytics, Reportes, Agregados, SES, Twilio, WhatsApp) | Pendiente |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
@@ -169,6 +264,19 @@ es un rediseño; se dejan registradas para que sean decisión de producto.
 3. **Resolución implícita de campaña.** Cuando la petición no trae `campana_id`
    se usa la primera campaña del usuario, porque el frontend nunca tuvo un
    selector de campaña.
+4. **Un endpoint sin el sobre `{success, data}`.**
+   `/crm/segmentos/{id}/votantes` devuelve el paginador plano, distinto al
+   resto de la API, porque es la forma que el frontend ya espera
+   (`VotantePagination`).
+5. **Los contadores del check-in se quedan cortos o se pasan.** Un check-in
+   sin confirmación previa no suma a `total_confirmados`, y un segundo
+   check-in del mismo votante vuelve a sumar a `total_asistentes`. La tasa
+   de asistencia puede así superar el 100%. Corregirlo cambiaría las cifras
+   que ya muestran los informes, de modo que se deja como estaba y queda
+   fijado en una prueba para que no se corrija por descuido.
+6. **El listado de campañas no mira `is_active` de la pivote.** Una
+   asignación desactivada sigue apareciendo en `/campanas`, aunque
+   `/campanas/{id}` la rechace con un 403. Era así antes de la migración.
 
 ---
 
@@ -199,6 +307,9 @@ php -S localhost:8000
 
 # 4. Comprobación
 curl http://localhost:8000/api/health
+
+# 5. Pruebas (necesitan la base de datos arriba; la dejan limpia al terminar)
+php tests/run.php
 ```
 
 `vendor/` todavía no es necesario: el autoloader propio cubre todo el código

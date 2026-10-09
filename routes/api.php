@@ -13,7 +13,9 @@ declare(strict_types=1);
  */
 
 use App\Controllers\Api\AuthController;
+use App\Controllers\Api\CampanaController;
 use App\Controllers\Api\DepartamentoController;
+use App\Controllers\Api\EventoController;
 use App\Controllers\Api\MunicipioController;
 use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\RoleController;
@@ -83,6 +85,21 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
 
         /*
         |--------------------------------------------------------------
+        | Campanas electorales
+        |--------------------------------------------------------------
+        | Crear una campana queda en super_admin: quien la crea se queda
+        | como su admin_campana, asi que sin esta restriccion cualquier
+        | usuario autenticado -incluido un testigo, el rol de menor
+        | privilegio- podria crearse una campana propia y administrarla.
+        */
+        $router->get('/campanas', [CampanaController::class, 'index']);
+        $router->post('/campanas', [CampanaController::class, 'store'])->middleware('role:super_admin');
+        $router->get('/campanas/{id}', [CampanaController::class, 'show']);
+        $router->put('/campanas/{id}', [CampanaController::class, 'update']);
+        $router->get('/campanas/{id}/estadisticas', [CampanaController::class, 'estadisticas']);
+
+        /*
+        |--------------------------------------------------------------
         | CRM - Votantes
         |--------------------------------------------------------------
         */
@@ -109,5 +126,23 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->post('/crm/segmentos/{id}/agregar-votantes', [SegmentoController::class, 'agregarVotantes']);
         $router->post('/crm/segmentos/{id}/remover-votantes', [SegmentoController::class, 'removerVotantes']);
         $router->post('/crm/segmentos/{id}/recalcular', [SegmentoController::class, 'recalcular']);
+
+        /*
+        |--------------------------------------------------------------
+        | Eventos
+        |--------------------------------------------------------------
+        */
+        $router->get('/eventos', [EventoController::class, 'index']);
+        $router->post('/eventos', [EventoController::class, 'store']);
+        // '/checkin/{qrToken}' lleva tres segmentos, asi que no compite
+        // con '/eventos/{id}'; se declara aqui para seguir el orden que
+        // ya tenia la API.
+        $router->post('/eventos/checkin/{qrToken}', [EventoController::class, 'checkin']);
+        $router->get('/eventos/{id}', [EventoController::class, 'show']);
+        $router->put('/eventos/{id}', [EventoController::class, 'update']);
+        $router->post('/eventos/{id}/confirmar-asistencia', [EventoController::class, 'confirmarAsistencia']);
+        $router->get('/eventos/{id}/estadisticas', [EventoController::class, 'estadisticas']);
+        $router->get('/eventos/{id}/asistencias', [EventoController::class, 'asistencias']);
+
     });
 });

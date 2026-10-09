@@ -18,6 +18,7 @@ $suites = [
     'Autenticacion y autorizacion' => __DIR__ . '/AutenticacionTest.php',
     'Estructura electoral' => __DIR__ . '/EstructuraElectoralTest.php',
     'CRM de votantes y segmentos' => __DIR__ . '/CrmVotantesTest.php',
+    'Campanas y eventos' => __DIR__ . '/CampanasEventosTest.php',
 ];
 
 $php = PHP_BINARY;

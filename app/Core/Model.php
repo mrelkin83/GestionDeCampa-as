@@ -823,6 +823,11 @@ abstract class Model implements JsonSerializable
                 continue;
             }
 
+            // La clave va en snake_case, no con el nombre del metodo que
+            // declara la relacion: el frontend lee puesto_votacion y
+            // cargo_electoral porque asi serializaba Eloquent.
+            $key = self::snake($key);
+
             if ($value instanceof Model) {
                 $data[$key] = $value->toArray();
             } elseif (is_array($value)) {
@@ -836,6 +841,12 @@ abstract class Model implements JsonSerializable
         }
 
         return $data;
+    }
+
+    /** Convierte unNombreCamello en un_nombre_camello. */
+    private static function snake(string $value): string
+    {
+        return strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $value));
     }
 
     /** @return array<string, mixed> */

@@ -62,9 +62,11 @@ comprobar(
 echo "=== 2. Escritura, hashing y serializacion ===\n";
 
 // Limpieza de una corrida anterior.
-$db->affectingStatement('DELETE FROM personal_access_tokens');
-$db->affectingStatement('DELETE FROM campana_user');
-$db->affectingStatement('DELETE FROM users');
+$db->exec('SET FOREIGN_KEY_CHECKS = 0');
+foreach (['eventos_asistencia', 'eventos', 'personal_access_tokens', 'campana_user', 'users'] as $tabla) {
+    $db->affectingStatement("DELETE FROM {$tabla}");
+}
+$db->exec('SET FOREIGN_KEY_CHECKS = 1');
 
 $usuario = User::create([
     'email' => 'admin@plataforma.test',

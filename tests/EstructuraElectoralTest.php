@@ -222,8 +222,11 @@ comprobar('scope genero de mesas', Mesa::scopeGenero(Mesa::query(), 'F')->count(
 
 echo "=== 3. API protegida ===\n";
 
-$db->affectingStatement('DELETE FROM personal_access_tokens');
-$db->affectingStatement('DELETE FROM users');
+$db->exec('SET FOREIGN_KEY_CHECKS = 0');
+foreach (['eventos_asistencia', 'eventos', 'personal_access_tokens', 'users'] as $tabla) {
+    $db->affectingStatement("DELETE FROM {$tabla}");
+}
+$db->exec('SET FOREIGN_KEY_CHECKS = 1');
 
 $rol = Role::where('name', 'coordinador')->first();
 $usuario = User::create([
