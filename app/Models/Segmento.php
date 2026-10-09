@@ -64,6 +64,11 @@ final class Segmento extends Model
         return $this->belongsToMany(Votante::class, 'segmento_votante', 'segmento_id', 'votante_id');
     }
 
+    public static function scopeCampana(QueryBuilder $query, int $campanaId): QueryBuilder
+    {
+        return $query->where('segmentos.campana_id', '=', $campanaId);
+    }
+
     public static function scopeDinamicos(QueryBuilder $query): QueryBuilder
     {
         return $query->where('segmentos.es_dinamico', '=', true);

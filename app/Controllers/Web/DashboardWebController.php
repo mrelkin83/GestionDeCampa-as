@@ -1,0 +1,137 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers\Web;
+
+use App\Core\Database;
+use App\Core\Request;
+use App\Core\Response;
+use App\Models\Election;
+use App\Models\ElectionPosition;
+use App\Services\AgregadosService;
+use App\Services\AnalyticsService;
+
+/**
+ * Tablero general y tablero del dia D.
+ *
+ * El tablero general resume los cuatro modulos con los mismos indicadores
+ * que mostraba el de React. El del dia D sigue los resultados del
+ * preconteo en vivo: aqui se renderiza el estado inicial en el servidor y
+ * el flujo de eventos (SSE) lo va actualizando sin recargar.
+ */
+final class DashboardWebController extends WebController
+{
+    public function __construct(
+        private readonly AnalyticsService $analytics = new AnalyticsService(),
+        private readonly AgregadosService $agregados = new AgregadosService()
+    ) {
+    }
+
+    public function index(Request $request): Response
+    {
+        $campanaId = $this->campanaId($request);
+
+        if ($campanaId === null) {
+            return $this->vista($request, 'pages/dashboard/index', [
+                'titulo' => 'Tablero',
+                'resumen' => null,
+            ]);
+        }
+
+        return $this->vista($request, 'pages/dashboard/index', [
+            'titulo' => 'Tablero',
+            'resumen' => $this->analytics->general($campanaId, []),
+            'proximosEventos' => Database::connection()->select(
+                'SELECT `id`, `nombre`, `tipo`, `fecha_inicio`, `total_confirmados`, `meta_asistentes`'
+                . ' FROM `eventos` WHERE `campana_id` = ? AND `deleted_at` IS NULL AND `fecha_inicio` > NOW()'
+                . ' ORDER BY `fecha_inicio` LIMIT 5',
+                [$campanaId]
+            ),
+            'ultimasDonaciones' => Database::connection()->select(
+                'SELECT d.`id`, d.`monto`, d.`valor_estimado_especie`, d.`tipo`, d.`estado`, d.`fecha_donacion`,'
+                . ' do.`nombres`, do.`apellidos`, do.`razon_social`'
+                . ' FROM `donaciones` d INNER JOIN `donantes` do ON do.`id` = d.`donante_id`'
+                . ' WHERE d.`campana_id` = ? AND d.`deleted_at` IS NULL'
+                . ' ORDER BY d.`fecha_donacion` DESC, d.`id` DESC LIMIT 5',
+                [$campanaId]
+            ),
+        ]);
+    }
+
+    /**
+     * Tablero del dia D.
+     *
+     * El cargo y el ambito territorial llegan por la consulta; sin ellos
+     * se toman el primer cargo de la eleccion activa y el departamento de
+     * la campana, que es lo que un coordinador quiere ver al entrar.
+     */
+    public function diaD(Request $request): Response
+    {
+        $campana = $this->campanaActiva($request, $this->campanasDelUsuario($request->user()));
+
+        $cargos = $this->cargosDisponibles();
+        $cargoId = $request->integer('election_position_id', 0);
+
+        if ($cargoId === 0 && $cargos !== []) {
+            $cargoId = (int) $cargos[0]['id'];
+        }
+
+        $ambito = $request->string('scope_type', 'DEPARTAMENTO');
+        $ambito = in_array($ambito, AgregadosService::AMBITOS, true) ? $ambito : 'DEPARTAMENTO';
+
+        $ambitoId = $request->integer('scope_id', 0);
+
+        if ($ambitoId === 0) {
+            $ambitoId = (int) ($campana?->getAttribute('departamento_id') ?? 0);
+            $ambito = $ambitoId > 0 ? 'DEPARTAMENTO' : $ambito;
+        }
+
+        $resultados = null;
+        $info = null;
+        $alertas = [];
+
+        if ($cargoId > 0 && $ambitoId > 0) {
+            $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
+            $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
+            $alertas = Database::connection()->select(
+                'SELECT v.`severidad`, v.`tipo`, v.`mensaje`, m.`numero` AS mesa'
+                . ' FROM `precount_validations` v'
+                . ' INNER JOIN `precount_records` r ON r.`id` = v.`precount_record_id`'
+                . ' LEFT JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
+                . ' WHERE v.`resuelta` = 0 AND r.`election_position_id` = ?'
+                . " ORDER BY CASE v.`severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END,"
+                . ' v.`created_at` DESC LIMIT 10',
+                [$cargoId]
+            );
+        }
+
+        return $this->vista($request, 'pages/dashboard/dia-d', [
+            'titulo' => 'Dia D',
+            'cargos' => $cargos,
+            'cargoId' => $cargoId,
+            'ambito' => $ambito,
+            'ambitoId' => $ambitoId,
+            'resultados' => $resultados,
+            'info' => $info,
+            'alertas' => $alertas,
+            'ambitos' => AgregadosService::AMBITOS,
+        ]);
+    }
+
+    /**
+     * Cargos de las elecciones activas, para el selector del tablero.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function cargosDisponibles(): array
+    {
+        return Database::connection()->select(
+            'SELECT p.`id`, p.`nombre`, p.`nivel`, e.`nombre` AS eleccion'
+            . ' FROM `election_positions` p'
+            . ' INNER JOIN `elections` e ON e.`id` = p.`election_id`'
+            . ' WHERE e.`activa` = 1'
+            . ' ORDER BY e.`fecha` DESC, p.`nivel`, p.`nombre`'
+        );
+    }
+}

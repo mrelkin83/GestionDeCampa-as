@@ -24,6 +24,7 @@ $suites = [
     'Preconteo del dia D' => __DIR__ . '/PreconteoTest.php',
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
     'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
+    'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 
 $php = PHP_BINARY;

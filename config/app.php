@@ -45,5 +45,8 @@ return [
         'campana' => App\Middleware\CheckCampanaAccess::class,
         'throttle' => App\Middleware\ThrottleRequests::class,
         'cors' => App\Middleware\Cors::class,
+        // Interfaz web: sesion con cookie y token de formulario.
+        'web.auth' => App\Middleware\WebAuthenticate::class,
+        'csrf' => App\Middleware\VerifyCsrfToken::class,
     ],
 ];

@@ -60,7 +60,7 @@ app/
     Request, Response, Middleware, Controller,
     Database, QueryBuilder, Expression, Model, Relations/*,
     Auth, Hash, Validator, View, Dates, Logger, ExceptionHandler,
-    Queue, Worker, Http
+    Queue, Worker, Http, Session
   Middleware/          <- auth, active, role, permission, campana, throttle, cors
   Models/
   Controllers/{Api,Web}/
@@ -492,6 +492,58 @@ el canal de vuelta del WebSocket no se usaba para nada —y un WebSocket
 exige un proceso siempre levantado y un protocolo aparte, mientras SSE es
 HTTP de toda la vida y funciona en hosting compartido.
 
+### Fase 7 — Interfaz web en PHP, Tailwind y JavaScript vanilla. **Completada y verificada**
+
+`Session` y los middleware `web.auth` y `csrf` en el núcleo; `WebController`
+como base y ocho controladores en `app/Controllers/Web/`; el layout de la
+aplicación, el de las pantallas sin sesión, siete componentes y las páginas
+de todos los módulos; `assets/js/app.js` y `assets/js/preconteo.js`; y el
+CSS de Tailwind compilado en `assets/css/app.css`. **51 de 51 pruebas
+correctas** sobre las 19 páginas, los formularios y los permisos.
+
+**Dos superficies, una sola lógica.** La API sigue autenticando con token
+portador —es lo que usan la PWA y cualquier cliente externo— y la interfaz
+web usa sesión con cookie, que es lo natural cuando las páginas las sirve
+el propio servidor: no hay que guardar credenciales en el navegador ni
+reenviarlas en cada petición. La cookie va `HttpOnly` y `SameSite=Lax`, y
+cada formulario lleva su token contra falsificación de peticiones. Los
+controladores web comparten los modelos y los servicios con los de la API,
+de modo que las cifras de la pantalla y las del JSON no pueden divergir.
+
+**Lo que en React era estado, aquí lo resuelve el servidor.** El menú
+desplegado, la pestaña activa, el formulario repoblado tras un error: todo
+sale de la ruta actual y de la sesión. En JavaScript queda solo lo que el
+HTML no sabe hacer solo —abrir el menú en pantallas pequeñas, confirmar una
+acción sin vuelta atrás, el flujo de resultados en vivo—, sin framework y
+sin dependencias.
+
+**El diseño se conserva.** La paleta `primary` es la misma de
+`frontend-web/tailwind.config.cjs`, y las clases de cada pantalla vienen de
+sus componentes de React. Los iconos de `lucide-react` pasan a SVG en línea
+con los mismos trazos, así que no hay ninguna dependencia de JavaScript
+para dibujarlos. El CSS compilado —17 KB— va versionado, de modo que
+**desplegar no necesita Node**; solo hace falta para recompilarlo:
+
+```bash
+npm run css        # compila una vez
+npm run css:watch  # recompila al editar las vistas
+```
+
+Dos cosas que la interfaz anterior no tenía:
+
+- **Selector de campaña.** El frontend de React tomaba siempre la primera
+  campaña del usuario porque nunca tuvo selector —y por eso la resolución
+  implícita de campaña sigue en la lista de comportamientos conservados de
+  la API. Aquí hay un selector en la cabecera y la elección queda
+  recordada en la sesión.
+- **El tablero del día D se actualiza solo**, por el flujo de eventos del
+  servidor, sin recargar la página.
+
+Una corrección en el núcleo: **`Segmento` no tenía `scopeCampana`.** Los
+demás modelos acotados por campaña sí lo traían; en el CRM el filtro se
+escribía a mano en el controlador. Ahora está donde corresponde y lo usan
+las dos superficies.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -509,7 +561,8 @@ php tests/run.php
 # OK  Preconteo del dia D               81 pruebas
 # OK  Analitica y reportes              81 pruebas
 # OK  Cola y proceso trabajador         46 pruebas
-# TOTAL: 692 correctas, 0 fallidas
+# OK  Interfaz web                      51 pruebas
+# TOTAL: 743 correctas, 0 fallidas
 ```
 
 ### Fases pendientes
@@ -519,7 +572,7 @@ php tests/run.php
 | 4 | **Completada**: los 35 modelos migrados | Hecha |
 | 5 | **Completada**: los 17 controladores y los 112 endpoints | Hecha |
 | 6 | **Completada**: los 6 servicios, con el transporte real de los tres proveedores | Hecha |
-| 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
+| 7 | **Completada**: 19 páginas y 7 componentes en plantillas PHP + Tailwind + JS vanilla | Hecha |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
 | 9 | **Completada**: SSE del preconteo y proceso trabajador de la cola | Hecha |
 | 10 | Suite de tests (equivalente a los 147 + 18 + 57 actuales) | Pendiente |

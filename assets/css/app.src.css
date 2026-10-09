@@ -1,0 +1,44 @@
+/*
+ * Hoja de entrada de Tailwind.
+ *
+ * El archivo servido es assets/css/app.css, que sale de compilar este con
+ * el CLI de Tailwind. Se versiona el compilado para que el despliegue no
+ * necesite Node:
+ *
+ *   npm run css        (una vez)
+ *   npm run css:watch  (durante el desarrollo)
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+    html {
+        font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+    }
+
+    /* Solo para lectores de pantalla: lo usan las etiquetas de los filtros. */
+    .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border-width: 0;
+    }
+
+    /* El marcador de los <details> del menu lateral estorba. */
+    summary::-webkit-details-marker {
+        display: none;
+    }
+
+    summary {
+        list-style: none;
+    }
+}
