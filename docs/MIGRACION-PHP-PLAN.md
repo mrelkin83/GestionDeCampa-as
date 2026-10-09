@@ -59,13 +59,15 @@ app/
     Autoloader, Env, Config, App, Router, Route, PendingGroup,
     Request, Response, Middleware, Controller,
     Database, QueryBuilder, Expression, Model, Relations/*,
-    Auth, Hash, Validator, View, Dates, Logger, ExceptionHandler, Queue
+    Auth, Hash, Validator, View, Dates, Logger, ExceptionHandler,
+    Queue, Worker, Http
   Middleware/          <- auth, active, role, permission, campana, throttle, cors
   Models/
   Controllers/{Api,Web}/
   Services/
   Support/helpers.php
 routes/{api,web}.php
+scripts/worker.php     <- proceso trabajador de la cola
 views/{layouts,components,pages}/
 assets/{css,js}/
 database/{schema.sql,seeds/}
@@ -438,6 +440,58 @@ duplicar cada consulta con el rango desplazado y decidir cómo presentarlo
 por tipo—; el reporte se genera igual, sin esa sección, en lugar de darse
 por completado con datos inventados.
 
+### Fases 6 y 9 — Transporte, cola y preconteo en vivo. **Completadas y verificadas**
+
+`Http` y `HttpResponse` en el núcleo; `TwilioService`, `SesService` y
+`WhatsAppService` tras el contrato `ProveedorMensajeria`;
+`MensajeriaService` como despachador; `Worker` y `scripts/worker.php`;
+`PreconteoStreamController` con la ruta `/api/preconteo/stream`.
+**46 de 46 pruebas correctas.**
+
+**Sin SDK de terceros.** Twilio se habla por su API REST con autenticación
+básica y un formulario; WhatsApp por la API Graph de Meta con JSON; y SES
+por su API v2, **firmando la petición con Signature Version 4 a mano** —los
+cuatro pasos encadenados están separados en el código para poder seguirlos
+contra la documentación de AWS. Es la única parte del proyecto que
+reimplementa algo de un SDK, y vale la pena: el de AWS pesa decenas de
+megabytes y aquí se usa un solo endpoint.
+
+Los tres fallan cerrados: sin credenciales se declaran no disponibles, lo
+registran y devuelven un fallo con su motivo. Un envío que no sale deja el
+mensaje marcado como fallido; nunca tumba el proceso.
+
+**El proceso trabajador.** `scripts/worker.php` consume la cola `jobs`:
+
+```bash
+php scripts/worker.php                  # cola 'mensajes', en bucle
+php scripts/worker.php --una-pasada     # un lote y termina, para cron
+php scripts/worker.php --cola=default --lote=50
+```
+
+Reclama los trabajos con un `UPDATE` condicional sobre `reserved_at`, de
+modo que dos trabajadores en paralelo no pueden tomar el mismo: solo uno de
+los dos `UPDATE` afecta una fila. Un trabajo que falla vuelve a la cola con
+retraso creciente hasta agotar tres intentos; al agotarlos se descarta
+dejando el motivo en el registro. Las reservas que quedan colgadas —porque
+el proceso murió a mitad— se liberan a los diez minutos. Atiende a `SIGTERM`
+y `SIGINT` terminando el trabajo en curso, para no dejar un mensaje a medio
+enviar.
+
+En un hosting sin procesos persistentes, `--una-pasada` desde cron cada
+minuto da el mismo resultado con un minuto de latencia.
+
+**Preconteo en vivo por SSE.** `GET /api/preconteo/stream` mantiene abierta
+una conexión y emite un evento cada vez que los resultados cambian de
+verdad: se compara la huella del último envío y, si es la misma, se manda un
+comentario de mantenimiento para que la conexión no caiga. La conexión se
+cierra a los cinco minutos y `EventSource` reconecta sola, así que un
+cliente olvidado no mantiene vivo un proceso de PHP indefinidamente.
+
+Por qué SSE y no WebSocket: el tablero **solo recibe**, nunca envía, así que
+el canal de vuelta del WebSocket no se usaba para nada —y un WebSocket
+exige un proceso siempre levantado y un protocolo aparte, mientras SSE es
+HTTP de toda la vida y funciona en hosting compartido.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -454,7 +508,8 @@ php tests/run.php
 # OK  Comunicaciones y webhooks        110 pruebas
 # OK  Preconteo del dia D               81 pruebas
 # OK  Analitica y reportes              81 pruebas
-# TOTAL: 646 correctas, 0 fallidas
+# OK  Cola y proceso trabajador         46 pruebas
+# TOTAL: 692 correctas, 0 fallidas
 ```
 
 ### Fases pendientes
@@ -463,10 +518,10 @@ php tests/run.php
 |---|---|---|
 | 4 | **Completada**: los 35 modelos migrados | Hecha |
 | 5 | **Completada**: los 17 controladores y los 112 endpoints | Hecha |
-| 6 | **Completada**, salvo el transporte real de SES/Twilio/WhatsApp | Casi |
+| 6 | **Completada**: los 6 servicios, con el transporte real de los tres proveedores | Hecha |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
-| 9 | Preconteo en vivo por SSE + proceso trabajador de la cola | Pendiente |
+| 9 | **Completada**: SSE del preconteo y proceso trabajador de la cola | Hecha |
 | 10 | Suite de tests (equivalente a los 147 + 18 + 57 actuales) | Pendiente |
 | 11 | Retiro de las 5 aplicaciones antiguas | Pendiente |
 

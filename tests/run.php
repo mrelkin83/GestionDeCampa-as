@@ -23,6 +23,7 @@ $suites = [
     'Comunicaciones y webhooks' => __DIR__ . '/ComunicacionTest.php',
     'Preconteo del dia D' => __DIR__ . '/PreconteoTest.php',
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
+    'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
 ];
 
 $php = PHP_BINARY;

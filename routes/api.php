@@ -23,6 +23,7 @@ use App\Controllers\Api\EventoController;
 use App\Controllers\Api\GastoController;
 use App\Controllers\Api\MunicipioController;
 use App\Controllers\Api\PrecountController;
+use App\Controllers\Api\PreconteoStreamController;
 use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\ReporteController;
 use App\Controllers\Api\RoleController;
@@ -296,6 +297,10 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
     $router->get('/preconteo/resultados', [PrecountController::class, 'getResultados']);
     $router->get('/preconteo/progreso', [PrecountController::class, 'getProgreso']);
     $router->get('/preconteo/alertas', [PrecountController::class, 'getAlertas']);
+    // Resultados en vivo por eventos del servidor (SSE), en lugar del
+    // WebSocket del servicio de Node: el tablero solo recibe, asi que
+    // el canal de vuelta no se usaba para nada.
+    $router->get('/preconteo/stream', [PreconteoStreamController::class, 'stream']);
 
     /*
     |------------------------------------------------------------------

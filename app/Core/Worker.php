@@ -1,0 +1,198 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Core;
+
+use App\Models\Mensaje;
+use App\Models\PrecountRecord;
+use App\Services\AgregadosService;
+use App\Services\MensajeriaService;
+use Throwable;
+
+/**
+ * Proceso trabajador de la cola `jobs`.
+ *
+ * Reclama trabajos de uno en uno, los ejecuta y los borra. Si uno falla,
+ * se devuelve a la cola con un retraso creciente hasta agotar los
+ * intentos; al agotarlos se descarta dejando el motivo en el registro.
+ *
+ * La reclamacion usa un UPDATE condicional sobre reserved_at, de modo que
+ * dos trabajadores en paralelo no pueden tomar el mismo trabajo: solo uno
+ * de los dos UPDATE afecta una fila.
+ */
+final class Worker
+{
+    /** Intentos antes de descartar un trabajo. */
+    private const INTENTOS = 3;
+
+    /** Segundos de espera que se suman por intento fallido. */
+    private const RETRASO_POR_INTENTO = 60;
+
+    /** Segundos tras los que se considera abandonada una reserva. */
+    private const RESERVA_CADUCA = 600;
+
+    public function __construct(
+        private readonly MensajeriaService $mensajeria = new MensajeriaService(),
+        private readonly AgregadosService $agregados = new AgregadosService()
+    ) {
+    }
+
+    /**
+     * Procesa los trabajos disponibles de una cola.
+     *
+     * Devuelve cuantos ejecuto. Con $maximo se acota el lote, que es lo
+     * que necesitan las pruebas y una pasada por cron.
+     */
+    public function trabajar(string $cola = 'default', int $maximo = 100): int
+    {
+        $this->liberarReservasCaducadas($cola);
+        $hechos = 0;
+
+        while ($hechos < $maximo) {
+            $trabajo = $this->reclamar($cola);
+
+            if ($trabajo === null) {
+                break;
+            }
+
+            $this->ejecutar($trabajo);
+            ++$hechos;
+        }
+
+        return $hechos;
+    }
+
+    /**
+     * Reclama el siguiente trabajo disponible, o null si no hay.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function reclamar(string $cola): ?array
+    {
+        $db = Database::connection();
+        $ahora = Dates::now()->getTimestamp();
+
+        $fila = $db->selectOne(
+            'SELECT `id`, `payload`, `attempts` FROM `jobs`'
+            . ' WHERE `queue` = ? AND `reserved_at` IS NULL AND `available_at` <= ?'
+            . ' ORDER BY `id` LIMIT 1',
+            [$cola, $ahora]
+        );
+
+        if ($fila === null) {
+            return null;
+        }
+
+        // La condicion reserved_at IS NULL dentro del UPDATE es la que
+        // impide que dos trabajadores tomen el mismo trabajo.
+        $tomado = $db->affectingStatement(
+            'UPDATE `jobs` SET `reserved_at` = ?, `attempts` = `attempts` + 1'
+            . ' WHERE `id` = ? AND `reserved_at` IS NULL',
+            [$ahora, $fila['id']]
+        );
+
+        return $tomado === 1 ? $fila : null;
+    }
+
+    /** @param array<string, mixed> $trabajo */
+    private function ejecutar(array $trabajo): void
+    {
+        $id = (int) $trabajo['id'];
+        $intentos = (int) $trabajo['attempts'] + 1;
+        $carga = json_decode((string) $trabajo['payload'], true);
+
+        if (!is_array($carga) || !is_string($carga['tipo'] ?? null)) {
+            $this->descartar($id, 'Carga util ilegible.');
+
+            return;
+        }
+
+        try {
+            $this->despachar((string) $carga['tipo'], (array) ($carga['datos'] ?? []));
+            $this->borrar($id);
+        } catch (Throwable $e) {
+            Logger::error('Trabajo fallido', [
+                'job_id' => $id,
+                'tipo' => $carga['tipo'],
+                'intento' => $intentos,
+                'error' => $e->getMessage(),
+            ]);
+
+            if ($intentos >= self::INTENTOS) {
+                $this->descartar($id, $e->getMessage());
+
+                return;
+            }
+
+            $this->reintentar($id, $intentos);
+        }
+    }
+
+    /** @param array<string, mixed> $datos */
+    private function despachar(string $tipo, array $datos): void
+    {
+        match ($tipo) {
+            'comunicacion:enviar-mensaje' => $this->enviarMensaje($datos),
+            'preconteo:recalcular-agregados' => $this->recalcularAgregados($datos),
+            default => throw new \RuntimeException("Tipo de trabajo desconocido: {$tipo}"),
+        };
+    }
+
+    /** @param array<string, mixed> $datos */
+    private function enviarMensaje(array $datos): void
+    {
+        $mensaje = Mensaje::find((int) ($datos['mensaje_id'] ?? 0));
+
+        // Un mensaje borrado no es un error del trabajo: simplemente ya no
+        // hay nada que enviar.
+        if ($mensaje === null) {
+            return;
+        }
+
+        $this->mensajeria->entregar($mensaje);
+    }
+
+    /** @param array<string, mixed> $datos */
+    private function recalcularAgregados(array $datos): void
+    {
+        $record = PrecountRecord::find((int) ($datos['record_id'] ?? 0));
+
+        if ($record === null) {
+            return;
+        }
+
+        $this->agregados->recalcular($record);
+    }
+
+    private function borrar(int $id): void
+    {
+        Database::connection()->affectingStatement('DELETE FROM `jobs` WHERE `id` = ?', [$id]);
+    }
+
+    private function reintentar(int $id, int $intentos): void
+    {
+        Database::connection()->affectingStatement(
+            'UPDATE `jobs` SET `reserved_at` = NULL, `available_at` = ? WHERE `id` = ?',
+            [Dates::now()->getTimestamp() + ($intentos * self::RETRASO_POR_INTENTO), $id]
+        );
+    }
+
+    private function descartar(int $id, string $motivo): void
+    {
+        Logger::error('Trabajo descartado tras agotar los intentos', ['job_id' => $id, 'motivo' => $motivo]);
+        $this->borrar($id);
+    }
+
+    /**
+     * Devuelve a la cola los trabajos cuya reserva quedo colgada, que es
+     * lo que pasa si el proceso muere a mitad de uno.
+     */
+    private function liberarReservasCaducadas(string $cola): void
+    {
+        Database::connection()->affectingStatement(
+            'UPDATE `jobs` SET `reserved_at` = NULL WHERE `queue` = ? AND `reserved_at` IS NOT NULL AND `reserved_at` < ?',
+            [$cola, Dates::now()->getTimestamp() - self::RESERVA_CADUCA]
+        );
+    }
+}

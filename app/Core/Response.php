@@ -16,6 +16,14 @@ final class Response
     /** @var array<string, string> */
     private array $headers = [];
 
+    /**
+     * Emisor de una respuesta en flujo. Si esta puesto, send() lo
+     * ejecuta en lugar de imprimir $content.
+     *
+     * @var (callable():void)|null
+     */
+    private $stream = null;
+
     private function __construct(
         private string $content = '',
         private int $status = 200
@@ -120,6 +128,30 @@ final class Response
         return $response;
     }
 
+    /**
+     * Respuesta que se va escribiendo mientras se genera, en lugar de
+     * armarse completa en memoria.
+     *
+     * La usa el preconteo en vivo: el flujo de eventos del servidor (SSE)
+     * no tiene final, va emitiendo mientras el cliente escucha. El
+     * callback escribe con echo y se encarga de empujar la salida.
+     *
+     * @param callable():void $emisor
+     */
+    public static function stream(callable $emisor, string $contentType = 'text/event-stream'): self
+    {
+        $response = new self('', 200);
+        $response->stream = $emisor;
+        $response->headers['Content-Type'] = $contentType;
+        $response->headers['Cache-Control'] = 'no-cache, no-store';
+        // Le dice a nginx que no acumule la respuesta: sin esto, el flujo
+        // de eventos llega a bloques y deja de ser en vivo.
+        $response->headers['X-Accel-Buffering'] = 'no';
+        $response->headers['Connection'] = 'keep-alive';
+
+        return $response;
+    }
+
     /** Descarga de un archivo ya generado en disco (reportes PDF/CSV/Excel). */
     public static function download(string $path, ?string $filename = null, ?string $mime = null): self
     {
@@ -193,6 +225,12 @@ final class Response
         return json_decode($this->content, true);
     }
 
+    /** Indica si la respuesta se emite en flujo. */
+    public function isStream(): bool
+    {
+        return $this->stream !== null;
+    }
+
     public function send(): void
     {
         if (!headers_sent()) {
@@ -201,6 +239,12 @@ final class Response
             foreach ($this->headers as $name => $value) {
                 header($name . ': ' . $value, true);
             }
+        }
+
+        if ($this->stream !== null) {
+            ($this->stream)();
+
+            return;
         }
 
         if ($this->status !== 204) {
