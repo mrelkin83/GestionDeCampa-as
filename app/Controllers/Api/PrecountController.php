@@ -1,0 +1,655 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers\Api;
+
+use App\Core\Config;
+use App\Core\Controller;
+use App\Core\Database;
+use App\Core\Dates;
+use App\Core\Request;
+use App\Core\Response;
+use App\Models\Candidato;
+use App\Models\Election;
+use App\Models\ElectionPosition;
+use App\Models\MesaCargoStatus;
+use App\Models\PrecountMetadata;
+use App\Models\PrecountRecord;
+use App\Models\PrecountValidation;
+use App\Models\PrecountVote;
+use App\Services\ActaImagenService;
+use App\Services\AgregadosService;
+
+/**
+ * Preconteo electoral del dia D.
+ *
+ * Dos superficies distintas. Las consultas de catalogo, resultados,
+ * progreso y alertas son publicas: son datos de transparencia electoral
+ * que consumen el tablero y las apps de testigos aun sin sesion. La
+ * captura y la validacion de actas van detras de la autenticacion, y
+ * validar es ademas accion de coordinacion.
+ */
+final class PrecountController extends Controller
+{
+    /** Imagenes de acta que se aceptan por reporte. */
+    private const MAX_IMAGENES = 5;
+
+    public function __construct(
+        private readonly AgregadosService $agregados = new AgregadosService(),
+        private readonly ActaImagenService $imagenes = new ActaImagenService()
+    ) {
+    }
+
+    // -----------------------------------------------------------------
+    // Catalogos (publico)
+    // -----------------------------------------------------------------
+
+    public function getElecciones(): Response
+    {
+        $query = Election::query();
+        Election::scopeActivas($query);
+
+        /** @var list<Election> $elecciones */
+        $elecciones = $query->orderBy('elections.fecha', 'desc')->get();
+
+        $datos = array_map(static fn (Election $e): array => [
+            'id' => (int) $e->getKey(),
+            'year' => $e->getAttribute('year'),
+            'tipo' => $e->getAttribute('tipo'),
+            'fecha' => Dates::iso($e->getAttribute('fecha')),
+            'nombre' => $e->getAttribute('nombre'),
+        ], $elecciones);
+
+        // Datos de ejemplo solo fuera de produccion. En un sistema de
+        // resultados en vivo, devolver una eleccion inventada cuando la
+        // base esta vacia es un riesgo real: 'is_example_data' deja que el
+        // cliente decida si la muestra o prefiere el estado vacio.
+        $esEjemplo = false;
+
+        if ($datos === [] && !$this->enProduccion()) {
+            $esEjemplo = true;
+            $datos = [[
+                'id' => 1,
+                'year' => 2027,
+                'tipo' => 'territorial',
+                'fecha' => '2027-10-24',
+                'nombre' => 'Elecciones Territoriales 2027 (ejemplo)',
+            ]];
+        }
+
+        return Response::json([
+            'success' => true,
+            'is_example_data' => $esEjemplo,
+            'data' => $datos,
+        ]);
+    }
+
+    public function getCargosByEleccion(Request $request, string $eleccionId): Response
+    {
+        if (Election::find((int) $eleccionId) === null) {
+            return $this->notFound('Eleccion no encontrada');
+        }
+
+        /** @var list<ElectionPosition> $cargos */
+        $cargos = ElectionPosition::where('election_positions.election_id', '=', (int) $eleccionId)
+            ->orderBy('election_positions.nivel')
+            ->orderBy('election_positions.nombre')
+            ->get();
+
+        $datos = array_map(static fn (ElectionPosition $c): array => [
+            'id' => (int) $c->getKey(),
+            'tipo' => $c->getAttribute('tipo'),
+            'nombre' => $c->getAttribute('nombre'),
+            'nivel' => $c->getAttribute('nivel'),
+        ], $cargos);
+
+        $esEjemplo = false;
+
+        if ($datos === [] && !$this->enProduccion()) {
+            $esEjemplo = true;
+            $datos = [
+                ['id' => 1, 'tipo' => 'alcaldia', 'nombre' => 'Alcaldia (ejemplo)', 'nivel' => 'municipal'],
+                ['id' => 2, 'tipo' => 'concejo', 'nombre' => 'Concejo Municipal (ejemplo)', 'nivel' => 'municipal'],
+                ['id' => 3, 'tipo' => 'gobernacion', 'nombre' => 'Gobernacion (ejemplo)', 'nivel' => 'departamental'],
+                ['id' => 4, 'tipo' => 'asamblea', 'nombre' => 'Asamblea Departamental (ejemplo)', 'nivel' => 'departamental'],
+            ];
+        }
+
+        return Response::json([
+            'success' => true,
+            'is_example_data' => $esEjemplo,
+            'data' => $datos,
+        ]);
+    }
+
+    public function getCandidatosByCargo(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'election_position_id' => 'required|integer',
+        ]);
+
+        $query = Candidato::where('candidates.election_position_id', '=', (int) $datos['election_position_id']);
+        Candidato::scopeActivos($query);
+
+        /** @var list<Candidato> $candidatos */
+        $candidatos = $query->orderBy('candidates.numero_tarjeton')->get();
+
+        return $this->success(array_map(static fn (Candidato $c): array => [
+            'id' => (int) $c->getKey(),
+            'nombre' => $c->getAttribute('nombre'),
+            'partido_politico' => $c->getAttribute('partido_politico'),
+            'numero_tarjeton' => $c->getAttribute('numero_tarjeton'),
+            'foto_url' => $c->getAttribute('foto_url'),
+        ], $candidatos));
+    }
+
+    // -----------------------------------------------------------------
+    // Resultados, progreso y alertas (publico)
+    // -----------------------------------------------------------------
+
+    public function getResultados(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'election_position_id' => 'required|integer',
+            'scope_type' => 'required|in:MESA,PUESTO,MUNICIPIO,DEPARTAMENTO',
+            'scope_id' => 'required|integer',
+        ]);
+
+        $ambito = (string) $datos['scope_type'];
+        $ambitoId = (int) $datos['scope_id'];
+        $cargoId = (int) $datos['election_position_id'];
+
+        $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
+        $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
+
+        return $this->success([
+            'scope' => $ambito,
+            'scope_id' => $ambitoId,
+            'scope_nombre' => $info['nombre'],
+            'election_position_id' => $cargoId,
+            'total_votos' => $resultados['total_votos'],
+            'total_mesas' => $info['total_mesas'],
+            'mesas_reportadas' => $info['mesas_reportadas'],
+            'porcentaje_avance' => $info['porcentaje_avance'],
+            'resultados' => $resultados['resultados'],
+            'ganador' => $resultados['ganador'],
+        ]);
+    }
+
+    public function getProgreso(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'election_position_id' => 'required|integer',
+            'municipality_id' => 'nullable|integer',
+            'departamento_id' => 'nullable|integer',
+        ]);
+
+        $cargoId = (int) $datos['election_position_id'];
+        $mesaIds = $this->mesasDelFiltro($datos);
+
+        $contar = function (?string $estado) use ($cargoId, $mesaIds): int {
+            $query = MesaCargoStatus::query();
+            MesaCargoStatus::scopeCargo($query, $cargoId);
+
+            if ($mesaIds !== null) {
+                $query->whereIn('mesa_cargo_status.mesa_id', $mesaIds);
+            }
+
+            if ($estado === 'REPORTADAS') {
+                MesaCargoStatus::scopeReportadas($query);
+            } elseif ($estado !== null) {
+                MesaCargoStatus::scopeByEstado($query, $estado);
+            }
+
+            return $query->count();
+        };
+
+        $total = $contar(null);
+        $reportadas = $contar('REPORTADAS');
+
+        // Actas recibidas en la ultima hora: medida honesta de actividad en
+        // vivo. El tablero mostraba antes una cifra fija e inventada de
+        // "testigos conectados"; no hay forma real de contarlos, porque las
+        // apps no mantienen conexion abierta, solo envian la acta.
+        $actas = PrecountRecord::where('precount_records.election_position_id', '=', $cargoId)
+            ->where('precount_records.created_at', '>=', Dates::toSql(Dates::now()->modify('-1 hour')));
+
+        if ($mesaIds !== null) {
+            $actas->whereIn('precount_records.polling_table_id', $mesaIds);
+        }
+
+        return $this->success([
+            'election_position_id' => $cargoId,
+            'total_mesas' => $total,
+            'reportadas' => $reportadas,
+            'observadas' => $contar('OBSERVADA'),
+            'validadas' => $contar('VALIDADA'),
+            'pendientes' => $total - $reportadas,
+            'porcentaje_avance' => $total > 0 ? round(($reportadas / $total) * 100, 2) : 0,
+            'actas_ultima_hora' => $actas->count(),
+        ]);
+    }
+
+    /** Alertas automaticas sin resolver de un cargo. */
+    public function getAlertas(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'election_position_id' => 'required|integer',
+            'municipality_id' => 'nullable|integer',
+            'departamento_id' => 'nullable|integer',
+        ]);
+
+        $mesaIds = $this->mesasDelFiltro($datos);
+
+        $sql = 'SELECT v.`id`, v.`tipo`, v.`severidad`, v.`mensaje`, v.`created_at`,'
+            . ' r.`polling_table_id`, m.`numero` AS mesa_numero'
+            . ' FROM `precount_validations` v'
+            . ' INNER JOIN `precount_records` r ON r.`id` = v.`precount_record_id`'
+            . ' LEFT JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
+            . ' WHERE v.`resuelta` = 0 AND r.`election_position_id` = ?';
+
+        $bindings = [(int) $datos['election_position_id']];
+
+        if ($mesaIds !== null) {
+            if ($mesaIds === []) {
+                return $this->success([]);
+            }
+
+            $sql .= ' AND r.`polling_table_id` IN (' . implode(', ', array_fill(0, count($mesaIds), '?')) . ')';
+            $bindings = [...$bindings, ...$mesaIds];
+        }
+
+        // Primero lo critico: es el orden en que un coordinador necesita
+        // verlas el dia de la eleccion.
+        $sql .= " ORDER BY CASE v.`severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END,"
+            . ' v.`created_at` DESC LIMIT 50';
+
+        $filas = Database::connection()->select($sql, $bindings);
+
+        return $this->success(array_map(static fn (array $f): array => [
+            'id' => (int) $f['id'],
+            'tipo' => $f['tipo'],
+            'severidad' => $f['severidad'],
+            'mensaje' => $f['mensaje'],
+            'mesa_id' => (int) $f['polling_table_id'],
+            'mesa_numero' => $f['mesa_numero'],
+            'created_at' => Dates::iso(Dates::parse((string) $f['created_at'])),
+        ], $filas));
+    }
+
+    // -----------------------------------------------------------------
+    // Captura y validacion (autenticado)
+    // -----------------------------------------------------------------
+
+    public function storeActa(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'polling_table_id' => 'required|integer|exists:mesas,id',
+            'election_position_id' => 'required|integer|exists:election_positions,id',
+            'total_sufragantes' => 'required|integer|min:0',
+            'votos_nulos' => 'required|integer|min:0',
+            'votos_no_marcados' => 'required|integer|min:0',
+            'resultados' => 'required|array',
+            'observaciones' => 'nullable|string|max:1000',
+            'imagenes_acta' => 'nullable|array',
+            'gps' => 'nullable|array',
+            'offline' => 'nullable|boolean',
+        ]);
+
+        $resultados = $this->resultadosValidos($datos['resultados'] ?? []);
+
+        if ($resultados === null) {
+            return $this->error('Datos de validacion incorrectos', 422, [
+                'resultados' => ['Cada resultado necesita candidate_id y votos, con votos mayor o igual a cero.'],
+            ]);
+        }
+
+        $cargoId = (int) $datos['election_position_id'];
+        $candidatosDelCargo = $this->candidatosDelCargo($cargoId);
+        $ajenos = array_diff(array_column($resultados, 'candidate_id'), $candidatosDelCargo);
+
+        // Cada voto tiene que ser de un candidato de ESTE cargo: si no, el
+        // acta sumaria votos de una alcaldia al concejo.
+        if ($ajenos !== []) {
+            return $this->error('Datos de validacion incorrectos', 422, [
+                'resultados' => ['Hay candidatos que no pertenecen a este cargo electoral.'],
+            ]);
+        }
+
+        $imagenes = array_slice(
+            array_filter((array) ($datos['imagenes_acta'] ?? []), 'is_string'),
+            0,
+            self::MAX_IMAGENES
+        );
+
+        $usuario = $this->user($request);
+        $gps = (array) ($datos['gps'] ?? []);
+
+        $resultado = Database::connection()->transaction(
+            function () use ($datos, $resultados, $cargoId, $imagenes, $usuario, $gps, $request): array {
+                $mesaId = (int) $datos['polling_table_id'];
+
+                // Cada reporte guarda su propia version: una correccion no
+                // borra lo que se dijo antes.
+                $version = PrecountRecord::siguienteVersion($mesaId, $cargoId);
+
+                $record = PrecountRecord::create([
+                    'polling_table_id' => $mesaId,
+                    'election_position_id' => $cargoId,
+                    'version' => $version,
+                    'total_sufragantes' => $datos['total_sufragantes'],
+                    'votos_nulos' => $datos['votos_nulos'],
+                    'votos_no_marcados' => $datos['votos_no_marcados'],
+                    'observaciones' => $datos['observaciones'] ?? null,
+                    'estado' => PrecountRecord::ESTADO_CARGADA,
+                ]);
+
+                foreach ($resultados as $voto) {
+                    PrecountVote::create([
+                        'precount_record_id' => $record->getKey(),
+                        'candidate_id' => $voto['candidate_id'],
+                        'votos' => $voto['votos'],
+                    ]);
+                }
+
+                foreach ($imagenes as $imagen) {
+                    $this->imagenes->guardar((int) $record->getKey(), $imagen);
+                }
+
+                PrecountMetadata::create([
+                    'precount_record_id' => $record->getKey(),
+                    'reportado_por_usuario_id' => $usuario->getKey(),
+                    'rol' => $this->rolDelUsuario($usuario),
+                    'gps_lat' => is_numeric($gps['lat'] ?? null) ? $gps['lat'] : null,
+                    'gps_lng' => is_numeric($gps['lng'] ?? null) ? $gps['lng'] : null,
+                    'dispositivo' => $request->header('User-Agent'),
+                    'offline' => (bool) ($datos['offline'] ?? false),
+                    'sincronizado_at' => Dates::nowString(),
+                ]);
+
+                $alertas = $this->ejecutarValidaciones($record);
+                $hayCriticas = false;
+
+                foreach ($alertas as $alerta) {
+                    if ($alerta->getAttribute('severidad') === 'CRITICAL') {
+                        $hayCriticas = true;
+                    }
+                }
+
+                // Un acta con alertas criticas no se da por buena: queda
+                // observada hasta que un coordinador la revise.
+                $estado = $hayCriticas
+                    ? PrecountRecord::ESTADO_OBSERVADA
+                    : PrecountRecord::ESTADO_REPORTADA;
+
+                $record->update(['estado' => $estado]);
+                $this->marcarMesa($mesaId, $cargoId, $estado, (int) $record->getKey(), false);
+
+                return [
+                    'record_id' => (int) $record->getKey(),
+                    'version' => $version,
+                    'estado' => $estado,
+                    'alertas' => array_map(
+                        static fn (PrecountValidation $a): array => $a->toArray(),
+                        $alertas
+                    ),
+                ];
+            }
+        );
+
+        return $this->created($resultado, 'Acta registrada exitosamente');
+    }
+
+    public function validarActa(Request $request, string $id): Response
+    {
+        $record = PrecountRecord::find((int) $id);
+
+        if ($record === null) {
+            return $this->notFound('Acta no encontrada');
+        }
+
+        $datos = $this->validate($request, [
+            'accion' => 'required|in:VALIDAR,OBSERVAR',
+            'comentario' => 'nullable|string|max:1000',
+        ]);
+
+        $validar = $datos['accion'] === 'VALIDAR';
+        $estado = $validar ? PrecountRecord::ESTADO_VALIDADA : PrecountRecord::ESTADO_OBSERVADA;
+
+        Database::connection()->transaction(function () use ($record, $datos, $estado, $validar): void {
+            $cambios = ['estado' => $estado];
+
+            if (isset($datos['comentario'])) {
+                $cambios['observaciones'] = $datos['comentario'];
+            }
+
+            $record->update($cambios);
+
+            $this->marcarMesa(
+                (int) $record->getAttribute('polling_table_id'),
+                (int) $record->getAttribute('election_position_id'),
+                $estado,
+                (int) $record->getKey(),
+                $validar
+            );
+
+            // Los resultados en vivo solo cambian al validar: es el unico
+            // estado que entra en los agregados.
+            if ($validar) {
+                $this->agregados->recalcular($record);
+            }
+        });
+
+        return $this->success([
+            'record_id' => (int) $record->getKey(),
+            'estado' => $estado,
+        ], 'Acta ' . ($validar ? 'validada' : 'marcada como observada'));
+    }
+
+    public function listarActas(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'estado' => 'nullable|in:CARGADA,REPORTADA,OBSERVADA,VALIDADA',
+            'municipality_id' => 'nullable|integer',
+            'election_position_id' => 'nullable|integer',
+        ]);
+
+        $query = PrecountRecord::with(
+            'votes',
+            'metadata',
+            'validations',
+            'pollingTable.puestoVotacion.municipio'
+        );
+
+        if (isset($datos['estado'])) {
+            PrecountRecord::scopeByEstado($query, (string) $datos['estado']);
+        }
+
+        if (isset($datos['election_position_id'])) {
+            PrecountRecord::scopeByCargo($query, (int) $datos['election_position_id']);
+        }
+
+        if (isset($datos['municipality_id'])) {
+            $mesaIds = $this->agregados->mesasDelAmbito('MUNICIPIO', (int) $datos['municipality_id']);
+
+            if ($mesaIds === []) {
+                return $this->success(['data' => [], 'total' => 0, 'per_page' => 50, 'current_page' => 1, 'last_page' => 1]);
+            }
+
+            $query->whereIn('precount_records.polling_table_id', $mesaIds);
+        }
+
+        [$perPage, $page] = $this->paginationParams($request, 50);
+        $resultado = $query
+            ->orderBy('precount_records.created_at', 'desc')
+            ->orderBy('precount_records.id', 'desc')
+            ->paginate($perPage, $page);
+
+        return $this->success([
+            'data' => array_map(static fn (PrecountRecord $r): array => $r->toArray(), $resultado['data']),
+            'total' => $resultado['meta']['total'],
+            'per_page' => $resultado['meta']['per_page'],
+            'current_page' => $resultado['meta']['current_page'],
+            'last_page' => $resultado['meta']['last_page'],
+        ]);
+    }
+
+    // -----------------------------------------------------------------
+    // Validaciones automaticas
+    // -----------------------------------------------------------------
+
+    /**
+     * Comprueba la coherencia aritmetica del acta y deja constancia de lo
+     * que no cuadra.
+     *
+     * @return list<PrecountValidation>
+     */
+    private function ejecutarValidaciones(PrecountRecord $record): array
+    {
+        $alertas = [];
+        $sufragantes = (int) $record->getAttribute('total_sufragantes');
+        $votosCandidatos = $record->getVotosCandidatosAttribute();
+        $totalVotos = $record->getTotalVotosAttribute();
+
+        if ($totalVotos !== $sufragantes) {
+            $alertas[] = PrecountValidation::create([
+                'precount_record_id' => $record->getKey(),
+                'tipo' => 'SUMA_INVALIDA',
+                'severidad' => 'CRITICAL',
+                'mensaje' => "Suma de votos ({$totalVotos}) no coincide con sufragantes ({$sufragantes})",
+            ]);
+        }
+
+        if ($votosCandidatos > $sufragantes) {
+            $alertas[] = PrecountValidation::create([
+                'precount_record_id' => $record->getKey(),
+                'tipo' => 'VOTOS_SUPERAN_SUFRAGANTES',
+                'severidad' => 'CRITICAL',
+                'mensaje' => 'Votos por candidatos superan total de sufragantes',
+            ]);
+        }
+
+        $yaValidada = PrecountRecord::where('precount_records.polling_table_id', '=', $record->getAttribute('polling_table_id'))
+            ->where('precount_records.election_position_id', '=', $record->getAttribute('election_position_id'))
+            ->where('precount_records.id', '!=', $record->getKey())
+            ->where('precount_records.estado', '=', PrecountRecord::ESTADO_VALIDADA)
+            ->exists();
+
+        if ($yaValidada) {
+            $alertas[] = PrecountValidation::create([
+                'precount_record_id' => $record->getKey(),
+                'tipo' => 'MESA_DUPLICADA',
+                'severidad' => 'WARNING',
+                'mensaje' => 'Esta mesa ya tiene un acta validada (version anterior)',
+            ]);
+        }
+
+        return $alertas;
+    }
+
+    // -----------------------------------------------------------------
+    // Interno
+    // -----------------------------------------------------------------
+
+    /** Crea o actualiza el estado de la mesa para el cargo. */
+    private function marcarMesa(int $mesaId, int $cargoId, string $estado, int $recordId, bool $validada): void
+    {
+        $cambios = [
+            'estado' => $estado,
+            'precount_record_id' => $recordId,
+            'reportada_at' => Dates::nowString(),
+        ];
+
+        if ($validada) {
+            $cambios['validada_at'] = Dates::nowString();
+        }
+
+        $existente = MesaCargoStatus::where('mesa_cargo_status.mesa_id', '=', $mesaId)
+            ->where('mesa_cargo_status.cargo_id', '=', $cargoId)
+            ->first();
+
+        if ($existente instanceof MesaCargoStatus) {
+            $existente->update($cambios);
+
+            return;
+        }
+
+        MesaCargoStatus::create($cambios + ['mesa_id' => $mesaId, 'cargo_id' => $cargoId]);
+    }
+
+    /**
+     * Normaliza los resultados del acta. Devuelve null si alguno viene mal.
+     *
+     * @param mixed $resultados
+     * @return list<array{candidate_id: int, votos: int}>|null
+     */
+    private function resultadosValidos(mixed $resultados): ?array
+    {
+        if (!is_array($resultados) || $resultados === []) {
+            return null;
+        }
+
+        $limpios = [];
+
+        foreach ($resultados as $fila) {
+            if (!is_array($fila)) {
+                return null;
+            }
+
+            $candidato = $fila['candidate_id'] ?? null;
+            $votos = $fila['votos'] ?? null;
+
+            if (!is_numeric($candidato) || !is_numeric($votos) || (int) $votos < 0) {
+                return null;
+            }
+
+            $limpios[] = ['candidate_id' => (int) $candidato, 'votos' => (int) $votos];
+        }
+
+        return $limpios;
+    }
+
+    /** @return list<int> */
+    private function candidatosDelCargo(int $cargoId): array
+    {
+        return array_map(
+            static fn ($id): int => (int) $id,
+            Candidato::where('candidates.election_position_id', '=', $cargoId)->pluck('candidates.id')
+        );
+    }
+
+    /**
+     * Mesas que acotan la consulta segun municipio o departamento.
+     * Devuelve null si no hay filtro territorial.
+     *
+     * @param array<string, mixed> $datos
+     * @return list<int>|null
+     */
+    private function mesasDelFiltro(array $datos): ?array
+    {
+        if (isset($datos['municipality_id'])) {
+            return $this->agregados->mesasDelAmbito('MUNICIPIO', (int) $datos['municipality_id']);
+        }
+
+        if (isset($datos['departamento_id'])) {
+            return $this->agregados->mesasDelAmbito('DEPARTAMENTO', (int) $datos['departamento_id']);
+        }
+
+        return null;
+    }
+
+    private function rolDelUsuario(\App\Core\Model $usuario): string
+    {
+        $rol = $usuario->role;
+
+        return $rol instanceof \App\Core\Model
+            ? (string) $rol->getAttribute('name')
+            : 'testigo';
+    }
+
+    private function enProduccion(): bool
+    {
+        return Config::get('app.env') === 'production';
+    }
+}

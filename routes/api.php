@@ -21,6 +21,7 @@ use App\Controllers\Api\DonanteController;
 use App\Controllers\Api\EventoController;
 use App\Controllers\Api\GastoController;
 use App\Controllers\Api\MunicipioController;
+use App\Controllers\Api\PrecountController;
 use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\RoleController;
 use App\Controllers\Api\SegmentoController;
@@ -242,7 +243,36 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->post('/comunicacion/mensajes/individual', [ComunicacionController::class, 'enviarMensajeIndividual']);
         $router->get('/comunicacion/mensajes/{id}', [ComunicacionController::class, 'showMensaje']);
         $router->post('/comunicacion/mensajes/{id}/reenviar', [ComunicacionController::class, 'reenviarMensaje']);
+        /*
+        |--------------------------------------------------------------
+        | Preconteo del dia D - captura (autenticado)
+        |--------------------------------------------------------------
+        | Validar u observar un acta es accion de coordinacion, no del
+        | testigo que la reporto.
+        */
+        $router->post('/internal/preconteo/acta', [PrecountController::class, 'storeActa']);
+        $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas']);
+        $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
+            ->middleware('role:coordinador,admin_campana,super_admin');
+
     });
+
+    /*
+    |------------------------------------------------------------------
+    | Preconteo del dia D - consulta (publico)
+    |------------------------------------------------------------------
+    | Son datos de transparencia electoral en tiempo real: los consume el
+    | tablero y las apps de testigos aun sin sesion abierta. En el
+    | sistema anterior estaban anidados por error dentro del grupo
+    | autenticado, lo que los hacia inaccesibles justo a quien los
+    | necesitaba.
+    */
+    $router->get('/preconteo/elecciones', [PrecountController::class, 'getElecciones']);
+    $router->get('/preconteo/elecciones/{id}/cargos', [PrecountController::class, 'getCargosByEleccion']);
+    $router->get('/preconteo/candidatos', [PrecountController::class, 'getCandidatosByCargo']);
+    $router->get('/preconteo/resultados', [PrecountController::class, 'getResultados']);
+    $router->get('/preconteo/progreso', [PrecountController::class, 'getProgreso']);
+    $router->get('/preconteo/alertas', [PrecountController::class, 'getAlertas']);
 
     /*
     |------------------------------------------------------------------

@@ -38,8 +38,14 @@ class HasMany extends Relation
         $this->where($this->getTable() . '.' . $this->foreignKey, '=', $value);
     }
 
-    /** @return list<Model> */
-    public function getResults(): array
+    /**
+     * El tipo declarado es mixed, no array, porque HasOne lo acota a
+     * un solo modelo o null: un hijo puede estrechar el tipo de
+     * retorno, pero no cambiarlo por otro incompatible.
+     *
+     * @return list<Model>
+     */
+    public function getResults(): mixed
     {
         /** @var list<Model> $results */
         $results = $this->get();

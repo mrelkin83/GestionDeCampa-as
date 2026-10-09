@@ -333,6 +333,64 @@ sobre URL y parámetros en Twilio, verificación del certificado X.509 del
 sobre SNS en SES —con la descarga restringida a hosts oficiales de AWS— y
 HMAC-SHA256 del cuerpo crudo en WhatsApp.
 
+### Fase 4-5 — Preconteo del día D. **Completada y verificada**
+
+Los 11 modelos que quedaban (`Election`, `ElectionPosition`, `Candidato`,
+`PrecountRecord`, `PrecountVote`, `PrecountEvidence`, `PrecountMetadata`,
+`PrecountValidation`, `PrecountAggregate`, `MesaCargoStatus` y
+`Permission`); `AgregadosService` y `ActaImagenService`;
+`PrecountController` con las 9 rutas de `/api/preconteo/*` y
+`/api/internal/preconteo/*`. **81 de 81 pruebas correctas.**
+
+**Con esto cierra la superficie de API: 103 rutas, los 35 modelos y los 17
+controladores del sistema anterior.**
+
+Dos superficies distintas, como en el original: las consultas de
+catálogos, resultados, progreso y alertas son **públicas** —son datos de
+transparencia electoral que consumen el tablero y las apps de testigos aun
+sin sesión—, y la captura y validación de actas van detrás de la
+autenticación, con la validación restringida a coordinación.
+
+Lo que sostiene el módulo:
+
+- **Las actas se versionan.** Una mesa puede reportar el mismo cargo varias
+  veces y cada reporte guarda su versión; ninguna corrección borra lo que
+  se dijo antes.
+- **Tres validaciones automáticas** al cargar: que los tarjetones cuadren
+  con los sufragantes, que los votos a candidatos no los superen, y que la
+  mesa no tenga ya un acta validada. Un acta con alerta crítica no se da
+  por buena: queda `OBSERVADA` hasta que un coordinador la revise.
+- **Los resultados solo se mueven al validar.** `precount_aggregates`
+  guarda los votos acumulados por candidato en los cuatro niveles
+  territoriales, y se rehace de abajo arriba —mesa, puesto, municipio,
+  departamento— cada vez que un acta pasa a `VALIDADA`.
+
+Una corrección en el núcleo: **`HasOne` era incompatible con `HasMany`.**
+Declaraba un tipo de retorno que PHP no admite al heredar, así que
+cualquier modelo que usara `hasOne()` reventaba al cargarse. Nadie la había
+usado hasta aquí; ahora `PrecountRecord::metadata()` la necesita.
+
+Tres defectos del original resueltos:
+
+- **El ganador nunca se marcaba.** `es_ganador` quedaba en falso para todos
+  los candidatos, incluido el ganador real, y el gráfico del tablero por
+  eso nunca resaltaba a nadie. Ahora se decide por votos, con
+  independencia de cómo se haya pedido ordenar la lista.
+- **Las fotos de las actas no se guardaban.** La fila de evidencia nacía
+  con la URL en `'pending'` y el guardado real quedaba en un trabajo en
+  segundo plano. Ahora se escriben en el momento, con su hash SHA-256 y su
+  miniatura: una foto de acta que se pierde no se recupera, y el proceso
+  trabajador aún no existe.
+- **Un acta podía sumar votos de otro cargo.** Se validaba que el candidato
+  existiera, no que compitiera por el cargo del acta, así que un acta de
+  alcaldía podía cargar votos de un candidato al concejo.
+
+Sobre la caché: el sistema anterior guardaba estos resultados en Redis
+durante cinco minutos. Aquí no hay caché en memoria y no hace falta —la
+tabla de agregados ya **es** la precomputación, una lectura por clave con
+índice— y en un tablero electoral en vivo cinco minutos de retraso son
+demasiados.
+
 ### Suite de pruebas, ya versionada
 
 `tests/` entró al repositorio con el módulo de CRM; antes las pruebas vivían
@@ -347,15 +405,16 @@ php tests/run.php
 # OK  Campanas y eventos                98 pruebas
 # OK  Finanzas: donantes, donaciones y gastos  113 pruebas
 # OK  Comunicaciones y webhooks        110 pruebas
-# TOTAL: 484 correctas, 0 fallidas
+# OK  Preconteo del dia D               81 pruebas
+# TOTAL: 565 correctas, 0 fallidas
 ```
 
 ### Fases pendientes
 
 | Fase | Contenido | Estado |
 |---|---|---|
-| 4 | 11 modelos restantes (de 35; hechos 24) | Pendiente |
-| 5 | 3 controladores de API restantes (18 endpoints de los ~111) | Pendiente |
+| 4 | **Completada**: los 35 modelos migrados | Hecha |
+| 5 | 2 controladores restantes (Analytics y Reportes, 9 endpoints) | Pendiente |
 | 6 | 5 servicios (Analytics, Reportes, Agregados, y el transporte real de SES/Twilio/WhatsApp) | Pendiente |
 | 7 | Vistas: 31 páginas + 21 componentes en plantillas PHP + Tailwind + JS vanilla | Pendiente |
 | 8 | PWA de testigos (incluida la absorción de la app Android) | Pendiente |
