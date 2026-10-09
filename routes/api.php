@@ -17,6 +17,8 @@ use App\Controllers\Api\DepartamentoController;
 use App\Controllers\Api\MunicipioController;
 use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\RoleController;
+use App\Controllers\Api\SegmentoController;
+use App\Controllers\Api\VotanteController;
 use App\Core\Dates;
 use App\Core\Response;
 use App\Core\Router;
@@ -78,5 +80,34 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->get('/electoral/puestos/cercanos', [PuestoVotacionController::class, 'cercanos']);
         $router->get('/electoral/puestos/{id}', [PuestoVotacionController::class, 'show']);
         $router->get('/electoral/puestos/{id}/estadisticas', [PuestoVotacionController::class, 'estadisticas']);
+
+        /*
+        |--------------------------------------------------------------
+        | CRM - Votantes
+        |--------------------------------------------------------------
+        */
+        $router->get('/crm/votantes', [VotanteController::class, 'index']);
+        $router->post('/crm/votantes', [VotanteController::class, 'store']);
+        // '/estadisticas' antes de '/{id}', por el orden de resolucion.
+        $router->get('/crm/votantes/estadisticas', [VotanteController::class, 'estadisticas']);
+        $router->get('/crm/votantes/{id}', [VotanteController::class, 'show']);
+        $router->put('/crm/votantes/{id}', [VotanteController::class, 'update']);
+        $router->post('/crm/votantes/{id}/contacto', [VotanteController::class, 'registrarContacto']);
+        $router->get('/crm/votantes/{id}/contactos', [VotanteController::class, 'listarContactos']);
+
+        /*
+        |--------------------------------------------------------------
+        | CRM - Segmentos
+        |--------------------------------------------------------------
+        */
+        $router->get('/crm/segmentos', [SegmentoController::class, 'index']);
+        $router->post('/crm/segmentos', [SegmentoController::class, 'store']);
+        $router->get('/crm/segmentos/{id}', [SegmentoController::class, 'show']);
+        $router->get('/crm/segmentos/{id}/votantes', [SegmentoController::class, 'getVotantes']);
+        $router->put('/crm/segmentos/{id}', [SegmentoController::class, 'update']);
+        $router->delete('/crm/segmentos/{id}', [SegmentoController::class, 'destroy']);
+        $router->post('/crm/segmentos/{id}/agregar-votantes', [SegmentoController::class, 'agregarVotantes']);
+        $router->post('/crm/segmentos/{id}/remover-votantes', [SegmentoController::class, 'removerVotantes']);
+        $router->post('/crm/segmentos/{id}/recalcular', [SegmentoController::class, 'recalcular']);
     });
 });

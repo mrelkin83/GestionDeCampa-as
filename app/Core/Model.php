@@ -281,9 +281,20 @@ abstract class Model implements JsonSerializable
         return array_key_exists($key, $this->attributes);
     }
 
+    /**
+     * Columnas de fecha que se convierten siempre, sin declararlas en
+     * $casts. Es lo que hacia Eloquent, y de ello depende que la API siga
+     * publicando los timestamps en ISO 8601 y no como texto de MySQL.
+     */
+    private const TIMESTAMPS_IMPLICITOS = ['created_at', 'updated_at', 'deleted_at'];
+
     private function castAttribute(string $key, mixed $value): mixed
     {
         $cast = static::$casts[$key] ?? null;
+
+        if ($cast === null && in_array($key, self::TIMESTAMPS_IMPLICITOS, true)) {
+            $cast = 'datetime';
+        }
 
         if ($cast === null || $value === null) {
             return $value;

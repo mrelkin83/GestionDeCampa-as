@@ -1,0 +1,71 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Ejecuta todas las suites de prueba de integracion y resume el resultado.
+ *
+ *   php tests/run.php
+ *
+ * Cada suite se ejecuta en su propio proceso para que no compartan estado
+ * estatico (conexion, usuario autenticado, configuracion). Las suites
+ * trabajan contra la base de datos real configurada en .env, asi que
+ * conviene apuntar DB_DATABASE a una base de pruebas: borran y recrean
+ * las filas de las tablas que tocan.
+ */
+
+$suites = [
+    'Autenticacion y autorizacion' => __DIR__ . '/AutenticacionTest.php',
+    'Estructura electoral' => __DIR__ . '/EstructuraElectoralTest.php',
+    'CRM de votantes y segmentos' => __DIR__ . '/CrmVotantesTest.php',
+];
+
+$php = PHP_BINARY;
+$fallidas = 0;
+$totalCorrectas = 0;
+$totalFallidas = 0;
+
+foreach ($suites as $nombre => $archivo) {
+    if (!is_file($archivo)) {
+        echo "SALTADA  {$nombre} (no existe {$archivo})\n";
+
+        continue;
+    }
+
+    $salida = [];
+    $codigo = 0;
+    exec(escapeshellarg($php) . ' ' . escapeshellarg($archivo) . ' 2>&1', $salida, $codigo);
+
+    $texto = implode("\n", $salida);
+    $correctas = 0;
+    $erroneas = 0;
+
+    if (preg_match('/RESULTADO: (\d+) correctas, (\d+) fallidas/', $texto, $m) === 1) {
+        $correctas = (int) $m[1];
+        $erroneas = (int) $m[2];
+    }
+
+    $totalCorrectas += $correctas;
+    $totalFallidas += $erroneas;
+
+    if ($codigo === 0 && $erroneas === 0) {
+        printf("OK       %-32s %3d pruebas\n", $nombre, $correctas);
+
+        continue;
+    }
+
+    ++$fallidas;
+    printf("FALLA    %-32s %d correctas, %d fallidas\n", $nombre, $correctas, $erroneas);
+
+    // Solo las lineas que fallaron, para que el resumen siga siendo legible.
+    foreach ($salida as $linea) {
+        if (str_contains($linea, 'FALLA') || str_contains($linea, 'Fatal error')) {
+            echo '           ' . trim($linea) . "\n";
+        }
+    }
+}
+
+echo str_repeat('-', 62) . "\n";
+printf("TOTAL: %d correctas, %d fallidas, %d suites con fallos\n", $totalCorrectas, $totalFallidas, $fallidas);
+
+exit($fallidas === 0 ? 0 : 1);

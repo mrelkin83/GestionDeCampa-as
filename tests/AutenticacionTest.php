@@ -1,0 +1,259 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Prueba de extremo a extremo del nucleo migrado: modelo, consultas,
+ * relaciones, hashing, tokens, middleware y enrutador.
+ */
+
+$base = dirname(__DIR__);
+
+require $base . '/app/Core/Autoloader.php';
+
+(new App\Core\Autoloader())
+    ->addNamespace('App', $base . '/app')
+    ->addFile($base . '/app/Support/helpers.php')
+    ->register();
+
+use App\Core\App;
+use App\Core\Database;
+use App\Core\Hash;
+use App\Core\Request;
+use App\Models\Campana;
+use App\Models\CargoElectoral;
+use App\Models\Role;
+use App\Models\User;
+
+$app = App::boot($base);
+$db = Database::connection();
+
+$pasa = 0;
+$falla = 0;
+
+function comprobar(string $titulo, bool $ok, string $detalle = ''): void
+{
+    global $pasa, $falla;
+
+    if ($ok) {
+        ++$pasa;
+        echo "  OK    {$titulo}\n";
+    } else {
+        ++$falla;
+        echo "  FALLA {$titulo}" . ($detalle === '' ? '' : " -> {$detalle}") . "\n";
+    }
+}
+
+echo "=== 1. Modelos y consultas ===\n";
+
+$roles = Role::query()->orderBy('id')->get();
+comprobar('6 roles cargados desde la semilla', count($roles) === 6, 'contados: ' . count($roles));
+
+$superAdmin = Role::where('name', 'super_admin')->first();
+comprobar('Role::where()->first() encuentra super_admin', $superAdmin instanceof Role);
+comprobar('cast array sobre columna JSON permissions', $superAdmin->permissionList() === ['*']);
+
+$adminCampana = Role::where('name', 'admin_campana')->first();
+comprobar(
+    'permisos con comodin leidos del JSON',
+    in_array('donaciones.*', $adminCampana->permissionList(), true)
+);
+
+echo "=== 2. Escritura, hashing y serializacion ===\n";
+
+// Limpieza de una corrida anterior.
+$db->affectingStatement('DELETE FROM personal_access_tokens');
+$db->affectingStatement('DELETE FROM campana_user');
+$db->affectingStatement('DELETE FROM users');
+
+$usuario = User::create([
+    'email' => 'admin@plataforma.test',
+    'password' => Hash::make('ClaveSegura123'),
+    'first_name' => 'Elkin',
+    'last_name' => 'Rodriguez',
+    'document_type' => 'CC',
+    'document_number' => '1234567890',
+    'role_id' => $superAdmin->getKey(),
+    'is_active' => true,
+]);
+
+comprobar('usuario creado con id asignado', is_int($usuario->getKey()) && $usuario->getKey() > 0);
+comprobar('bcrypt verifica la contrasena', Hash::check('ClaveSegura123', $usuario->getAttribute('password')));
+comprobar('bcrypt rechaza una contrasena incorrecta', !Hash::check('otraClave', $usuario->getAttribute('password')));
+comprobar('accesor full_name', $usuario->full_name === 'Elkin Rodriguez');
+comprobar('la contrasena no aparece al serializar', !array_key_exists('password', $usuario->toArray()));
+comprobar('full_name se agrega al serializar', ($usuario->toArray()['full_name'] ?? null) === 'Elkin Rodriguez');
+
+echo "=== 3. Relaciones ===\n";
+
+$usuario->load('role');
+comprobar('belongsTo role cargada', $usuario->getRelation('role') instanceof Role);
+comprobar('hasRole(super_admin)', $usuario->hasRole('super_admin'));
+comprobar('hasRole(testigo) es falso', !$usuario->hasRole('testigo'));
+comprobar('hasPermission con comodin total', $usuario->hasPermission('cualquiera.cosa'));
+
+$cargo = CargoElectoral::create([
+    'nombre' => 'Alcalde',
+    'tipo_eleccion' => 'territorial',
+    'nivel' => 'municipal',
+    'periodo_anos' => 4,
+]);
+
+$campana = Campana::create([
+    'nombre' => 'Campana de prueba 2027',
+    'slug' => 'campana-prueba-2027-' . bin2hex(random_bytes(3)),
+    'cargo_electoral_id' => $cargo->getKey(),
+    'fecha_eleccion' => '2027-10-25',
+    'tipo_eleccion' => 'primera_vuelta',
+    'candidato_nombre' => 'Candidata de prueba',
+    'estado' => 'activa',
+]);
+
+comprobar('campana creada', is_int($campana->getKey()));
+
+$usuario->campanas()->attach($campana->getKey(), [
+    'role_id' => $superAdmin->getKey(),
+    'is_active' => 1,
+]);
+
+$idsCampanas = $usuario->campanaIds();
+comprobar('belongsToMany attach + pluck por la pivote', $idsCampanas === [$campana->getKey()], json_encode($idsCampanas));
+comprobar('hasAccessToCampana con vinculo activo', $usuario->hasAccessToCampana((int) $campana->getKey()));
+
+$rolTestigo = Role::where('name', 'testigo')->first();
+$testigo = User::create([
+    'email' => 'testigo@plataforma.test',
+    'password' => Hash::make('ClaveTestigo123'),
+    'first_name' => 'Ana',
+    'last_name' => 'Gomez',
+    'document_type' => 'CC',
+    'document_number' => '9876543210',
+    'role_id' => $rolTestigo->getKey(),
+    'is_active' => true,
+]);
+
+comprobar('testigo sin vinculo NO accede a la campana', !$testigo->hasAccessToCampana((int) $campana->getKey()));
+comprobar('testigo no tiene permiso de donaciones', !$testigo->hasPermission('donaciones.confirmar'));
+comprobar('testigo si tiene permiso de actas', $testigo->hasPermission('diad.actas.create'));
+
+$todos = User::with('role')->get();
+comprobar('eager load devuelve los 2 usuarios', count($todos) === 2);
+comprobar('eager load resuelve el rol', $todos[0]->getRelation('role') instanceof Role);
+
+echo "=== 4. API: login y rutas protegidas ===\n";
+
+// El limitador de intentos guarda contadores en disco y persiste entre
+// corridas: se limpian para que la prueba sea reproducible.
+foreach (glob($base . '/storage/cache/throttle/*.json') ?: [] as $archivo) {
+    @unlink($archivo);
+}
+
+$login = $app->handle(Request::create('POST', '/api/auth/login', [], [
+    'email' => 'admin@plataforma.test',
+    'password' => 'ClaveSegura123',
+], ['Accept' => 'application/json', 'Content-Type' => 'application/json']));
+
+$cuerpo = $login->decoded();
+comprobar('login responde 200', $login->status() === 200, 'estado: ' . $login->status() . ' ' . $login->content());
+comprobar('login devuelve token', is_string($cuerpo['data']['token'] ?? null));
+comprobar('login devuelve el rol', ($cuerpo['data']['user']['role'] ?? null) === 'super_admin');
+comprobar('login lista las campanas del usuario', count($cuerpo['data']['user']['campanas'] ?? []) === 1);
+
+$token = $cuerpo['data']['token'] ?? '';
+
+$malLogin = $app->handle(Request::create('POST', '/api/auth/login', [], [
+    'email' => 'admin@plataforma.test',
+    'password' => 'claveIncorrecta',
+], ['Accept' => 'application/json', 'Content-Type' => 'application/json']));
+comprobar('contrasena incorrecta responde 401', $malLogin->status() === 401);
+
+$sinValidar = $app->handle(Request::create('POST', '/api/auth/login', [], [
+    'email' => 'no-es-un-correo',
+], ['Accept' => 'application/json', 'Content-Type' => 'application/json']));
+comprobar('validacion responde 422', $sinValidar->status() === 422);
+comprobar(
+    'el 422 trae errores por campo',
+    isset($sinValidar->decoded()['errors']['email'], $sinValidar->decoded()['errors']['password'])
+);
+
+$yo = $app->handle(Request::create('GET', '/api/auth/me', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer ' . $token,
+]));
+comprobar('/auth/me con token responde 200', $yo->status() === 200, 'estado: ' . $yo->status());
+comprobar('/auth/me devuelve el correo', ($yo->decoded()['data']['email'] ?? null) === 'admin@plataforma.test');
+comprobar('/auth/me incluye permisos del rol', ($yo->decoded()['data']['role']['permissions'] ?? null) === ['*']);
+
+$sinToken = $app->handle(Request::create('GET', '/api/auth/me', [], [], ['Accept' => 'application/json']));
+comprobar('/auth/me sin token responde 401', $sinToken->status() === 401);
+
+$tokenFalso = $app->handle(Request::create('GET', '/api/auth/me', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer 1|tokenInventado',
+]));
+comprobar('/auth/me con token falso responde 401', $tokenFalso->status() === 401);
+
+echo "=== 5. Autorizacion por rol ===\n";
+
+$respRoles = $app->handle(Request::create('GET', '/api/roles', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer ' . $token,
+]));
+comprobar('super_admin accede a /api/roles', $respRoles->status() === 200, 'estado: ' . $respRoles->status());
+
+$tokenTestigo = \App\Core\Auth::createToken($testigo, 'prueba');
+$rolesTestigo = $app->handle(Request::create('GET', '/api/roles', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer ' . $tokenTestigo,
+]));
+comprobar('testigo recibe 403 en /api/roles', $rolesTestigo->status() === 403, 'estado: ' . $rolesTestigo->status());
+
+echo "=== 6. Usuario inactivo y cierre de sesion ===\n";
+
+$testigo->update(['is_active' => false]);
+$inactivo = $app->handle(Request::create('GET', '/api/auth/me', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer ' . $tokenTestigo,
+]));
+comprobar('usuario desactivado recibe 403 aun con token valido', $inactivo->status() === 403, 'estado: ' . $inactivo->status());
+
+$logout = $app->handle(Request::create('POST', '/api/auth/logout', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer ' . $token,
+]));
+comprobar('logout responde 200', $logout->status() === 200);
+
+$despues = $app->handle(Request::create('GET', '/api/auth/me', [], [], [
+    'Accept' => 'application/json',
+    'Authorization' => 'Bearer ' . $token,
+]));
+comprobar('el token revocado ya no sirve', $despues->status() === 401, 'estado: ' . $despues->status());
+
+echo "=== 7. Limitador de intentos de login (fuerza bruta) ===\n";
+
+foreach (glob($base . '/storage/cache/throttle/*.json') ?: [] as $archivo) {
+    @unlink($archivo);
+}
+
+$estados = [];
+
+// El limite configurado es de 5 intentos por minuto: el sexto debe cortarse.
+for ($i = 1; $i <= 6; ++$i) {
+    $intento = $app->handle(Request::create('POST', '/api/auth/login', [], [
+        'email' => 'admin@plataforma.test',
+        'password' => 'claveIncorrecta',
+    ], ['Accept' => 'application/json', 'Content-Type' => 'application/json']));
+
+    $estados[] = $intento->status();
+}
+
+comprobar(
+    'los primeros 5 intentos fallidos devuelven 401',
+    array_slice($estados, 0, 5) === [401, 401, 401, 401, 401],
+    json_encode($estados)
+);
+comprobar('el sexto intento se bloquea con 429', $estados[5] === 429, json_encode($estados));
+
+echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
+
+exit($falla === 0 ? 0 : 1);
