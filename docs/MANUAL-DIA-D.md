@@ -144,6 +144,19 @@ En la pantalla de revisión:
 - Es un **segundo lector**: compara la foto con lo digitado. **No reemplaza la validación humana.**
 - Corre en segundo plano unos segundos o minutos después del envío. Si la IA está apagada, caída o sin presupuesto, **la recepción de actas sigue funcionando normal**; solo falta la comparación automática. El tablero muestra un aviso cuando se agota el presupuesto diario.
 
+### 2.7 Configurar el proveedor de IA (administrador)
+
+Pantalla: **Ajustes de IA** (`/ajustes/ia`), solo con el permiso `ajustes.ia` (administrador de campaña y super administrador).
+
+1. Defina `APP_KEY` en el `.env` (ver `.env.example`). Sin ella no se pueden guardar claves, porque se guardan **cifradas**.
+2. Elija un proveedor (Anthropic directo, OneProvider o uno nuevo con su URL base `https://...`) y escriba su clave. La clave no vuelve a mostrarse: solo sus últimos 4 caracteres. Dejar el campo vacío conserva la clave actual.
+3. **Guardar proveedor**, luego **Cargar modelos** (consulta el endpoint de modelos del proveedor, caché de 10 minutos) y elija el modelo. Ajuste los precios por millón de tokens: sirven para calcular el costo y el tope diario.
+4. **Probar conexión**: confirma la clave y, si el proveedor lo ofrece (OneProvider), muestra el saldo.
+5. **Activar este proveedor**. Para leer el E-14 solo sirven proveedores con formato **Anthropic**; con uno de formato OpenAI la lectura queda deshabilitada y la pantalla lo explica.
+6. En "Lectura del E-14" marque habilitada y fije el tope diario en USD (0 = sin tope).
+
+Notas: lo guardado en Ajustes tiene prioridad sobre el `.env`; sin nada guardado todo funciona como antes. En OneProvider la URL base es `https://api.oneprovider.dev` (sin `/v1`) con formato Anthropic. Si el proveedor no soporta el respaldo beta o la salida estructurada, desmarque esas capacidades: la lectura sigue funcionando sin ellas. Cada cambio queda en la auditoría (sin la clave). Pruebe siempre con una sola foto antes del Día D, porque cada lectura cuesta dinero.
+
 ---
 
 ## Parte 3: Administrador de la instalación

@@ -20,7 +20,7 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
@@ -71,4 +71,6 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 ('testigos', 'view', 'testigos', 'testigos.view', 'Ver testigos, cobertura, llegadas y credenciales', NOW(), NOW()),
 ('testigos', 'manage', 'testigos', 'testigos.manage', 'Registrar, importar, editar y asignar testigos', NOW(), NOW()),
 -- Auditoria
-('auditoria', 'view', 'auditoria', 'auditoria.view', 'Consultar la auditoria de acciones sensibles', NOW(), NOW());
+('auditoria', 'view', 'auditoria', 'auditoria.view', 'Consultar la auditoria de acciones sensibles', NOW(), NOW()),
+-- Ajustes
+('ajustes', 'ia', 'ia', 'ajustes.ia', 'Configurar el proveedor de IA, su clave y el modelo de lectura del E-14', NOW(), NOW());

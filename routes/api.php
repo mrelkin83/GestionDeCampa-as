@@ -12,6 +12,7 @@ declare(strict_types=1);
  * @var App\Core\Router $router
  */
 
+use App\Controllers\Api\AjustesIaController;
 use App\Controllers\Api\AnalyticsController;
 use App\Controllers\Api\AuditoriaController;
 use App\Controllers\Api\AuthController;
@@ -303,6 +304,22 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         // Auditoria de acciones sensibles (solo lectura).
         $router->get('/internal/auditoria', [AuditoriaController::class, 'index'])
             ->middleware('permission:auditoria.view');
+        // Ajustes del proveedor de IA (clave cifrada, modelos, prueba). Todo con ajustes.ia.
+        $router->get('/internal/ajustes/ia', [AjustesIaController::class, 'index'])
+            ->middleware('permission:ajustes.ia');
+        $router->put('/internal/ajustes/ia/general', [AjustesIaController::class, 'general'])
+            ->middleware('permission:ajustes.ia');
+        $router->post('/internal/ajustes/ia/proveedores', [AjustesIaController::class, 'crearProveedor'])
+            ->middleware('permission:ajustes.ia');
+        $router->put('/internal/ajustes/ia/proveedores/{id}', [AjustesIaController::class, 'actualizarProveedor'])
+            ->middleware('permission:ajustes.ia');
+        $router->post('/internal/ajustes/ia/proveedores/{id}/activar', [AjustesIaController::class, 'activar'])
+            ->middleware('permission:ajustes.ia');
+        // Salen a internet con la clave del proveedor: limitadas a 10 por minuto.
+        $router->get('/internal/ajustes/ia/proveedores/{id}/modelos', [AjustesIaController::class, 'modelos'])
+            ->middleware('permission:ajustes.ia', 'throttle:10,1');
+        $router->post('/internal/ajustes/ia/proveedores/{id}/probar', [AjustesIaController::class, 'probar'])
+            ->middleware('permission:ajustes.ia', 'throttle:10,1');
         // Revision de un acta (fotos, digitado, lectura de IA) y entrega de las fotos.
         // La foto la ve quien valida o el testigo que la subio: el permiso se
         // comprueba dentro, no con middleware.

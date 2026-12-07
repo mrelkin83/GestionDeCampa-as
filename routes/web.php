@@ -12,6 +12,8 @@ declare(strict_types=1);
  * @var App\Core\Router $router
  */
 
+use App\Controllers\Api\AjustesIaController;
+use App\Controllers\Web\AjustesWebController;
 use App\Controllers\Web\AnalyticsWebController;
 use App\Controllers\Web\AuthWebController;
 use App\Controllers\Web\ComunicacionWebController;
@@ -80,6 +82,25 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
         ->middleware('permission:electoral.importar');
     $router->post('/electoral/importar/{id}/confirmar', [ImportacionDivipolWebController::class, 'confirmar'])
         ->middleware('permission:electoral.importar');
+
+    // Ajustes del proveedor de IA (ajustes.ia). Las rutas /ajustes/ia/datos* las usa el
+    // JavaScript de la pagina (sesion + CSRF) y comparten controlador con /api/internal/ajustes/ia.
+    $router->get('/ajustes/ia', [AjustesWebController::class, 'ia'])
+        ->middleware('permission:ajustes.ia');
+    $router->get('/ajustes/ia/datos', [AjustesIaController::class, 'index'])
+        ->middleware('permission:ajustes.ia');
+    $router->put('/ajustes/ia/datos/general', [AjustesIaController::class, 'general'])
+        ->middleware('permission:ajustes.ia');
+    $router->post('/ajustes/ia/datos/proveedores', [AjustesIaController::class, 'crearProveedor'])
+        ->middleware('permission:ajustes.ia');
+    $router->put('/ajustes/ia/datos/proveedores/{id}', [AjustesIaController::class, 'actualizarProveedor'])
+        ->middleware('permission:ajustes.ia');
+    $router->post('/ajustes/ia/datos/proveedores/{id}/activar', [AjustesIaController::class, 'activar'])
+        ->middleware('permission:ajustes.ia');
+    $router->get('/ajustes/ia/datos/proveedores/{id}/modelos', [AjustesIaController::class, 'modelos'])
+        ->middleware('permission:ajustes.ia', 'throttle:10,1');
+    $router->post('/ajustes/ia/datos/proveedores/{id}/probar', [AjustesIaController::class, 'probar'])
+        ->middleware('permission:ajustes.ia', 'throttle:10,1');
 
     // Configuracion de elecciones, cargos y candidatos (electoral.configurar).
     $router->get('/electoral/elecciones', [EleccionWebController::class, 'index'])

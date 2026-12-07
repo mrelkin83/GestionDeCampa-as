@@ -10,6 +10,7 @@ use Anthropic\Core\Exceptions\APIException;
 use Anthropic\Core\Exceptions\APIStatusException;
 use App\Core\Config;
 use App\Core\Worker;
+use App\Services\ProveedorIaService;
 use GuzzleHttp\Client as GuzzleClient;
 use Throwable;
 
@@ -37,24 +38,40 @@ final class ClaudeLectorE14 implements LectorE14
 
     public const BETA_FALLBACK = 'server-side-fallback-2026-07-01';
 
+    /** Modelo por omision (una sola definicion, en ProveedorIaService). */
+    public const MODELO_DEFECTO = ProveedorIaService::MODELO_DEFECTO;
+
     private ?Client $cliente;
 
+    /** Huella (URL base + clave + timeout) con la que se construyo el cliente. */
+    private ?string $huellaCliente = null;
+
+    /** Configuracion efectiva (BD > .env), leida una vez por llamada a leer(). */
+    private ?array $efectiva = null;
+
     /**
-     * @param array<string, mixed> $config sobreescribe services.anthropic (pruebas, scripts)
+     * @param array<string, mixed> $config sobreescribe la configuracion efectiva (pruebas, scripts).
+     *        Claves extra: 'base_url' y 'transporter' (cliente PSR-18, para pruebas sin red).
      */
-    public function __construct(private readonly array $config = [], ?Client $cliente = null)
-    {
+    public function __construct(
+        private readonly array $config = [],
+        ?Client $cliente = null,
+        private readonly ?ProveedorIaService $proveedores = null
+    ) {
         $this->cliente = $cliente;
     }
 
     public function modelo(): string
     {
-        return (string) $this->opcion('modelo_e14', 'claude-opus-5-5');
+        $this->efectiva = null;
+
+        return (string) $this->opcion('modelo_e14', self::MODELO_DEFECTO);
     }
 
     public function leer(string $imagenBinaria, string $mime, array $contexto): LecturaE14
     {
         $inicio = hrtime(true);
+        $this->efectiva = null;
         $jpeg = self::preprocesar($imagenBinaria);
         $parametros = $this->construirParametros($jpeg, $contexto);
 
@@ -62,7 +79,8 @@ final class ClaudeLectorE14 implements LectorE14
         $cliente = $this->cliente();
 
         try {
-            $usarFallback = (bool) $this->opcion('e14_fallback', true);
+            // El respaldo beta solo si esta activo Y el proveedor lo soporta.
+            $usarFallback = (bool) $this->opcion('e14_fallback', true) && (bool) $this->opcion('soporta_fallback', true);
 
             // El respaldo ante rechazos solo existe en la API beta.
             $mensaje = $usarFallback
@@ -132,15 +150,11 @@ final class ClaudeLectorE14 implements LectorE14
         $candidatos = (array) ($contexto['candidatos'] ?? []);
         $ids = array_values(array_map(static fn (array $c): int => (int) $c['candidate_id'], $candidatos));
 
-        return [
-            'model' => $this->modelo(),
+        $parametros = [
+            'model' => (string) $this->opcion('modelo_e14', self::MODELO_DEFECTO),
             'maxTokens' => self::MAX_TOKENS,
             // Sin 'thinking' (adaptativo) ni temperature/top_p: no aplican a este modelo.
             'system' => self::prompt(),
-            'outputConfig' => [
-                'effort' => (string) $this->opcion('e14_esfuerzo', 'medium'),
-                'format' => ['type' => 'json_schema', 'schema' => self::esquema($ids)],
-            ],
             'messages' => [[
                 'role' => 'user',
                 'content' => [
@@ -153,6 +167,17 @@ final class ClaudeLectorE14 implements LectorE14
                 ],
             ]],
         ];
+
+        // Sin output_config (proveedor que no lo soporta) el prompt ya pide JSON
+        // y el parser de leer() lo valida.
+        if ((bool) $this->opcion('soporta_output_config', true)) {
+            $parametros['outputConfig'] = [
+                'effort' => (string) $this->opcion('e14_esfuerzo', 'medium'),
+                'format' => ['type' => 'json_schema', 'schema' => self::esquema($ids)],
+            ];
+        }
+
+        return $parametros;
     }
 
     /** Tipo real de los bytes enviados (despues del preprocesado siempre es JPEG). */
@@ -383,14 +408,15 @@ final class ClaudeLectorE14 implements LectorE14
 
     private function cliente(): Client
     {
-        if ($this->cliente !== null) {
+        // Un cliente inyectado (pruebas) no se reconstruye.
+        if ($this->cliente !== null && $this->huellaCliente === null) {
             return $this->cliente;
         }
 
         $clave = (string) $this->opcion('api_key', '');
 
         if ($clave === '') {
-            throw new LectorE14Exception('Falta ANTHROPIC_API_KEY.', false);
+            throw new LectorE14Exception('Falta la clave de API (ANTHROPIC_API_KEY o la del proveedor activo en Ajustes > IA).', false);
         }
 
         // Los reintentos los hace el Worker (60 s y 120 s entre intentos), no el
@@ -400,19 +426,42 @@ final class ClaudeLectorE14 implements LectorE14
         // trabajo y se pagaria dos veces. Con el timeout de 240 s queda margen.
         $timeout = min((float) $this->opcion('timeout', 240), (float) (Worker::RESERVA_CADUCA - 60));
 
+        // Sin base_url (proveedor del .env) el SDK usa su valor por omision
+        // (ANTHROPIC_BASE_URL o https://api.anthropic.com), como antes de G3.
+        $baseUrl = $this->opcion('base_url', null);
+        $baseUrl = is_string($baseUrl) && $baseUrl !== '' ? $baseUrl : null;
+
+        // El worker puede vivir horas: si cambian la clave o la URL en Ajustes,
+        // el cliente se reconstruye.
+        $huella = hash('sha256', $clave . '|' . ($baseUrl ?? '') . '|' . $timeout);
+
+        if ($this->cliente !== null && $this->huellaCliente === $huella) {
+            return $this->cliente;
+        }
+
+        $this->huellaCliente = $huella;
+
         // El timeout lo aplica el transporte HTTP, no el SDK.
         return $this->cliente = new Client(
             apiKey: $clave,
+            baseUrl: $baseUrl,
             requestOptions: [
                 'timeout' => $timeout,
                 'maxRetries' => 0,
-                'transporter' => new GuzzleClient(['timeout' => $timeout, 'connect_timeout' => 15]),
+                'transporter' => $this->config['transporter']
+                    ?? new GuzzleClient(['timeout' => $timeout, 'connect_timeout' => 15]),
             ]
         );
     }
 
     private function opcion(string $clave, mixed $porDefecto): mixed
     {
-        return $this->config[$clave] ?? Config::get('services.anthropic.' . $clave, $porDefecto);
+        if (array_key_exists($clave, $this->config)) {
+            return $this->config[$clave] ?? $porDefecto;
+        }
+
+        $this->efectiva ??= ($this->proveedores ?? new ProveedorIaService())->configuracion();
+
+        return $this->efectiva[$clave] ?? $porDefecto;
     }
 }

@@ -47,7 +47,7 @@ return [
      */
     'anthropic' => [
         'api_key' => Env::get('ANTHROPIC_API_KEY'),
-        'modelo_e14' => Env::get('ANTHROPIC_MODELO_E14', 'claude-opus-5-5'),
+        'modelo_e14' => Env::get('ANTHROPIC_MODELO_E14', \App\Services\ProveedorIaService::MODELO_DEFECTO),
         'e14_esfuerzo' => Env::get('ANTHROPIC_E14_ESFUERZO', 'medium'),
         'e14_habilitada' => filter_var(Env::get('ANTHROPIC_E14_HABILITADA', false), FILTER_VALIDATE_BOOLEAN),
         // Tope diario de gasto en USD. 0 o vacio = sin tope.

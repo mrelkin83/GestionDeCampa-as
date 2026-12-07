@@ -16,6 +16,7 @@ use App\Models\PrecountRecord;
 use App\Models\PrecountValidation;
 use App\Services\ActaAlmacen;
 use App\Services\ActaEstadoService;
+use App\Services\ProveedorIaService;
 use Throwable;
 
 /**
@@ -37,8 +38,28 @@ final class LecturaActaService
     public function __construct(
         private ?LectorE14 $lector = null,
         private readonly ComparadorE14 $comparador = new ComparadorE14(),
-        private readonly ActaEstadoService $estados = new ActaEstadoService()
+        private readonly ActaEstadoService $estados = new ActaEstadoService(),
+        private ?ProveedorIaService $proveedores = null
     ) {
+    }
+
+    /**
+     * Configuracion efectiva de la IA (BD > .env). Se lee en cada llamada:
+     * cambiar el proveedor o el tope en Ajustes surte efecto sin reiniciar el worker.
+     *
+     * @return array<string, mixed>
+     */
+    private function configuracionIa(): array
+    {
+        return ($this->proveedores ??= new ProveedorIaService())->configuracion();
+    }
+
+    /** Motivo por el que la lectura queda bloqueada aunque este "habilitada" (p. ej. proveedor OpenAI), o null. */
+    public function motivoBloqueo(): ?string
+    {
+        $motivo = $this->configuracionIa()['motivo_bloqueo'] ?? null;
+
+        return is_string($motivo) ? $motivo : null;
     }
 
     // -----------------------------------------------------------------
@@ -47,7 +68,7 @@ final class LecturaActaService
 
     public function habilitada(): bool
     {
-        return (bool) Config::get('services.anthropic.e14_habilitada', false);
+        return (bool) ($this->configuracionIa()['e14_habilitada'] ?? false);
     }
 
     /** Gasto estimado de hoy en lecturas de IA, en USD. */
@@ -64,7 +85,7 @@ final class LecturaActaService
     /** True si hay tope diario y ya se alcanzo. 0 o vacio = sin tope. */
     public function presupuestoSuperado(): bool
     {
-        $tope = (float) Config::get('services.anthropic.e14_presupuesto_usd_dia', 0);
+        $tope = (float) ($this->configuracionIa()['e14_presupuesto_usd_dia'] ?? 0);
 
         return $tope > 0 && $this->gastoHoy() >= $tope;
     }

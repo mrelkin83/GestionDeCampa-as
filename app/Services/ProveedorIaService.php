@@ -1,0 +1,1023 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Core\App;
+use App\Core\Cifrado;
+use App\Core\Config;
+use App\Core\Database;
+use App\Core\Dates;
+use App\Core\Logger;
+use Closure;
+use GuzzleHttp\Client as GuzzleClient;
+use PDOException;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Proveedores de la API de IA (Anthropic directo, OneProvider u otro) y la
+ * configuracion efectiva con la que lee el E-14.
+ *
+ * Precedencia de la configuracion efectiva: BD (proveedor activo y ajustes)
+ * > .env (config/services.php, bloque 'anthropic') > valores por omision.
+ * Sin filas en `ajustes` el resultado es EXACTAMENTE el de config/services.php.
+ *
+ * La clave de API se guarda cifrada (App\Core\Cifrado) y solo sale de aqui
+ * hacia el cliente HTTP del proveedor: jamas en una respuesta de la API.
+ *
+ * El transporte HTTP y la resolucion DNS son inyectables para las pruebas
+ * (cero llamadas reales).
+ */
+final class ProveedorIaService
+{
+    /** Unica definicion del modelo por omision de la lectura del E-14. */
+    public const MODELO_DEFECTO = 'claude-opus-5-5';
+
+    public const VERSION_ANTHROPIC = '2023-06-01';
+
+    public const CACHE_SEGUNDOS = 600;
+
+    public const AJUSTE_ACTIVO = 'ia.proveedor_activo_id';
+    public const AJUSTE_HABILITADA = 'ia.e14_habilitada';
+    public const AJUSTE_TOPE = 'ia.tope_diario_usd';
+
+    private const FORMATOS = ['anthropic', 'openai'];
+    private const MAX_PAGINAS = 5;
+    private const MAX_MODELOS = 500;
+    private const MAX_CUERPO = 2_000_000;
+
+    /** Transporte y resolvedor forzados (solo pruebas): los controladores crean el servicio sin argumentos. */
+    private static ?Closure $transporteForzado = null;
+    private static ?Closure $resolvedorForzado = null;
+
+    /** @var Closure(string, string, array<string, string>, list<string>): array{status: int, body: string} */
+    private Closure $transporte;
+
+    /** @var Closure(string): list<string> */
+    private Closure $resolvedor;
+
+    /**
+     * @param (callable(string, string, array<string, string>, list<string>): array{status: int, body: string})|null $transporte
+     *        (metodo, url, cabeceras, ips validadas) => ['status' => int, 'body' => string]; lanza ante un fallo de red
+     * @param (callable(string): list<string>)|null $resolvedor host => lista de IPs
+     */
+    public function __construct(?callable $transporte = null, ?callable $resolvedor = null)
+    {
+        $this->transporte = $transporte !== null
+            ? Closure::fromCallable($transporte)
+            : (self::$transporteForzado ?? Closure::fromCallable([$this, 'transporteGuzzle']));
+        $this->resolvedor = $resolvedor !== null
+            ? Closure::fromCallable($resolvedor)
+            : (self::$resolvedorForzado ?? Closure::fromCallable([$this, 'resolverDns']));
+    }
+
+    /**
+     * Solo para pruebas: fuerza el transporte HTTP y el resolvedor DNS de todas
+     * las instancias nuevas (null los restablece).
+     *
+     * @param (callable(string, string, array<string, string>, list<string>): array{status: int, body: string})|null $transporte
+     * @param (callable(string): list<string>)|null $resolvedor
+     */
+    public static function forzarRed(?callable $transporte, ?callable $resolvedor = null): void
+    {
+        self::$transporteForzado = $transporte === null ? null : Closure::fromCallable($transporte);
+        self::$resolvedorForzado = $resolvedor === null ? null : Closure::fromCallable($resolvedor);
+    }
+
+    // -----------------------------------------------------------------
+    // Configuracion efectiva (la usan el lector y el servicio de lectura)
+    // -----------------------------------------------------------------
+
+    /**
+     * Configuracion con la que se lee el E-14. Mantiene las claves de
+     * services.anthropic (api_key, modelo_e14, precio_entrada_mtok, ...) y
+     * agrega base_url, formato, soporta_fallback, soporta_output_config,
+     * proveedor_id, proveedor y motivo_bloqueo.
+     *
+     * @return array<string, mixed>
+     */
+    public function configuracion(): array
+    {
+        $cfg = (array) Config::get('services.anthropic', []);
+        $cfg += [
+            'api_key' => '',
+            'modelo_e14' => self::MODELO_DEFECTO,
+            'e14_habilitada' => false,
+            'e14_presupuesto_usd_dia' => 0.0,
+            'precio_entrada_mtok' => 4.0,
+            'precio_salida_mtok' => 20.0,
+        ];
+        $cfg['base_url'] = null;
+        $cfg['formato'] = 'anthropic';
+        $cfg['soporta_fallback'] = true;
+        $cfg['soporta_output_config'] = true;
+        $cfg['proveedor_id'] = null;
+        $cfg['proveedor'] = null;
+        $cfg['motivo_bloqueo'] = null;
+
+        try {
+            $ajustes = $this->ajustes();
+
+            if (array_key_exists(self::AJUSTE_HABILITADA, $ajustes)) {
+                $cfg['e14_habilitada'] = $ajustes[self::AJUSTE_HABILITADA] === '1';
+            }
+
+            if (array_key_exists(self::AJUSTE_TOPE, $ajustes) && $ajustes[self::AJUSTE_TOPE] !== null) {
+                $cfg['e14_presupuesto_usd_dia'] = (float) $ajustes[self::AJUSTE_TOPE];
+            }
+
+            $fila = $this->filaActiva($ajustes);
+
+            if ($fila !== null) {
+                $cfg['proveedor_id'] = (int) $fila['id'];
+                $cfg['proveedor'] = (string) $fila['nombre'];
+                $cfg['formato'] = (string) $fila['formato'];
+                $cfg['base_url'] = (string) $fila['base_url'];
+                $cfg['api_key'] = $this->claveDe($fila, (string) ($cfg['api_key'] ?? ''));
+
+                if (trim((string) ($fila['modelo'] ?? '')) !== '') {
+                    $cfg['modelo_e14'] = (string) $fila['modelo'];
+                }
+
+                if ($fila['precio_entrada_millon'] !== null) {
+                    $cfg['precio_entrada_mtok'] = (float) $fila['precio_entrada_millon'];
+                }
+
+                if ($fila['precio_salida_millon'] !== null) {
+                    $cfg['precio_salida_mtok'] = (float) $fila['precio_salida_millon'];
+                }
+
+                $cfg['soporta_fallback'] = (bool) $fila['soporta_fallback'];
+                $cfg['soporta_output_config'] = (bool) $fila['soporta_output_config'];
+
+                if ($cfg['formato'] !== 'anthropic') {
+                    $cfg['e14_habilitada'] = false;
+                    $cfg['motivo_bloqueo'] = 'El proveedor activo usa el formato OpenAI y la lectura del E-14 solo funciona con el formato Anthropic.';
+                }
+            }
+        } catch (Throwable $e) {
+            // Sin tablas o sin BD: manda el .env, como antes de G3.
+            Logger::warning('No se pudo leer la configuracion de IA de la base; se usa el .env', ['error' => $e->getMessage()]);
+        }
+
+        return $cfg;
+    }
+
+    // -----------------------------------------------------------------
+    // Proveedores (CRUD)
+    // -----------------------------------------------------------------
+
+    /** @return list<array<string, mixed>> proveedores sin la clave */
+    public function listar(): array
+    {
+        $activoId = $this->activoId();
+        $filas = Database::connection()->select('SELECT * FROM `ia_proveedores` ORDER BY `id`');
+
+        return array_map(fn (array $f): array => $this->publico($f, $activoId), $filas);
+    }
+
+    /** @return array<string, mixed>|null */
+    public function obtenerPublico(int $id): ?array
+    {
+        $fila = $this->fila($id);
+
+        return $fila === null ? null : $this->publico($fila, $this->activoId());
+    }
+
+    /**
+     * @param array<string, mixed> $datos nombre, formato, base_url, api_key?, modelo?, precio_*, soporta_*, activo
+     * @return int id creado
+     * @throws ProveedorIaException
+     */
+    public function crear(array $datos): int
+    {
+        $formato = $this->formatoValido((string) ($datos['formato'] ?? 'anthropic'));
+        $url = $this->validarBaseUrl((string) ($datos['base_url'] ?? ''), $formato)['url'];
+        $clave = $this->claveNueva($datos['api_key'] ?? null);
+        $ahora = Dates::nowString();
+
+        try {
+            return Database::connection()->insert(
+                'INSERT INTO `ia_proveedores` (`nombre`, `formato`, `base_url`, `api_key_cifrada`, `api_key_ultimos4`, `modelo`,'
+                . ' `precio_entrada_millon`, `precio_salida_millon`, `soporta_fallback`, `soporta_output_config`, `soporta_saldo`,'
+                . ' `activo`, `created_at`, `updated_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    trim((string) ($datos['nombre'] ?? '')),
+                    $formato,
+                    $url,
+                    $clave === null ? null : Cifrado::cifrar($clave),
+                    $clave === null ? null : substr($clave, -4),
+                    $this->textoONulo($datos['modelo'] ?? null),
+                    $this->numeroONulo($datos['precio_entrada_millon'] ?? null),
+                    $this->numeroONulo($datos['precio_salida_millon'] ?? null),
+                    (int) !empty($datos['soporta_fallback']),
+                    (int) !empty($datos['soporta_output_config']),
+                    (int) !empty($datos['soporta_saldo']),
+                    (int) ($datos['activo'] ?? true),
+                    $ahora,
+                    $ahora,
+                ]
+            );
+        } catch (PDOException $e) {
+            throw $this->errorDeEscritura($e);
+        }
+    }
+
+    /**
+     * Actualiza solo los campos presentes. La clave solo se reemplaza si llega
+     * no vacia; borrarla exige `borrar_clave` = true.
+     *
+     * @param array<string, mixed> $datos
+     * @return list<string> nombres de los campos modificados (sin valores)
+     * @throws ProveedorIaException
+     */
+    public function actualizar(int $id, array $datos): array
+    {
+        $fila = $this->fila($id);
+
+        if ($fila === null) {
+            throw new ProveedorIaException('Proveedor no encontrado.', 404);
+        }
+
+        $sets = [];
+        $bindings = [];
+        $cambios = [];
+
+        $formato = array_key_exists('formato', $datos) ? $this->formatoValido((string) $datos['formato']) : (string) $fila['formato'];
+
+        if (array_key_exists('formato', $datos) && $formato !== (string) $fila['formato']) {
+            $sets[] = '`formato` = ?';
+            $bindings[] = $formato;
+            $cambios[] = 'formato';
+        }
+
+        if (array_key_exists('base_url', $datos) || array_key_exists('formato', $datos)) {
+            $url = $this->validarBaseUrl((string) ($datos['base_url'] ?? $fila['base_url']), $formato)['url'];
+
+            if ($url !== (string) $fila['base_url']) {
+                $sets[] = '`base_url` = ?';
+                $bindings[] = $url;
+                $cambios[] = 'base_url';
+            }
+        }
+
+        if (array_key_exists('nombre', $datos)) {
+            $sets[] = '`nombre` = ?';
+            $bindings[] = trim((string) $datos['nombre']);
+            $cambios[] = 'nombre';
+        }
+
+        foreach (['modelo'] as $campo) {
+            if (array_key_exists($campo, $datos)) {
+                $sets[] = "`{$campo}` = ?";
+                $bindings[] = $this->textoONulo($datos[$campo]);
+                $cambios[] = $campo;
+            }
+        }
+
+        foreach (['precio_entrada_millon', 'precio_salida_millon'] as $campo) {
+            if (array_key_exists($campo, $datos)) {
+                $sets[] = "`{$campo}` = ?";
+                $bindings[] = $this->numeroONulo($datos[$campo]);
+                $cambios[] = $campo;
+            }
+        }
+
+        foreach (['soporta_fallback', 'soporta_output_config', 'soporta_saldo', 'activo'] as $campo) {
+            if (array_key_exists($campo, $datos)) {
+                $sets[] = "`{$campo}` = ?";
+                $bindings[] = (int) !empty($datos[$campo]);
+                $cambios[] = $campo;
+            }
+        }
+
+        if (!empty($datos['borrar_clave'])) {
+            $sets[] = '`api_key_cifrada` = NULL';
+            $sets[] = '`api_key_ultimos4` = NULL';
+            $cambios[] = 'clave_borrada';
+        } else {
+            $clave = $this->claveNueva($datos['api_key'] ?? null);
+
+            if ($clave !== null) {
+                $sets[] = '`api_key_cifrada` = ?';
+                $sets[] = '`api_key_ultimos4` = ?';
+                $bindings[] = Cifrado::cifrar($clave);
+                $bindings[] = substr($clave, -4);
+                $cambios[] = 'clave_reemplazada';
+            }
+        }
+
+        if ($sets === []) {
+            return [];
+        }
+
+        $sets[] = '`updated_at` = ?';
+        $bindings[] = Dates::nowString();
+        $bindings[] = $id;
+
+        try {
+            Database::connection()->affectingStatement(
+                'UPDATE `ia_proveedores` SET ' . implode(', ', $sets) . ' WHERE `id` = ?',
+                $bindings
+            );
+        } catch (PDOException $e) {
+            throw $this->errorDeEscritura($e);
+        }
+
+        return $cambios;
+    }
+
+    /** @throws ProveedorIaException */
+    public function activar(int $id, ?int $usuarioId = null): void
+    {
+        $fila = $this->fila($id);
+
+        if ($fila === null) {
+            throw new ProveedorIaException('Proveedor no encontrado.', 404);
+        }
+
+        if (!(bool) $fila['activo']) {
+            throw new ProveedorIaException('El proveedor esta desactivado: activalo antes de elegirlo.', 422);
+        }
+
+        $this->guardarAjuste(self::AJUSTE_ACTIVO, (string) $id, $usuarioId);
+    }
+
+    /** @return array{proveedor_activo_id: int|null, e14_habilitada: bool, tope_diario_usd: float, e14: array<string, mixed>} */
+    public function generales(): array
+    {
+        $cfg = $this->configuracion();
+
+        return [
+            'proveedor_activo_id' => $cfg['proveedor_id'],
+            'e14_habilitada' => (bool) $cfg['e14_habilitada'],
+            'tope_diario_usd' => (float) $cfg['e14_presupuesto_usd_dia'],
+            'e14' => [
+                'habilitada' => (bool) $cfg['e14_habilitada'],
+                'motivo_bloqueo' => $cfg['motivo_bloqueo'],
+                'proveedor' => $cfg['proveedor'],
+                'modelo' => (string) $cfg['modelo_e14'],
+            ],
+        ];
+    }
+
+    /** Guarda el interruptor de la lectura y/o el tope diario (null = no tocar). */
+    public function guardarGenerales(?bool $habilitada, ?float $tope, ?int $usuarioId = null): void
+    {
+        if ($habilitada !== null) {
+            $this->guardarAjuste(self::AJUSTE_HABILITADA, $habilitada ? '1' : '0', $usuarioId);
+        }
+
+        if ($tope !== null) {
+            $this->guardarAjuste(self::AJUSTE_TOPE, (string) max(0.0, $tope), $usuarioId);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Modelos y prueba de conexion
+    // -----------------------------------------------------------------
+
+    /**
+     * Modelos del proveedor (cache de 10 minutos).
+     *
+     * @return array{modelos: list<array{id: string, nombre: string}>, desde_cache: bool, formato: string, disponible_para_e14: bool}
+     * @throws ProveedorIaException
+     */
+    public function listarModelos(int $id, bool $refrescar = false): array
+    {
+        $fila = $this->filaOFalla($id);
+        $clave = $this->claveRequerida($fila);
+        $archivo = $this->archivoCache($fila, $clave);
+
+        if (!$refrescar && ($enCache = $this->leerCache($archivo)) !== null) {
+            return $this->resultadoModelos($fila, $enCache, true);
+        }
+
+        $modelos = $this->pedirModelos($fila, $clave);
+        $this->escribirCache($archivo, $modelos);
+
+        return $this->resultadoModelos($fila, $modelos, false);
+    }
+
+    /**
+     * Prueba la conexion: lista los modelos (sin cache) y, si el proveedor
+     * lo soporta, consulta el saldo.
+     *
+     * @return array{ok: bool, modelos: int|null, saldo: float|null, saldo_expira: string|null, mensaje: string}
+     */
+    public function probar(int $id): array
+    {
+        $fila = $this->filaOFalla($id);
+
+        try {
+            $modelos = $this->listarModelos($id, true)['modelos'];
+        } catch (ProveedorIaException $e) {
+            if ($e->estado === 404 && str_contains($e->getMessage(), 'no encontrado')) {
+                throw $e;
+            }
+
+            return ['ok' => false, 'modelos' => null, 'saldo' => null, 'saldo_expira' => null, 'mensaje' => $e->getMessage()];
+        }
+
+        $mensaje = 'Conexion correcta: ' . count($modelos) . ' modelos disponibles.';
+        $saldo = null;
+        $expira = null;
+
+        if ((bool) $fila['soporta_saldo']) {
+            try {
+                $datos = $this->pedirSaldo($fila, $this->claveRequerida($fila));
+                $saldo = $datos['saldo'];
+                $expira = $datos['expira'];
+                $mensaje .= $saldo === null ? ' El proveedor no informo el saldo.' : sprintf(' Saldo: USD %.2f.', $saldo);
+            } catch (ProveedorIaException $e) {
+                $mensaje .= ' No se pudo leer el saldo: ' . $e->getMessage();
+            }
+        }
+
+        return ['ok' => true, 'modelos' => count($modelos), 'saldo' => $saldo, 'saldo_expira' => $expira, 'mensaje' => $mensaje];
+    }
+
+    /**
+     * Extrae los modelos de la respuesta de /v1/models de forma defensiva:
+     * {data:[...]}, {models:[...]}, lista de objetos o lista de textos.
+     *
+     * @return list<array{id: string, nombre: string}>
+     */
+    public static function parsearModelos(mixed $json): array
+    {
+        if (!is_array($json)) {
+            return [];
+        }
+
+        $lista = array_is_list($json) ? $json : ($json['data'] ?? $json['models'] ?? $json['items'] ?? []);
+
+        if (!is_array($lista)) {
+            return [];
+        }
+
+        $modelos = [];
+
+        foreach ($lista as $item) {
+            $id = null;
+            $nombre = null;
+
+            if (is_string($item)) {
+                $id = $item;
+            } elseif (is_array($item)) {
+                $id = $item['id'] ?? $item['name'] ?? $item['model'] ?? null;
+                $nombre = $item['display_name'] ?? $item['displayName'] ?? $item['name'] ?? null;
+            }
+
+            if (!is_string($id) || trim($id) === '' || strlen($id) > 200) {
+                continue;
+            }
+
+            $id = trim($id);
+            $nombre = is_string($nombre) && trim($nombre) !== '' ? trim(mb_substr($nombre, 0, 200)) : $id;
+            $modelos[$id] ??= ['id' => $id, 'nombre' => $nombre];
+
+            if (count($modelos) >= self::MAX_MODELOS) {
+                break;
+            }
+        }
+
+        return array_values($modelos);
+    }
+
+    // -----------------------------------------------------------------
+    // Validacion de la URL base (SSRF)
+    // -----------------------------------------------------------------
+
+    /**
+     * Valida y normaliza la URL base: solo https, sin credenciales, sin query,
+     * y el host no puede resolver a una IP privada, loopback o link-local.
+     *
+     * @return array{url: string, host: string, port: int, ips: list<string>, avisos: list<string>}
+     * @throws ProveedorIaException
+     */
+    public function validarBaseUrl(string $url, string $formato = 'anthropic'): array
+    {
+        $url = trim($url);
+
+        if ($url === '' || strlen($url) > 255 || preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
+            throw new ProveedorIaException('La URL base no es valida.');
+        }
+
+        $partes = parse_url($url);
+
+        if ($partes === false || !isset($partes['scheme'], $partes['host'])) {
+            throw new ProveedorIaException('La URL base no es valida.');
+        }
+
+        if (strtolower((string) $partes['scheme']) !== 'https') {
+            throw new ProveedorIaException('La URL base debe usar https://.');
+        }
+
+        if (isset($partes['user']) || isset($partes['pass'])) {
+            throw new ProveedorIaException('La URL base no puede llevar usuario ni clave.');
+        }
+
+        if (isset($partes['query']) || isset($partes['fragment'])) {
+            throw new ProveedorIaException('La URL base no puede llevar parametros ni fragmento.');
+        }
+
+        $host = strtolower(trim((string) $partes['host'], '[]'));
+        $puerto = (int) ($partes['port'] ?? 443);
+
+        if ($puerto < 1 || $puerto > 65535) {
+            throw new ProveedorIaException('El puerto de la URL base no es valido.');
+        }
+
+        $this->rechazarHostInterno($host);
+
+        $ips = filter_var($host, FILTER_VALIDATE_IP) !== false ? [$host] : $this->resolver($host);
+
+        foreach ($ips as $ip) {
+            if (!self::esIpPublica($ip)) {
+                throw new ProveedorIaException('La URL base apunta a una direccion interna o no publica; no se permite.');
+            }
+        }
+
+        $ruta = rtrim((string) ($partes['path'] ?? ''), '/');
+        $normalizada = 'https://' . (str_contains($host, ':') ? '[' . $host . ']' : $host)
+            . (isset($partes['port']) ? ':' . $puerto : '') . $ruta;
+        $avisos = [];
+
+        if ($formato === 'anthropic' && preg_match('#/v1$#i', $ruta) === 1) {
+            $avisos[] = 'La URL base termina en /v1: con el formato Anthropic se agrega /v1/messages y quedaria duplicado (error 404).';
+        }
+
+        return ['url' => $normalizada, 'host' => $host, 'port' => $puerto, 'ips' => $ips, 'avisos' => $avisos];
+    }
+
+    /** True si la IP es publica (no privada, loopback, link-local, reservada ni CGNAT). */
+    public static function esIpPublica(string $ip): bool
+    {
+        $binaria = @inet_pton($ip);
+
+        if ($binaria === false) {
+            return false;
+        }
+
+        // IPv4 mapeada en IPv6 (::ffff:a.b.c.d): se juzga la IPv4 de adentro.
+        if (strlen($binaria) === 16 && str_starts_with($binaria, str_repeat("\0", 10) . "\xff\xff")) {
+            $ip = (string) inet_ntop(substr($binaria, 12));
+            $binaria = substr($binaria, 12);
+        }
+
+        if (strlen($binaria) === 4) {
+            // 100.64.0.0/10 (CGNAT) no lo cubre el filtro de PHP.
+            if (ord($binaria[0]) === 100 && (ord($binaria[1]) & 0xC0) === 64) {
+                return false;
+            }
+        }
+
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+    }
+
+    // -----------------------------------------------------------------
+    // Ajustes clave/valor
+    // -----------------------------------------------------------------
+
+    /** @return array<string, string|null> */
+    public function ajustes(): array
+    {
+        $mapa = [];
+
+        foreach (Database::connection()->select('SELECT `clave`, `valor` FROM `ajustes`') as $fila) {
+            $mapa[(string) $fila['clave']] = $fila['valor'] === null ? null : (string) $fila['valor'];
+        }
+
+        return $mapa;
+    }
+
+    public function guardarAjuste(string $clave, string $valor, ?int $usuarioId = null): void
+    {
+        Database::connection()->statement(
+            'INSERT INTO `ajustes` (`clave`, `valor`, `updated_at`, `updated_by`) VALUES (?, ?, ?, ?)'
+            . ' ON DUPLICATE KEY UPDATE `valor` = VALUES(`valor`), `updated_at` = VALUES(`updated_at`), `updated_by` = VALUES(`updated_by`)',
+            [$clave, $valor, Dates::nowString(), $usuarioId]
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Internos
+    // -----------------------------------------------------------------
+
+    /** @return array<string, mixed>|null */
+    private function fila(int $id): ?array
+    {
+        return Database::connection()->selectOne('SELECT * FROM `ia_proveedores` WHERE `id` = ?', [$id]);
+    }
+
+    /** @return array<string, mixed> */
+    private function filaOFalla(int $id): array
+    {
+        return $this->fila($id) ?? throw new ProveedorIaException('Proveedor no encontrado.', 404);
+    }
+
+    private function activoId(): ?int
+    {
+        try {
+            $valor = $this->ajustes()[self::AJUSTE_ACTIVO] ?? null;
+
+            return $valor === null || $valor === '' ? null : (int) $valor;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * @param array<string, string|null> $ajustes
+     * @return array<string, mixed>|null
+     */
+    private function filaActiva(array $ajustes): ?array
+    {
+        $id = (int) ($ajustes[self::AJUSTE_ACTIVO] ?? 0);
+
+        if ($id <= 0) {
+            return null;
+        }
+
+        $fila = $this->fila($id);
+
+        return $fila !== null && (bool) $fila['activo'] ? $fila : null;
+    }
+
+    /**
+     * Clave en claro del proveedor. Un proveedor sin clave solo hereda la del
+     * .env si apunta a api.anthropic.com: la clave de Anthropic nunca debe
+     * viajar a un tercero.
+     *
+     * @param array<string, mixed> $fila
+     */
+    private function claveDe(array $fila, string $claveEnv): string
+    {
+        $cifrada = (string) ($fila['api_key_cifrada'] ?? '');
+
+        if ($cifrada !== '') {
+            try {
+                return Cifrado::descifrar($cifrada);
+            } catch (RuntimeException $e) {
+                Logger::error('No se pudo descifrar la clave del proveedor de IA', ['proveedor_id' => $fila['id'] ?? null, 'error' => $e->getMessage()]);
+
+                return '';
+            }
+        }
+
+        $host = strtolower((string) parse_url((string) ($fila['base_url'] ?? ''), PHP_URL_HOST));
+
+        return $host === 'api.anthropic.com' ? $claveEnv : '';
+    }
+
+    /** @param array<string, mixed> $fila */
+    private function claveRequerida(array $fila): string
+    {
+        $clave = $this->claveDe($fila, (string) Config::get('services.anthropic.api_key', ''));
+
+        if ($clave === '') {
+            $guardada = (string) ($fila['api_key_cifrada'] ?? '') !== '';
+
+            throw new ProveedorIaException(
+                $guardada
+                    ? 'No se pudo descifrar la clave guardada (APP_KEY cambio). Vuelve a escribirla.'
+                    : 'Este proveedor no tiene clave guardada.',
+                422
+            );
+        }
+
+        return $clave;
+    }
+
+    private function claveNueva(mixed $valor): ?string
+    {
+        if (!is_string($valor) || trim($valor) === '') {
+            return null;
+        }
+
+        $clave = trim($valor);
+
+        if (strlen($clave) < 8 || strlen($clave) > 300 || preg_match('/[\x00-\x20\x7f]/', $clave) === 1) {
+            throw new ProveedorIaException('La clave de API no es valida (sin espacios, de 8 a 300 caracteres).');
+        }
+
+        if (!Cifrado::disponible()) {
+            throw new ProveedorIaException('Falta APP_KEY en el .env: es necesaria para guardar claves cifradas.', 422);
+        }
+
+        return $clave;
+    }
+
+    private function formatoValido(string $formato): string
+    {
+        if (!in_array($formato, self::FORMATOS, true)) {
+            throw new ProveedorIaException('El formato debe ser anthropic u openai.');
+        }
+
+        return $formato;
+    }
+
+    private function textoONulo(mixed $valor): ?string
+    {
+        $texto = is_scalar($valor) ? trim((string) $valor) : '';
+
+        return $texto === '' ? null : mb_substr($texto, 0, 150);
+    }
+
+    private function numeroONulo(mixed $valor): ?float
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+
+        if (!is_numeric($valor) || (float) $valor < 0 || (float) $valor > 1_000_000) {
+            throw new ProveedorIaException('Los precios deben ser numeros positivos.');
+        }
+
+        return round((float) $valor, 4);
+    }
+
+    private function errorDeEscritura(PDOException $e): ProveedorIaException
+    {
+        if ((string) $e->getCode() === '23000') {
+            return new ProveedorIaException('Ya existe un proveedor con ese nombre.', 422, $e);
+        }
+
+        throw $e;
+    }
+
+    /**
+     * @param array<string, mixed> $fila
+     * @return array<string, mixed>
+     */
+    private function publico(array $fila, ?int $activoId): array
+    {
+        $ultimos = (string) ($fila['api_key_ultimos4'] ?? '');
+        $tiene = ($fila['api_key_cifrada'] ?? null) !== null && $fila['api_key_cifrada'] !== '';
+
+        return [
+            'id' => (int) $fila['id'],
+            'nombre' => (string) $fila['nombre'],
+            'formato' => (string) $fila['formato'],
+            'base_url' => (string) $fila['base_url'],
+            'tiene_clave' => $tiene,
+            'api_key_mascara' => $tiene ? 'sk-…' . $ultimos : null,
+            'modelo' => $fila['modelo'] === null ? null : (string) $fila['modelo'],
+            'precio_entrada_millon' => $fila['precio_entrada_millon'] === null ? null : (float) $fila['precio_entrada_millon'],
+            'precio_salida_millon' => $fila['precio_salida_millon'] === null ? null : (float) $fila['precio_salida_millon'],
+            'soporta_fallback' => (bool) $fila['soporta_fallback'],
+            'soporta_output_config' => (bool) $fila['soporta_output_config'],
+            'soporta_saldo' => (bool) $fila['soporta_saldo'],
+            'activo' => (bool) $fila['activo'],
+            'seleccionado' => $activoId !== null && (int) $fila['id'] === $activoId,
+            'disponible_para_e14' => (string) $fila['formato'] === 'anthropic',
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $fila
+     * @param list<array{id: string, nombre: string}> $modelos
+     * @return array{modelos: list<array{id: string, nombre: string}>, desde_cache: bool, formato: string, disponible_para_e14: bool}
+     */
+    private function resultadoModelos(array $fila, array $modelos, bool $cache): array
+    {
+        return [
+            'modelos' => $modelos,
+            'desde_cache' => $cache,
+            'formato' => (string) $fila['formato'],
+            'disponible_para_e14' => (string) $fila['formato'] === 'anthropic',
+        ];
+    }
+
+    // --- Cache de modelos -------------------------------------------------
+
+    /** @param array<string, mixed> $fila */
+    private function archivoCache(array $fila, string $clave): string
+    {
+        $dir = App::instance()->storagePath('cache/ia-modelos');
+
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+
+        // La clave y la URL entran en el nombre: cambiar cualquiera invalida la cache.
+        $huella = hash('sha256', $fila['id'] . '|' . $fila['formato'] . '|' . $fila['base_url'] . '|' . $clave);
+
+        return $dir . '/' . substr($huella, 0, 40) . '.json';
+    }
+
+    /** @return list<array{id: string, nombre: string}>|null */
+    private function leerCache(string $archivo): ?array
+    {
+        $contenido = @file_get_contents($archivo);
+        $datos = $contenido === false ? null : json_decode($contenido, true);
+
+        if (!is_array($datos) || !isset($datos['ts'], $datos['modelos']) || (time() - (int) $datos['ts']) > self::CACHE_SEGUNDOS) {
+            return null;
+        }
+
+        return is_array($datos['modelos']) ? array_values($datos['modelos']) : null;
+    }
+
+    /** @param list<array{id: string, nombre: string}> $modelos */
+    private function escribirCache(string $archivo, array $modelos): void
+    {
+        @file_put_contents($archivo, json_encode(['ts' => time(), 'modelos' => $modelos], JSON_UNESCAPED_UNICODE), LOCK_EX);
+    }
+
+    // --- HTTP -------------------------------------------------------------
+
+    /**
+     * @param array<string, mixed> $fila
+     * @return list<array{id: string, nombre: string}>
+     */
+    private function pedirModelos(array $fila, string $clave): array
+    {
+        $base = $this->validarBaseUrl((string) $fila['base_url'], (string) $fila['formato']);
+        $ruta = (string) $fila['formato'] === 'openai' ? '/models' : '/v1/models';
+        $todos = [];
+        $despues = null;
+
+        for ($pagina = 0; $pagina < self::MAX_PAGINAS; ++$pagina) {
+            $url = $base['url'] . $ruta;
+            $url .= (string) $fila['formato'] === 'anthropic'
+                ? '?limit=1000' . ($despues === null ? '' : '&after_id=' . rawurlencode($despues))
+                : '';
+
+            $json = $this->pedirJson($url, $fila, $clave, $base['ips']);
+
+            foreach (self::parsearModelos($json) as $m) {
+                $todos[$m['id']] ??= $m;
+            }
+
+            $masPaginas = is_array($json) && !array_is_list($json) && ($json['has_more'] ?? false) === true
+                && is_string($json['last_id'] ?? null) && $json['last_id'] !== '';
+
+            if (!$masPaginas || (string) $fila['formato'] !== 'anthropic') {
+                break;
+            }
+
+            $despues = (string) $json['last_id'];
+        }
+
+        return array_values($todos);
+    }
+
+    /**
+     * @param array<string, mixed> $fila
+     * @return array{saldo: float|null, expira: string|null}
+     */
+    private function pedirSaldo(array $fila, string $clave): array
+    {
+        $base = $this->validarBaseUrl((string) $fila['base_url'], (string) $fila['formato']);
+        $ruta = (string) $fila['formato'] === 'openai' ? '/dashboard/balance' : '/v1/dashboard/balance';
+        $json = $this->pedirJson($base['url'] . $ruta, ['formato' => 'openai'] + $fila, $clave, $base['ips']);
+
+        $saldo = is_array($json) && isset($json['balance_usd']) && is_numeric($json['balance_usd']) ? (float) $json['balance_usd'] : null;
+        $expira = is_array($json) && isset($json['expires_at']) && is_scalar($json['expires_at']) ? (string) $json['expires_at'] : null;
+
+        return ['saldo' => $saldo, 'expira' => $expira];
+    }
+
+    /**
+     * GET con la clave segun el formato; traduce los errores al espanol.
+     *
+     * @param array<string, mixed> $fila
+     * @param list<string> $ips
+     */
+    private function pedirJson(string $url, array $fila, string $clave, array $ips): mixed
+    {
+        $cabeceras = (string) $fila['formato'] === 'anthropic'
+            ? ['x-api-key' => $clave, 'anthropic-version' => self::VERSION_ANTHROPIC, 'Accept' => 'application/json']
+            : ['Authorization' => 'Bearer ' . $clave, 'Accept' => 'application/json'];
+
+        try {
+            $respuesta = ($this->transporte)('GET', $url, $cabeceras, $ips);
+        } catch (Throwable $e) {
+            Logger::warning('Fallo de red al consultar el proveedor de IA', ['url' => $url, 'error' => $this->sinClave($e->getMessage(), $clave)]);
+
+            throw new ProveedorIaException('No se pudo conectar con el proveedor (red, DNS o tiempo de espera agotado).', 502, $e);
+        }
+
+        $estado = (int) ($respuesta['status'] ?? 0);
+        $json = json_decode((string) ($respuesta['body'] ?? ''), true);
+
+        if ($estado >= 200 && $estado < 300) {
+            if (!is_array($json)) {
+                throw new ProveedorIaException('El proveedor respondio algo que no es JSON; revisa la URL base.', 502);
+            }
+
+            return $json;
+        }
+
+        throw $this->traducirError($estado, is_array($json) ? $json : [], $clave);
+    }
+
+    /**
+     * El estado de nuestra API nunca copia el del proveedor (un 401 aqui se
+     * leeria como sesion caducada, un 404 como proveedor inexistente): los
+     * fallos de configuracion remota son 422, el limite 429 y el resto 502.
+     *
+     * @param array<string, mixed> $cuerpo
+     */
+    private function traducirError(int $estado, array $cuerpo, string $clave): ProveedorIaException
+    {
+        $tipo = is_array($cuerpo['error'] ?? null) ? (string) ($cuerpo['error']['type'] ?? '') : '';
+        $detalle = is_array($cuerpo['error'] ?? null) && is_string($cuerpo['error']['message'] ?? null)
+            ? ' (' . mb_substr($this->sinClave($cuerpo['error']['message'], $clave), 0, 160) . ')'
+            : '';
+
+        return match (true) {
+            $estado === 401 => new ProveedorIaException('Clave invalida o ausente (401).' . $detalle, 422),
+            $estado === 403 => new ProveedorIaException('La clave esta vencida o no tiene permiso (403).' . $detalle, 422),
+            $estado === 404 => new ProveedorIaException('No se encontro el recurso (404): revisa la URL base; con el formato Anthropic no debe terminar en /v1.' . $detalle, 422),
+            $estado === 413 => new ProveedorIaException('La peticion es demasiado grande (413).', 422),
+            $estado === 429 && str_contains($tipo, 'insufficient_balance') => new ProveedorIaException('Saldo insuficiente en el proveedor (429): recarga antes de reintentar.' . $detalle, 429),
+            $estado === 429 => new ProveedorIaException('Limite de peticiones del proveedor (429): espera unos segundos y reintenta.' . $detalle, 429),
+            $estado >= 500 => new ProveedorIaException('El proveedor tiene un error temporal (' . $estado . '). Reintenta mas tarde.', 502),
+            default => new ProveedorIaException('El proveedor respondio con el estado ' . $estado . '.' . $detalle, 502),
+        };
+    }
+
+    private function sinClave(string $texto, string $clave): string
+    {
+        return $clave === '' ? $texto : str_replace($clave, '[clave]', $texto);
+    }
+
+    private function rechazarHostInterno(string $host): void
+    {
+        if (
+            $host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.local')
+            || str_ends_with($host, '.internal') || str_ends_with($host, '.lan')
+            || (!str_contains($host, '.') && !str_contains($host, ':'))
+        ) {
+            throw new ProveedorIaException('La URL base apunta a un host interno; no se permite.');
+        }
+    }
+
+    /** @return list<string> */
+    private function resolver(string $host): array
+    {
+        try {
+            $ips = ($this->resolvedor)($host);
+        } catch (Throwable) {
+            $ips = [];
+        }
+
+        if ($ips === []) {
+            throw new ProveedorIaException('No se pudo resolver el host de la URL base.');
+        }
+
+        return array_values($ips);
+    }
+
+    /** @return list<string> */
+    private function resolverDns(string $host): array
+    {
+        $ips = gethostbynamel($host) ?: [];
+
+        foreach (@dns_get_record($host, DNS_AAAA) ?: [] as $registro) {
+            if (isset($registro['ipv6'])) {
+                $ips[] = (string) $registro['ipv6'];
+            }
+        }
+
+        return array_values(array_unique($ips));
+    }
+
+    /**
+     * Transporte real: Guzzle sin redirecciones, con la IP ya validada fijada
+     * (CURLOPT_RESOLVE) para que un cambio de DNS entre la validacion y la
+     * llamada no pueda llevar la peticion a una direccion interna.
+     *
+     * @param array<string, string> $cabeceras
+     * @param list<string> $ips
+     * @return array{status: int, body: string}
+     */
+    private function transporteGuzzle(string $metodo, string $url, array $cabeceras, array $ips): array
+    {
+        $opciones = [
+            'headers' => $cabeceras,
+            'http_errors' => false,
+            'allow_redirects' => false,
+            'timeout' => 20,
+            'connect_timeout' => 8,
+        ];
+
+        if ($ips !== [] && extension_loaded('curl')) {
+            $partes = parse_url($url);
+            $host = (string) ($partes['host'] ?? '');
+            $puerto = (int) ($partes['port'] ?? 443);
+
+            if ($host !== '' && filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) === false) {
+                $opciones['curl'] = [CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $host, $puerto, $ips[0])]];
+            }
+        }
+
+        $respuesta = (new GuzzleClient())->request($metodo, $url, $opciones);
+
+        return ['status' => $respuesta->getStatusCode(), 'body' => $respuesta->getBody()->read(self::MAX_CUERPO)];
+    }
+}
