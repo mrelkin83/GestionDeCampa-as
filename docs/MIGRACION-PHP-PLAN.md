@@ -791,8 +791,21 @@ Variables de entorno (ver `.env.example`; la clave solo vive en `.env`):
 | `ANTHROPIC_E14_FALLBACK` | `true` | Respaldo automático del servidor ante rechazos |
 | `ANTHROPIC_E14_LECTOR` | `claude` | `claude` o `fake` (solo pruebas) |
 | `ANTHROPIC_PRECIO_ENTRADA_MTOK` / `ANTHROPIC_PRECIO_SALIDA_MTOK` | `4` / `20` | USD por millón de tokens, para el costo estimado |
-| `ANTHROPIC_TIMEOUT` | `180` | Segundos máximos por llamada |
+| `ANTHROPIC_TIMEOUT` | `240` | Segundos máximos por llamada; se acota a 540 s para que termine antes de que caduque la reserva del trabajo (600 s) |
 | `ACTAS_PATH` | `storage/uploads/actas` | Dónde se guardan las fotos de las actas; en producción, fuera del docroot |
+
+**Lecturas perdidas.** El encolado de `storeActa` va después del commit; si falla
+ahí (cola caída, corte), la foto queda guardada y nunca se lee. En el día D,
+desde cron cada 5 minutos:
+
+```bash
+php scripts/reencolar-e14.php            # fotos con más de 10 minutos sin lectura
+php scripts/reencolar-e14.php --minutos=15 --limite=500
+```
+
+Reencola solo las fotos sin lectura completada, rechazada ni fallida y sin
+trabajo ya en la cola; respeta el interruptor y el presupuesto y se puede correr
+las veces que haga falta sin duplicar trabajos. Solo funciona por consola.
 
 Antes de activarla hay que pasar el banco de pruebas
 (`php scripts/evaluar-e14.php --confirmar-costo`, ver

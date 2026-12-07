@@ -7,6 +7,7 @@ namespace App\Core;
 use App\Models\Mensaje;
 use App\Models\PrecountRecord;
 use App\Services\AgregadosService;
+use App\Services\DivipolImportService;
 use App\Services\E14\LecturaActaService;
 use App\Services\MensajeriaService;
 use Throwable;
@@ -30,13 +31,20 @@ final class Worker
     /** Segundos de espera que se suman por intento fallido. */
     private const RETRASO_POR_INTENTO = 60;
 
-    /** Segundos tras los que se considera abandonada una reserva. */
-    private const RESERVA_CADUCA = 600;
+    /**
+     * Segundos tras los que se considera abandonada una reserva.
+     *
+     * Es publica porque ClaudeLectorE14 acota su timeout por debajo de este
+     * valor: si una llamada durara mas que la reserva, otro proceso tomaria
+     * el mismo trabajo y se pagaria dos veces la lectura.
+     */
+    public const RESERVA_CADUCA = 600;
 
     public function __construct(
         private readonly MensajeriaService $mensajeria = new MensajeriaService(),
         private readonly AgregadosService $agregados = new AgregadosService(),
-        private readonly LecturaActaService $lecturaActas = new LecturaActaService()
+        private readonly LecturaActaService $lecturaActas = new LecturaActaService(),
+        private readonly DivipolImportService $divipol = new DivipolImportService()
     ) {
     }
 
@@ -138,6 +146,7 @@ final class Worker
             'comunicacion:enviar-mensaje' => $this->enviarMensaje($datos),
             'preconteo:recalcular-agregados' => $this->recalcularAgregados($datos),
             'preconteo:leer-acta' => $this->leerActa($datos, $intento),
+            'divipol:importar' => $this->importarDivipol($datos, $intento),
             default => throw new \RuntimeException("Tipo de trabajo desconocido: {$tipo}"),
         };
     }
@@ -179,6 +188,19 @@ final class Worker
     private function leerActa(array $datos, int $intento): void
     {
         $this->lecturaActas->procesar((int) ($datos['evidence_id'] ?? 0), $intento >= self::INTENTOS);
+    }
+
+    /**
+     * Importa un archivo DIVIPOL (cola `importaciones`). Un problema del
+     * archivo deja la importacion 'fallida' sin reintentar; un error
+     * inesperado se relanza para que la cola reintente, salvo en el ultimo
+     * intento, donde la importacion queda 'fallida' con el motivo.
+     *
+     * @param array<string, mixed> $datos
+     */
+    private function importarDivipol(array $datos, int $intento): void
+    {
+        $this->divipol->procesar((int) ($datos['importacion_id'] ?? 0), $intento >= self::INTENTOS);
     }
 
     private function borrar(int $id): void

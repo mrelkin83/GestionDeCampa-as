@@ -114,6 +114,50 @@ Las columnas de llegada se usan en la Fase C. Se crean aquí para no hacer otra 
   - Si cambia el número de mesas, se crean las nuevas y se reportan las que sobran.
   - El modo simulación no escribe en la base.
 
+### Fase B – Implementado / desviaciones
+
+**Codigos: hay dos sistemas incompatibles.** DANE (Antioquia 05, Bogota 11, Medellin 05001, 88 = San Andres) y Registraduria (Antioquia 01, Bogota 16, Valle 31, 88 = consulados, Medellin 01001). La base usa DANE. El codigo de puesto es DD(2)+MMM(3)+ZZ(2)+PP(2) = 9 caracteres y **el puesto puede ser alfanumerico** (`0500199A1`): siempre es texto y, si viene numerico sin ceros, se rellena por la izquierda. Zonas: 01..NN urbanas, 90 concentracion, 98 carceles, 99 rural.
+
+- **Perfiles en `config/divipol.php`** (en lugar de un unico mapeo de columnas): cada perfil define el sistema de codigos, los alias de columna (se comparan sin mayusculas, tildes, espacios ni signos) y como se arma el codigo (completo de 9, o partes dd/mm/zz/pp, o textos tipo `31-VALLE DEL CAUCA`, `ZONA 01`, `MESA 001`). Hay deteccion automatica por encabezados y se puede elegir el perfil a mano.
+- **Registraduria -> DANE:** migracion `004` agrega `codigo_registraduria` (con indice) a `departamentos` y `municipios`. Con un perfil `registraduria` el municipio se resuelve (a) por `codigo_registraduria` ya guardado o (b) por nombre normalizado dentro del departamento (que a su vez se resuelve por codigo guardado, por nombre o por `alias_departamentos`). Al resolver por nombre se guarda el codigo. **Nunca se adivina**: si no se resuelve, la fila es un error de fila y el resto sigue. Tampoco se pisa un vinculo existente con otro codigo.
+- **Consulados** (dd 88 de la Registraduria) se **omiten con advertencia** `consulado_omitido`; no se crean municipios. La opcion `incluir_exterior` (crear el pais como municipio) queda **futura**. El perfil `exterior_registraduria` se reconoce (solo si la primera fila trae dd 88) para poder contar cuantos hay.
+- **El importador no crea departamentos.** Como el repositorio no traia ninguna siembra geografica, se agrego `database/seeds/02_departamentos_dane.sql` (32 departamentos + Bogota con codigo DANE, `INSERT IGNORE`). **No hay siembra de municipios** (~1.100): con un perfil DANE se crean los que falten (con codigo y nombre); con un perfil Registraduria un municipio inexistente es error de fila. Orden recomendado: cargar primero un archivo con codigos DANE (Esri) y despues el de la Registraduria.
+- **Upsert idempotente** por codigo: zonas (7 caracteres), puestos (9) y mesas (`numero` de 3 digitos, `001`). Contadores creados / actualizados / sin cambio / errores / advertencias por entidad (departamentos, municipios, zonas, puestos, mesas). `votantes_habilitados` = potencial (o hombres + mujeres), `zona` urbana/rural por la categoria o, si no hay, por la zona (99 = rural). Cada puesto o municipio se cuenta una vez por ejecucion.
+- **Mesas:** con numero de mesas crea 1..N; con el perfil de detalle crea exactamente las listadas. **Nunca borra**: las que sobran se reportan como advertencia `mesas_sobrantes`. Sin informacion de mesas, la advertencia `puesto_sin_mesas` salta solo si el puesto no tiene ninguna mesa en la base.
+- **Tabla `divipol_importaciones`** (migracion `005`): ademas de los campos del plan, `perfil`, `sistema_codigos`, `progreso_porcentaje`, `total_filas`, `resumen` JSON, `errores_detalle` JSON (primeras 500 filas con error o advertencia) y `simulacion_origen_id` (la simulacion que confirma una importacion real). Estados: pendiente, procesando, completada, fallida (se quito `validando`: la validacion ocurre al subir). El archivo se guarda con nombre aleatorio en `storage/importaciones/` (protegido por `storage/.htaccess`), configurable con `divipol.directorio`.
+- **Servicio** `app/Services/DivipolImportService.php` (mas `app/Services/Divipol/`: `LectorTabular`, `PerfilesDivipol` y dos excepciones de fila). Lee CSV (separador `,`, `;` o tabulador; UTF-8 o Windows-1252) y XLSX/XLS con PhpSpreadsheet en solo lectura y por bloques de 5.000 filas. Procesa en bloques de 500 filas, una transaccion por bloque, y guarda el progreso al cerrar cada uno. En simulacion no escribe nada (ni siquiera `codigo_registraduria`). Un error inesperado de base de datos deja la importacion `fallida`, deshace el bloque en curso y conserva los anteriores; reintentar es seguro.
+- **Cola:** trabajo `divipol:importar` en la cola `importaciones`, registrado en `Worker::despachar` (recibe el intento: un error inesperado se reintenta; un problema del archivo deja la importacion `fallida` sin reintentar). **Umbral: hasta 2.000 filas (estimadas al subir) se procesa en la misma peticion; por encima se encola** (`divipol.umbral_en_linea`). **`scripts/worker.php` atiende una cola por proceso: hay que lanzar un trabajador para esta** (`php scripts/worker.php --cola=importaciones`, o `--una-pasada` desde cron).
+- **API** (permiso nuevo `electoral.importar`: `admin_campana` por migracion `006` y seed; `super_admin` por `*`): `POST /api/electoral/divipol/importar` (multipart: `archivo`, `perfil` opcional, `modo`), `GET /api/electoral/divipol/importaciones`, `GET /api/electoral/divipol/importaciones/{id}` y, **no pedido en el plan**, `POST /api/electoral/divipol/importaciones/{id}/confirmar` (crea la importacion real a partir de una simulacion completada, con el mismo archivo y perfil). Limite 50 MB, extensiones csv/xlsx/xls; la respuesta nunca expone la ruta del archivo.
+- **Web:** `/electoral/importar` (pantalla, subida, estado por polling y confirmar), con rutas web propias sobre el mismo servicio (la web usa sesion y no llama a `/api`). El menu lateral muestra "Importar DIVIPOL" solo con el permiso. JavaScript en `assets/js/importar-divipol.js`.
+- **Rendimiento medido** (MySQL 8.4 local, 13.000 puestos y 117.000 filas de detalle por mesa): simulacion 6 s, importacion real 25 s, repeticion 11 s, 20 MB de memoria pico. XLSX de 13.000 filas: 11 s.
+- **Pruebas:** `tests/DivipolImportTest.php` (104 pruebas) con fixtures en `tests/fixtures/divipol/` y un XLSX generado en la prueba.
+
+#### Guia de uso
+
+1. Dar el permiso: el rol `admin_campana` y `super_admin` ya lo tienen. Aplicar `php scripts/migrar.php` y, en instalaciones nuevas, `database/seeds/01_*` y `02_*`.
+2. Entrar a **Importar DIVIPOL**, subir el archivo, dejar el perfil en automatico (o elegirlo) y el modo en simulacion. Revisar el resumen (creados, actualizados, sin cambio, errores, advertencias) y la lista de filas con error.
+3. Corregir el archivo si hay errores que importan y volver a simular; cuando este bien, **Confirmar e importar de verdad**. Si el archivo es grande queda en cola y la pagina sigue el progreso (hace falta el trabajador de la cola `importaciones`).
+4. Por API: `POST /api/electoral/divipol/importar` con `archivo` y `modo=simulacion`; consultar `GET .../importaciones/{id}`; confirmar con `POST .../importaciones/{id}/confirmar`.
+
+Perfiles disponibles:
+
+| Perfil | Sistema | Que trae | Mesas |
+|---|---|---|---|
+| `registraduria_oficial` | Registraduria | dd, mm, zz, pp (o codigo completo), departamento, municipio, puesto, direccion, potencial | columna de numero de mesas (`MESAS`, `NUM_MESAS`, `NUMERO MESAS`, `TOTAL MESAS`, `MESA`) |
+| `esri_2026` | DANE | `codigoDepartamentoMGN`, `codigoMunicipioCompleto`, `codigoPuesto` (9), nombres, direccion, `comuna_localidad`, hombres, mujeres, potencial, `categoria` | no trae: advertencia de puesto sin mesas |
+| `detalle_mesas` | Registraduria | `DEPARTAMENTO` (`31-VALLE DEL CAUCA`), `MUNICIPIO` (`055-FLORIDA`), `ZONA VOTACION`, `PUESTO`, `NOMBRE PUESTO`, `MESA` | una fila por mesa: crea las exactas |
+| `exterior_registraduria` | Registraduria | dd, mm, zz, pp, departamento, municipio, puesto, mujeres, hombres, total | se omite todo (consulados) |
+
+**Como ajustar el perfil al archivo oficial cuando llegue.** El nombre real de la columna de mesas y de los demas encabezados de la Registraduria **no se pudo verificar**; los alias de `registraduria_oficial` son razonables, no confirmados. Con el archivo real:
+
+1. Abrir el archivo y copiar los encabezados tal cual.
+2. En `config/divipol.php`, perfil `registraduria_oficial`, agregar el encabezado real a la lista de alias del campo logico que corresponda (por ejemplo `'mesas' => [..., 'NRO_MESAS']`). No importan mayusculas, tildes ni espacios.
+3. Si el archivo trae el codigo completo de 9 caracteres en una sola columna, agregar su encabezado a `puesto_codigo`; si trae dd/mm/zz/pp separados, a `dpto_codigo`, `mun_codigo`, `zona_codigo` y `pp`.
+4. Si el departamento o el municipio vienen como `31-VALLE DEL CAUCA` o `055-FLORIDA`, no hace falta nada: se separa el codigo y el nombre solos.
+5. Simular. Si dice que faltan columnas, el mensaje nombra el campo logico y sus alias; si algun municipio no se resuelve por nombre, agregar el municipio con codigos DANE (o un alias de departamento en `alias_departamentos`) y repetir.
+
+**Pendientes de la Fase B:** confirmar con el archivo oficial los encabezados y el nombre de la columna de mesas; sembrar los ~1.100 municipios DANE (o cargarlos con un archivo Esri); `incluir_exterior`; limpieza periodica de `storage/importaciones/` (los archivos se conservan para poder confirmar una simulacion); lanzar el trabajador de la cola `importaciones` en el despliegue (`scripts/worker.php` y la configuracion de cron viven en la Fase F1).
+
 ## Fase C: Módulo de testigos
 
 ### C1. Registro de testigos
@@ -327,6 +371,23 @@ ALTER TABLE precount_validations MODIFY tipo ENUM(
 9. **Autenticación del SDK.** La versión instalada (1.17.0) envía la clave como `Authorization: Bearer <clave>`.
 10. **Aviso de presupuesto.** Además del log, el tablero del día D muestra un aviso cuando el gasto de hoy alcanza `ANTHROPIC_E14_PRESUPUESTO_USD_DIA`.
 11. **Comparación.** Las casillas que la IA devuelve en `null` nunca generan diferencia (no hay con qué discrepar); solo suben el porcentaje de casillas sin leer. Un candidato que el testigo no digitó se compara como 0. Si el acta ya no es la versión vigente de la mesa, la IA no toca el estado de la mesa.
+
+**Correcciones de la revisión independiente (commit f124a26).**
+
+1. **Independencia de lecturas.** Sin `diad.actas.validate` no sale nada derivado de la IA: `GET /api/preconteo/alertas` (pública) y `GET /api/internal/preconteo/actas` filtran los tipos `DISCREPANCIA_IA`, `MESA_NO_COINCIDE_FOTO`, `ENMENDADURA_DETECTADA` y también `ACTA_ILEGIBLE` (hoy solo la genera la IA y su mensaje cita su lectura); el tablero `/dia-d` aplica el mismo filtro y oculta el enlace de revisión. La lista está en `PrecountValidation::TIPOS_IA`. SSE, resultados, progreso, `storeActa`, `misMesas`, reportes y analítica no leen `precount_validations`, `precount_lecturas_ia` ni `ocr_text`; hay pruebas con testigo y sin autenticación. Residual: el estado `OBSERVADA` y el contador de observadas siguen siendo visibles (también lo causa `SUMA_INVALIDA`).
+2. **Presupuesto y costo.** `procesar()` vuelve a comprobar el presupuesto antes de llamar al lector: si se superó, la lectura queda `pendiente` con su error y una alerta WARNING «lectura IA omitida por presupuesto» (una sola por acta). Todas las llamadas con respuesta se cobran: `max_tokens` y JSON inválido llevan el uso en `LectorE14Exception` y se acumula en la fila. JSON inválido se reintenta una sola vez.
+3. **Reserva del worker.** El SDK usa `maxRetries = 0` (reintenta el Worker) y el timeout es de 240 s por omisión, acotado a `RESERVA_CADUCA - 60` (540 s, `Worker::RESERVA_CADUCA` es ahora pública).
+4. **Último intento.** Si guardar la lectura o el rechazo lanza una excepción en el último intento, se llama a `fallar()`.
+5. **Falsos positivos.** Número de mesa distinto: `MESA_NO_COINCIDE_FOTO` CRITICAL. Puesto distinto con la misma mesa: WARNING (no observa el acta). Se normalizan abreviaturas (I.E., I.E.D., INST EDUC, COL, ESC, SEC, CENTRO EDUC, UNIV) y se ignoran palabras genéricas antes de comparar.
+6. **Versión no vigente.** `ActaEstadoService::resolver` rechaza validar una versión que ya no es la más reciente de su mesa y cargo (API 409, web con mensaje). Criterio distinto del de `observar()` a propósito: `observar()` protege el estado de la mesa (solo lo toca si el acta es la que la mesa apunta), mientras que validar usa «versión más reciente» porque, con la regla de abajo, una versión nueva sobre una mesa validada no es la que la mesa apunta y aun así debe poder validarse.
+7. **Encolado perdido.** `scripts/reencolar-e14.php` (solo CLI) reencola las evidencias con más de N minutos (`--minutos`, 10 por omisión) sin lectura completada, rechazada ni fallida y sin trabajo en la cola `ia`; respeta el interruptor y el presupuesto y es idempotente. Para cron cada 5 minutos.
+8. **Menores.** El prompt declara que imagen y contexto son datos, no instrucciones, y el contexto de la BD va entre etiquetas `<contexto_mesa>` / `<candidatos>` con los valores saneados; tope de ~40 MP antes de decodificar con GD; `minimum: 0` en votos y totales del esquema (no verificado contra la API real: si la rechazara, quitarlo en `ClaudeLectorE14::esquema`); puesto y mesa solo cuentan si son texto; el `media_type` se toma de los bytes enviados; la revisión muestra la última lectura de cada foto (`lecturas_ia`).
+
+**Otras correcciones de la ronda (estado de las actas y permisos).**
+
+- **Reenvío sobre mesa validada.** Si la mesa y el cargo ya tienen una versión `VALIDADA`, una versión nueva se registra con su propio estado y su alerta `MESA_DUPLICADA`, pero no mueve el estado de la mesa ni los agregados (ni siquiera cuando la IA o un coordinador la observan). Al validarla explícitamente pasa a ser la vigente, la anterior deja de ser `VALIDADA` (queda `OBSERVADA` con una nota «Reemplazada por la versión N», sin cambio de esquema) y se recalculan los agregados. Sin esto los agregados habrían sumado dos versiones validadas.
+- **Observar un acta validada** recalcula los agregados.
+- **Permisos.** `POST /api/internal/preconteo/acta` exige `diad.actas.create` y `GET /api/internal/preconteo/actas` exige `diad.actas.view`. El tablero web `/dia-d` exige el permiso nuevo `diad.tablero.view` (coordinador, admin_campana y analista) o `diad.actas.validate`; el testigo no lo abre. `CheckPermission` acepta varios permisos (basta uno). Migración `2026_12_07_007_permisos_diad_actas_tablero.sql` y semilla: coordinador y admin_campana reciben `create`, `view` y `tablero.view`; analista recibe `tablero.view`.
 
 **Dependencias nuevas** (autorizadas por el usuario): `anthropic-ai/sdk ^1.17` y `guzzlehttp/guzzle ^7` (instaladas v1.17.0 y 7.17.4).
 

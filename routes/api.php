@@ -17,6 +17,7 @@ use App\Controllers\Api\AuthController;
 use App\Controllers\Api\CampanaController;
 use App\Controllers\Api\ComunicacionController;
 use App\Controllers\Api\DepartamentoController;
+use App\Controllers\Api\DivipolImportController;
 use App\Controllers\Api\DonacionController;
 use App\Controllers\Api\DonanteController;
 use App\Controllers\Api\EventoController;
@@ -92,6 +93,16 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->get('/electoral/puestos/cercanos', [PuestoVotacionController::class, 'cercanos']);
         $router->get('/electoral/puestos/{id}', [PuestoVotacionController::class, 'show']);
         $router->get('/electoral/puestos/{id}/estadisticas', [PuestoVotacionController::class, 'estadisticas']);
+
+        // Importador de DIVIPOL (puestos y mesas): solo con electoral.importar.
+        $router->post('/electoral/divipol/importar', [DivipolImportController::class, 'importar'])
+            ->middleware('permission:electoral.importar');
+        $router->get('/electoral/divipol/importaciones', [DivipolImportController::class, 'index'])
+            ->middleware('permission:electoral.importar');
+        $router->get('/electoral/divipol/importaciones/{id}', [DivipolImportController::class, 'show'])
+            ->middleware('permission:electoral.importar');
+        $router->post('/electoral/divipol/importaciones/{id}/confirmar', [DivipolImportController::class, 'confirmar'])
+            ->middleware('permission:electoral.importar');
 
         /*
         |--------------------------------------------------------------
@@ -254,8 +265,10 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | Validar u observar un acta es accion de coordinacion, no del
         | testigo que la reporto.
         */
-        $router->post('/internal/preconteo/acta', [PrecountController::class, 'storeActa']);
-        $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas']);
+        $router->post('/internal/preconteo/acta', [PrecountController::class, 'storeActa'])
+            ->middleware('permission:diad.actas.create');
+        $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas'])
+            ->middleware('permission:diad.actas.view');
         $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
             ->middleware('permission:diad.actas.validate');
         // Revision de un acta (fotos, digitado, lectura de IA) y entrega de las fotos.

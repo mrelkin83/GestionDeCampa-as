@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS `password_reset_tokens` (
 CREATE TABLE IF NOT EXISTS `departamentos` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `codigo` VARCHAR(2) NOT NULL COMMENT '05, 08, 11, 13...',
+    `codigo_registraduria` VARCHAR(2) NULL COMMENT 'Codigo de la Registraduria (no es el DANE)',
     `nombre` VARCHAR(100) NOT NULL,
     `nombre_oficial` VARCHAR(150) NULL,
     `capital` VARCHAR(100) NULL,
@@ -164,7 +165,8 @@ CREATE TABLE IF NOT EXISTS `departamentos` (
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `departamentos_codigo_unique` (`codigo`)
+    UNIQUE KEY `departamentos_codigo_unique` (`codigo`),
+    KEY `departamentos_codigo_registraduria_index` (`codigo_registraduria`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `municipios` (
@@ -172,6 +174,7 @@ CREATE TABLE IF NOT EXISTS `municipios` (
     `codigo` VARCHAR(5) NOT NULL COMMENT 'departamento + municipio: 05001, 11001',
     `codigo_departamento` VARCHAR(2) NOT NULL,
     `codigo_municipio` VARCHAR(3) NOT NULL,
+    `codigo_registraduria` VARCHAR(5) NULL COMMENT 'Codigo de la Registraduria: dd + mmm (no es el DANE)',
     `nombre` VARCHAR(100) NOT NULL,
     `nombre_oficial` VARCHAR(150) NULL,
     `departamento_id` BIGINT UNSIGNED NOT NULL,
@@ -187,6 +190,7 @@ CREATE TABLE IF NOT EXISTS `municipios` (
     UNIQUE KEY `municipios_codigo_unique` (`codigo`),
     KEY `municipios_codigo_departamento_index` (`codigo_departamento`),
     KEY `municipios_departamento_id_index` (`departamento_id`),
+    KEY `municipios_codigo_registraduria_index` (`codigo_registraduria`),
     CONSTRAINT `municipios_departamento_id_foreign`
         FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
@@ -1472,6 +1476,33 @@ CREATE TABLE IF NOT EXISTS `testigo_asignaciones` (
         FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`) ON DELETE CASCADE,
     CONSTRAINT `testigo_asignaciones_asignado_por_foreign`
         FOREIGN KEY (`asignado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Fase B: bitacora de las importaciones de DIVIPOL (puestos y mesas).
+CREATE TABLE IF NOT EXISTS `divipol_importaciones` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id` BIGINT UNSIGNED NULL,
+    `simulacion_origen_id` BIGINT UNSIGNED NULL COMMENT 'Simulacion que esta importacion real confirma',
+    `archivo_original` VARCHAR(255) NOT NULL,
+    `ruta_archivo` VARCHAR(500) NOT NULL COMMENT 'Nombre del archivo dentro de storage/importaciones',
+    `perfil` VARCHAR(50) NULL,
+    `sistema_codigos` ENUM('dane', 'registraduria') NULL,
+    `modo` ENUM('simulacion', 'real') NOT NULL DEFAULT 'simulacion',
+    `estado` ENUM('pendiente', 'procesando', 'completada', 'fallida') NOT NULL DEFAULT 'pendiente',
+    `progreso_porcentaje` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `total_filas` INT UNSIGNED NOT NULL DEFAULT 0,
+    `resumen` JSON NULL COMMENT 'Contadores por entidad y advertencias por tipo',
+    `errores_detalle` JSON NULL COMMENT 'Primeras 500 filas con error o advertencia',
+    `fecha_inicio` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_fin` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `divipol_importaciones_user_id_index` (`user_id`),
+    KEY `divipol_importaciones_estado_index` (`estado`),
+    KEY `divipol_importaciones_created_at_index` (`created_at`),
+    CONSTRAINT `divipol_importaciones_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Control de migraciones incrementales (scripts/migrar.php).

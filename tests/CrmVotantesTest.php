@@ -63,7 +63,7 @@ foreach ([
     'eventos_asistencia', 'eventos', 'donaciones', 'donantes', 'gastos', 'topes_legales',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
     'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
-    'personal_access_tokens', 'users',
+    'divipol_importaciones', 'personal_access_tokens', 'users',
     'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos',
 ] as $tabla) {
     $db->affectingStatement("DELETE FROM {$tabla}");

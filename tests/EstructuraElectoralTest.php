@@ -223,7 +223,7 @@ comprobar('scope genero de mesas', Mesa::scopeGenero(Mesa::query(), 'F')->count(
 echo "=== 3. API protegida ===\n";
 
 $db->exec('SET FOREIGN_KEY_CHECKS = 0');
-foreach (['reportes', 'precount_aggregates', 'precount_validations', 'precount_metadata', 'precount_lecturas_ia', 'precount_evidence', 'precount_votes', 'precount_records', 'mesa_cargo_status', 'candidates', 'election_positions', 'elections', 'jobs', 'mensajes', 'campanas_comunicacion', 'templates_comunicacion', 'donaciones', 'donantes', 'gastos', 'topes_legales', 'eventos_asistencia', 'eventos', 'personal_access_tokens', 'users'] as $tabla) {
+foreach (['reportes', 'precount_aggregates', 'precount_validations', 'precount_metadata', 'precount_lecturas_ia', 'precount_evidence', 'precount_votes', 'precount_records', 'mesa_cargo_status', 'candidates', 'election_positions', 'elections', 'jobs', 'mensajes', 'campanas_comunicacion', 'templates_comunicacion', 'donaciones', 'donantes', 'gastos', 'topes_legales', 'eventos_asistencia', 'eventos', 'divipol_importaciones', 'personal_access_tokens', 'users'] as $tabla) {
     $db->affectingStatement("DELETE FROM {$tabla}");
 }
 $db->exec('SET FOREIGN_KEY_CHECKS = 1');

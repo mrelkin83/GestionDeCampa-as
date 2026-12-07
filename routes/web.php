@@ -19,6 +19,7 @@ use App\Controllers\Web\CuentaWebController;
 use App\Controllers\Web\DashboardWebController;
 use App\Controllers\Web\EventoWebController;
 use App\Controllers\Web\FinanzasWebController;
+use App\Controllers\Web\ImportacionDivipolWebController;
 use App\Controllers\Web\RevisionActaWebController;
 use App\Controllers\Web\SegmentoWebController;
 use App\Controllers\Web\TestigoWebController;
@@ -55,7 +56,10 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
 
     // Tableros
     $router->get('/dashboard', [DashboardWebController::class, 'index']);
-    $router->get('/dia-d', [DashboardWebController::class, 'diaD']);
+    // El tablero de coordinacion no es para testigos: exige diad.tablero.view
+    // (coordinador, admin_campana y analista) o diad.actas.validate.
+    $router->get('/dia-d', [DashboardWebController::class, 'diaD'])
+        ->middleware('permission:diad.tablero.view,diad.actas.validate');
 
     // Revision de actas: foto | digitado | IA. Validar es accion de coordinacion.
     $router->get('/dia-d/acta/{id}', [RevisionActaWebController::class, 'ver'])
@@ -64,6 +68,16 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
         ->middleware('permission:diad.actas.validate');
     // La foto la ve quien valida o el testigo que la subio (se comprueba dentro).
     $router->get('/dia-d/evidencia/{id}/imagen', [RevisionActaWebController::class, 'imagen']);
+
+    // Importar DIVIPOL (puestos y mesas). Las rutas JSON las usa el JavaScript de la pagina.
+    $router->get('/electoral/importar', [ImportacionDivipolWebController::class, 'pantalla'])
+        ->middleware('permission:electoral.importar');
+    $router->post('/electoral/importar', [ImportacionDivipolWebController::class, 'subir'])
+        ->middleware('permission:electoral.importar');
+    $router->get('/electoral/importar/{id}', [ImportacionDivipolWebController::class, 'estado'])
+        ->middleware('permission:electoral.importar');
+    $router->post('/electoral/importar/{id}/confirmar', [ImportacionDivipolWebController::class, 'confirmar'])
+        ->middleware('permission:electoral.importar');
 
     // Votantes
     $router->get('/votantes', [VotanteWebController::class, 'index']);

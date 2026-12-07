@@ -20,11 +20,11 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
- '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view"]', 1, NOW(), NOW()),
 
 ('operador_call_center', 'Operador Call Center',
  'Registro de contactos y actualizacion de votantes',
@@ -32,7 +32,7 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('analista', 'Analista',
  'Solo visualizacion de datos y reportes',
- '["*.view","reportes.*"]', 1, NOW(), NOW()),
+ '["*.view","reportes.*","diad.tablero.view"]', 1, NOW(), NOW()),
 
 ('testigo', 'Testigo Electoral',
  'Acceso solo a la aplicacion de Dia D para reportar actas',
@@ -62,4 +62,7 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 -- Dia D
 ('diad', 'view', 'actas', 'diad.actas.view', 'Ver actas', NOW(), NOW()),
 ('diad', 'create', 'actas', 'diad.actas.create', 'Crear o reportar actas', NOW(), NOW()),
-('diad', 'validate', 'actas', 'diad.actas.validate', 'Validar actas', NOW(), NOW());
+('diad', 'validate', 'actas', 'diad.actas.validate', 'Validar actas', NOW(), NOW()),
+('diad', 'view', 'tablero', 'diad.tablero.view', 'Ver el tablero del dia D', NOW(), NOW()),
+-- Electoral
+('electoral', 'importar', 'divipol', 'electoral.importar', 'Importar la division politica electoral (DIVIPOL)', NOW(), NOW());

@@ -41,7 +41,15 @@ $menu = [
         ['titulo' => 'Reportes', 'href' => '/analytics/reportes'],
     ]],
     ['titulo' => 'Dia D', 'icono' => 'bandera', 'href' => '/dia-d'],
+    // Solo se muestra a quien tiene el permiso.
+    ['titulo' => 'Importar DIVIPOL', 'icono' => 'subir', 'href' => '/electoral/importar', 'permiso' => 'electoral.importar'],
 ];
+
+$menu = array_values(array_filter(
+    $menu,
+    static fn (array $item): bool => !isset($item['permiso'])
+        || ($usuario !== null && $usuario->hasPermission($item['permiso']))
+));
 
 /** Un destino esta activo si la ruta coincide o cuelga de el. */
 $activo = static function (string $href) use ($ruta): bool {

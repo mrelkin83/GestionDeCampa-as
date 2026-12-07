@@ -25,6 +25,7 @@ $suites = [
     'Lectura de E-14 con IA' => __DIR__ . '/LecturaE14Test.php',
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
     'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
+    'Importador de DIVIPOL' => __DIR__ . '/DivipolImportTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 
