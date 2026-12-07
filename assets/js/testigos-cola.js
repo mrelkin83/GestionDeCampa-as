@@ -1,0 +1,633 @@
+/**
+ * Cola de actas de la PWA de testigos: modulo compartido.
+ *
+ * Lo cargan dos contextos con el mismo codigo:
+ *
+ *  - la pagina (<script> antes de testigos.js), y
+ *  - el trabajador de servicio (importScripts), que vacia la cola con la
+ *    aplicacion cerrada cuando el navegador dispara Background Sync.
+ *
+ * Por eso aqui no hay nada de DOM ni de localStorage: el trabajador de
+ * servicio no los tiene. El token de sesion se guarda tambien en
+ * IndexedDB (almacen 'sesion') para que el pueda leerlo.
+ *
+ * Las funciones puras (uuid, espera, clasificacion de respuestas, suma,
+ * dimensiones de imagen) se exportan tambien para node:test.
+ */
+(function (raiz) {
+    'use strict';
+
+    var BD = 'testigos';
+    var VERSION_BD = 2;
+    var ALMACEN = 'actas';
+    var ALMACEN_SESION = 'sesion';
+    var ALMACEN_AVISOS = 'avisos';
+
+    var MAX_IMAGENES = 5;
+    var MAX_BYTES_IMAGEN = 10 * 1024 * 1024;
+    var LADO_MAX = 2000;
+    var CALIDAD_JPEG = 0.85;
+
+    /** Espera entre reintentos automaticos, en segundos. El ultimo valor es el techo. */
+    var ESPERAS = [30, 60, 120, 300, 600];
+
+    /* ----------------------------------------------------------------
+     * Funciones puras
+     * ---------------------------------------------------------------- */
+
+    /**
+     * UUID v4. Usa crypto.randomUUID() si existe; si no, getRandomValues y,
+     * como ultimo recurso, Math.random (navegadores muy viejos).
+     */
+    function generarUuid(cripto) {
+        var c = cripto === undefined ? raiz.crypto : cripto;
+
+        if (c && typeof c.randomUUID === 'function') {
+            return c.randomUUID();
+        }
+
+        var bytes = new Array(16);
+
+        if (c && typeof c.getRandomValues === 'function') {
+            var aleatorios = new Uint8Array(16);
+            c.getRandomValues(aleatorios);
+            bytes = Array.prototype.slice.call(aleatorios);
+        } else {
+            for (var i = 0; i < 16; i++) {
+                bytes[i] = Math.floor(Math.random() * 256);
+            }
+        }
+
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+        var hex = bytes.map(function (b) {
+            return (b + 0x100).toString(16).slice(1);
+        });
+
+        return hex.slice(0, 4).join('') + '-' + hex.slice(4, 6).join('') + '-'
+            + hex.slice(6, 8).join('') + '-' + hex.slice(8, 10).join('') + '-'
+            + hex.slice(10, 16).join('');
+    }
+
+    /** Segundos a esperar tras N fallos consecutivos: 30, 60, 120, 300, 600 y 600 en adelante. */
+    function esperaSegundos(fallos) {
+        var n = Math.floor(Number(fallos) || 0);
+
+        if (n < 1) {
+            n = 1;
+        }
+
+        return ESPERAS[Math.min(n, ESPERAS.length) - 1];
+    }
+
+    /**
+     * Decide que hacer con la respuesta del servidor.
+     *
+     * Acciones:
+     *  - 'exito':      enviada (201, o 200 con duplicada: reintento ya registrado).
+     *  - 'definitivo': el servidor la rechaza y reintentar no lo arregla (409, 403, 422, otros 4xx).
+     *  - 'descartar':  una llegada rechazada por falta de asignacion: se quita sin mas.
+     *  - 'sesion':     token vencido o ausente (401): se detiene el envio.
+     *  - 'reintentar': fallo pasajero (5xx, 408, 429).
+     *
+     * @param {string} tipo   'acta' o 'llegada'
+     * @param {number} estado codigo HTTP
+     * @param {object} datos  cuerpo JSON de la respuesta
+     */
+    function clasificarRespuesta(tipo, estado, datos) {
+        var cuerpo = datos && typeof datos === 'object' ? datos : {};
+        var mensaje = typeof cuerpo.message === 'string' ? cuerpo.message : '';
+
+        if (estado === 200 || estado === 201) {
+            var contenido = cuerpo.data && typeof cuerpo.data === 'object' ? cuerpo.data : {};
+            var duplicada = cuerpo.duplicada === true || contenido.duplicada === true;
+
+            return { accion: 'exito', motivo: '', duplicada: duplicada };
+        }
+
+        if (estado === 401) {
+            return { accion: 'sesion', motivo: mensaje || 'Sesion vencida: vuelve a entrar.', duplicada: false };
+        }
+
+        if (estado === 409) {
+            return {
+                accion: 'definitivo',
+                motivo: mensaje || 'Esta acta pertenece a otro usuario y no se puede enviar.',
+                duplicada: false
+            };
+        }
+
+        if (estado === 403) {
+            return {
+                accion: 'definitivo',
+                motivo: mensaje || 'No tienes permiso o la mesa no esta asignada a tu usuario.',
+                duplicada: false
+            };
+        }
+
+        if (estado === 422) {
+            if (tipo === 'llegada') {
+                return { accion: 'descartar', motivo: mensaje, duplicada: false };
+            }
+
+            return {
+                accion: 'definitivo',
+                motivo: mensaje || 'Datos de validacion incorrectos.',
+                duplicada: false
+            };
+        }
+
+        if (estado === 408 || estado === 429 || estado >= 500) {
+            return { accion: 'reintentar', motivo: mensaje || 'Error ' + estado, duplicada: false };
+        }
+
+        if (estado >= 400) {
+            return { accion: 'definitivo', motivo: mensaje || 'Error ' + estado, duplicada: false };
+        }
+
+        return { accion: 'reintentar', motivo: mensaje || 'Error ' + estado, duplicada: false };
+    }
+
+    /** Numero de imagenes que el servidor no acepto; admite el campo en la raiz o dentro de data. */
+    function leerImagenesRechazadas(datos) {
+        if (!datos || typeof datos !== 'object') {
+            return 0;
+        }
+
+        var valor = datos.imagenes_rechazadas;
+
+        if (valor === undefined && datos.data && typeof datos.data === 'object') {
+            valor = datos.data.imagenes_rechazadas;
+        }
+
+        valor = Math.floor(Number(valor));
+
+        return isFinite(valor) && valor > 0 ? valor : 0;
+    }
+
+    function entero(valor) {
+        var n = Math.floor(Number(valor));
+
+        return isFinite(n) && n > 0 ? n : 0;
+    }
+
+    /**
+     * Suma del acta: candidatos + blancos + nulos + no marcados contra sufragantes.
+     * La diferencia es suma - sufragantes (positiva si sobran votos).
+     */
+    function calcularSuma(entrada) {
+        var datos = entrada || {};
+        var candidatos = (datos.candidatos || []).reduce(function (total, voto) {
+            return total + entero(voto);
+        }, 0);
+        var suma = candidatos + entero(datos.blancos) + entero(datos.nulos) + entero(datos.noMarcados);
+        var sufragantes = entero(datos.sufragantes);
+
+        return {
+            candidatos: candidatos,
+            suma: suma,
+            sufragantes: sufragantes,
+            diferencia: suma - sufragantes,
+            cuadra: suma === sufragantes
+        };
+    }
+
+    /** Dimensiones tras reducir para que el lado largo no pase de ladoMax (nunca amplia). */
+    function calcularDimensiones(ancho, alto, ladoMax) {
+        var limite = ladoMax || LADO_MAX;
+        var mayor = Math.max(ancho, alto);
+
+        if (!(mayor > limite)) {
+            return { ancho: ancho, alto: alto };
+        }
+
+        var escala = limite / mayor;
+
+        return {
+            ancho: Math.max(1, Math.round(ancho * escala)),
+            alto: Math.max(1, Math.round(alto * escala))
+        };
+    }
+
+    /** Texto seguro para insertar en HTML: todo dato dinamico pasa por aqui. */
+    function escapar(texto) {
+        return String(texto === null || texto === undefined ? '' : texto)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    /* ----------------------------------------------------------------
+     * IndexedDB
+     * ---------------------------------------------------------------- */
+
+    function abrir() {
+        return new Promise(function (resolver, rechazar) {
+            var peticion = raiz.indexedDB.open(BD, VERSION_BD);
+
+            peticion.onupgradeneeded = function () {
+                var bd = peticion.result;
+
+                if (!bd.objectStoreNames.contains(ALMACEN)) {
+                    bd.createObjectStore(ALMACEN, { keyPath: 'id', autoIncrement: true });
+                }
+
+                if (!bd.objectStoreNames.contains(ALMACEN_SESION)) {
+                    bd.createObjectStore(ALMACEN_SESION, { keyPath: 'clave' });
+                }
+
+                if (!bd.objectStoreNames.contains(ALMACEN_AVISOS)) {
+                    bd.createObjectStore(ALMACEN_AVISOS, { keyPath: 'id', autoIncrement: true });
+                }
+            };
+
+            peticion.onsuccess = function () {
+                var bd = peticion.result;
+
+                // Si otra pestana o el trabajador de servicio necesita
+                // actualizar el esquema, esta conexion se cierra para no bloquearlo.
+                bd.onversionchange = function () {
+                    bd.close();
+                };
+
+                resolver(bd);
+            };
+
+            peticion.onerror = function () {
+                rechazar(peticion.error);
+            };
+        });
+    }
+
+    /**
+     * Ejecuta `trabajo(tx, salida)` en una transaccion y resuelve con
+     * salida.valor al completarse. La conexion se cierra al terminar.
+     */
+    function transaccion(almacenes, modo, trabajo) {
+        return abrir().then(function (bd) {
+            return new Promise(function (resolver, rechazar) {
+                var salida = { valor: undefined };
+                var tx;
+
+                try {
+                    tx = bd.transaction(almacenes, modo);
+                    trabajo(tx, salida);
+                } catch (error) {
+                    bd.close();
+                    rechazar(error);
+
+                    return;
+                }
+
+                tx.oncomplete = function () {
+                    bd.close();
+                    resolver(salida.valor);
+                };
+
+                tx.onerror = tx.onabort = function () {
+                    bd.close();
+                    rechazar(tx.error);
+                };
+            });
+        });
+    }
+
+    var cola = {
+        /**
+         * Guarda un acta o una llegada. Un acta lleva su uuid_cliente desde
+         * aqui y no cambia en ningun reintento: es lo que hace idempotente
+         * el envio.
+         */
+        encolar: function (acta) {
+            acta.creada = new Date().toISOString();
+            acta.intentos = 0;
+
+            if (acta.tipo !== 'llegada' && acta.cuerpo && !acta.cuerpo.uuid_cliente) {
+                acta.cuerpo.uuid_cliente = generarUuid();
+            }
+
+            return transaccion(ALMACEN, 'readwrite', function (tx, salida) {
+                var peticion = tx.objectStore(ALMACEN).add(acta);
+                peticion.onsuccess = function () {
+                    salida.valor = peticion.result;
+                    acta.id = peticion.result;
+                };
+            }).then(function () {
+                return acta;
+            });
+        },
+
+        /**
+         * Lista la cola en orden de llegada. De paso migra las actas que
+         * quedaron guardadas sin uuid_cliente (version anterior de la app):
+         * se les asigna uno en la misma transaccion, de modo que dos
+         * contextos concurrentes no les den uuid distintos.
+         */
+        listar: function () {
+            return transaccion(ALMACEN, 'readwrite', function (tx, salida) {
+                var almacen = tx.objectStore(ALMACEN);
+                var peticion = almacen.getAll();
+
+                peticion.onsuccess = function () {
+                    var actas = peticion.result || [];
+
+                    actas.forEach(function (acta) {
+                        if (acta.tipo !== 'llegada' && acta.cuerpo && !acta.cuerpo.uuid_cliente) {
+                            acta.cuerpo.uuid_cliente = generarUuid();
+                            almacen.put(acta);
+                        }
+                    });
+
+                    salida.valor = actas;
+                };
+            }).then(function (actas) {
+                return actas || [];
+            });
+        },
+
+        quitar: function (id) {
+            return transaccion(ALMACEN, 'readwrite', function (tx) {
+                tx.objectStore(ALMACEN).delete(id);
+            });
+        },
+
+        /** Lee, modifica con `cambio(acta)` y guarda, en una sola transaccion. */
+        modificar: function (id, cambio) {
+            return transaccion(ALMACEN, 'readwrite', function (tx) {
+                var almacen = tx.objectStore(ALMACEN);
+                var peticion = almacen.get(id);
+
+                peticion.onsuccess = function () {
+                    if (peticion.result) {
+                        cambio(peticion.result);
+                        almacen.put(peticion.result);
+                    }
+                };
+            });
+        },
+
+        /** Fallo pasajero: cuenta el intento y deja el motivo visible. */
+        marcarIntento: function (id, error) {
+            return cola.modificar(id, function (acta) {
+                acta.intentos = (acta.intentos || 0) + 1;
+                acta.ultimoError = error;
+                acta.ultimoIntento = new Date().toISOString();
+            });
+        },
+
+        /** El servidor la rechaza para siempre: no se reintenta sola. */
+        marcarRechazada: function (id, motivo) {
+            return cola.modificar(id, function (acta) {
+                acta.intentos = (acta.intentos || 0) + 1;
+                acta.rechazada = true;
+                acta.motivoRechazo = motivo;
+                acta.ultimoError = motivo;
+                acta.ultimoIntento = new Date().toISOString();
+            });
+        },
+
+        /** Devuelve una rechazada a la cola activa (reintento manual). */
+        reabrir: function (id) {
+            return cola.modificar(id, function (acta) {
+                acta.rechazada = false;
+                acta.motivoRechazo = null;
+            });
+        }
+    };
+
+    /* Avisos locales (fotos que el servidor no acepto). */
+    var avisos = {
+        agregar: function (aviso) {
+            aviso.creado = new Date().toISOString();
+
+            return transaccion(ALMACEN_AVISOS, 'readwrite', function (tx) {
+                tx.objectStore(ALMACEN_AVISOS).add(aviso);
+            });
+        },
+
+        listar: function () {
+            return transaccion(ALMACEN_AVISOS, 'readonly', function (tx, salida) {
+                var peticion = tx.objectStore(ALMACEN_AVISOS).getAll();
+                peticion.onsuccess = function () {
+                    salida.valor = peticion.result || [];
+                };
+            }).then(function (lista) {
+                return lista || [];
+            });
+        },
+
+        quitar: function (id) {
+            return transaccion(ALMACEN_AVISOS, 'readwrite', function (tx) {
+                tx.objectStore(ALMACEN_AVISOS).delete(id);
+            });
+        }
+    };
+
+    /* Token de sesion para el trabajador de servicio. */
+    var sesion = {
+        guardarToken: function (token) {
+            return transaccion(ALMACEN_SESION, 'readwrite', function (tx) {
+                tx.objectStore(ALMACEN_SESION).put({ clave: 'token', valor: token });
+            });
+        },
+
+        leerToken: function () {
+            return transaccion(ALMACEN_SESION, 'readonly', function (tx, salida) {
+                var peticion = tx.objectStore(ALMACEN_SESION).get('token');
+                peticion.onsuccess = function () {
+                    salida.valor = peticion.result ? peticion.result.valor : null;
+                };
+            }).then(function (valor) {
+                return valor || null;
+            });
+        },
+
+        borrarToken: function () {
+            return transaccion(ALMACEN_SESION, 'readwrite', function (tx) {
+                tx.objectStore(ALMACEN_SESION).delete('token');
+            });
+        }
+    };
+
+    /* ----------------------------------------------------------------
+     * Envio de la cola
+     * ---------------------------------------------------------------- */
+
+    function destinoDe(acta) {
+        return acta.tipo === 'llegada' ? '/api/testigos/llegada' : '/api/internal/preconteo/acta';
+    }
+
+    function enviarUna(acta, token, peticionar) {
+        return peticionar(destinoDe(acta), {
+            method: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + token
+            },
+            body: JSON.stringify(acta.cuerpo)
+        }).then(function (respuesta) {
+            return respuesta.json().catch(function () {
+                return {};
+            }).then(function (datos) {
+                return { estado: respuesta.status, datos: datos };
+            });
+        });
+    }
+
+    function procesar(opciones) {
+        var peticionar = opciones.fetch || raiz.fetch.bind(raiz);
+        var resumen = {
+            enviadas: 0,
+            duplicadas: 0,
+            rechazadas: [],
+            avisosNuevos: 0,
+            sinSesion: false,
+            sesionVencida: false,
+            pendientes: 0,
+            reintentables: 0
+        };
+
+        var obtenerToken = opciones.token
+            ? Promise.resolve(opciones.token)
+            : sesion.leerToken();
+
+        return obtenerToken.then(function (token) {
+            if (!token) {
+                resumen.sinSesion = true;
+
+                return null;
+            }
+
+            return cola.listar().then(function (actas) {
+                var detener = false;
+
+                // De una en una y en orden: el servidor versiona cada acta, y
+                // mandarlas en paralelo mezclaria las versiones.
+                return actas.filter(function (acta) {
+                    return !acta.rechazada;
+                }).reduce(function (cadena, acta) {
+                    return cadena.then(function () {
+                        if (detener) {
+                            return null;
+                        }
+
+                        var tipo = acta.tipo === 'llegada' ? 'llegada' : 'acta';
+
+                        return enviarUna(acta, token, peticionar).then(function (respuesta) {
+                            var decision = clasificarRespuesta(tipo, respuesta.estado, respuesta.datos);
+
+                            if (decision.accion === 'exito') {
+                                resumen.enviadas += 1;
+
+                                if (decision.duplicada) {
+                                    resumen.duplicadas += 1;
+                                }
+
+                                var rechazadas = leerImagenesRechazadas(respuesta.datos);
+                                var registro = Promise.resolve();
+
+                                if (tipo === 'acta' && rechazadas > 0) {
+                                    resumen.avisosNuevos += 1;
+                                    registro = avisos.agregar({
+                                        mesaId: acta.cuerpo.polling_table_id,
+                                        mesaNumero: acta.mesaNumero || null,
+                                        cargo: acta.cargoNombre || null,
+                                        cantidad: rechazadas
+                                    });
+                                }
+
+                                return registro.then(function () {
+                                    return cola.quitar(acta.id);
+                                });
+                            }
+
+                            if (decision.accion === 'descartar') {
+                                return cola.quitar(acta.id);
+                            }
+
+                            if (decision.accion === 'definitivo') {
+                                resumen.rechazadas.push({
+                                    id: acta.id,
+                                    mesaNumero: acta.mesaNumero || null,
+                                    motivo: decision.motivo
+                                });
+
+                                return cola.marcarRechazada(acta.id, decision.motivo);
+                            }
+
+                            if (decision.accion === 'sesion') {
+                                resumen.sesionVencida = true;
+                                detener = true;
+
+                                return cola.marcarIntento(acta.id, decision.motivo);
+                            }
+
+                            return cola.marcarIntento(acta.id, decision.motivo);
+                        }, function () {
+                            // Sin red: se cuenta el intento y se corta, para no
+                            // gastar bateria con el resto de la cola.
+                            detener = true;
+
+                            return cola.marcarIntento(acta.id, 'Sin conexion');
+                        });
+                    });
+                }, Promise.resolve());
+            });
+        }).then(function () {
+            return cola.listar();
+        }).then(function (restantes) {
+            resumen.pendientes = restantes.length;
+            resumen.reintentables = restantes.filter(function (acta) {
+                return !acta.rechazada;
+            }).length;
+
+            return resumen;
+        });
+    }
+
+    /**
+     * Vacia la cola. Serializa pagina y trabajador de servicio con Web
+     * Locks cuando existen; si no, la idempotencia por uuid_cliente cubre
+     * el caso de un doble envio (el servidor responde 200 duplicada).
+     */
+    function enviarCola(opciones) {
+        var config = opciones || {};
+        var nav = raiz.navigator;
+
+        if (nav && nav.locks && typeof nav.locks.request === 'function') {
+            return nav.locks.request('testigos-cola', function () {
+                return procesar(config);
+            });
+        }
+
+        return procesar(config);
+    }
+
+    var exportado = {
+        MAX_IMAGENES: MAX_IMAGENES,
+        MAX_BYTES_IMAGEN: MAX_BYTES_IMAGEN,
+        LADO_MAX: LADO_MAX,
+        CALIDAD_JPEG: CALIDAD_JPEG,
+        generarUuid: generarUuid,
+        esperaSegundos: esperaSegundos,
+        clasificarRespuesta: clasificarRespuesta,
+        leerImagenesRechazadas: leerImagenesRechazadas,
+        calcularSuma: calcularSuma,
+        calcularDimensiones: calcularDimensiones,
+        escapar: escapar,
+        cola: cola,
+        avisos: avisos,
+        sesion: sesion,
+        enviarCola: enviarCola
+    };
+
+    raiz.TestigosCola = exportado;
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = exportado;
+    }
+})(typeof self !== 'undefined' ? self : (typeof window !== 'undefined' ? window : globalThis));

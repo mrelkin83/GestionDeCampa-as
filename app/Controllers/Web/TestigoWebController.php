@@ -192,12 +192,23 @@ final class TestigoWebController extends WebController
         ]);
     }
 
-    /** Version del cache: la fecha del trabajador de servicio. */
+    /**
+     * Version del cache: la fecha mas reciente entre el trabajador de
+     * servicio y el modulo de cola que importa. Si solo cambia el modulo,
+     * la URL con que el trabajador lo importa cambia tambien y el
+     * navegador no se queda con una copia vieja.
+     */
     private function version(): string
     {
-        $ruta = $this->rutaDelScript();
+        $fechas = [];
 
-        return is_file($ruta) ? (string) filemtime($ruta) : '1';
+        foreach ([$this->rutaDelScript(), App::instance()->basePath('assets/js/testigos-cola.js')] as $ruta) {
+            if (is_file($ruta)) {
+                $fechas[] = (int) filemtime($ruta);
+            }
+        }
+
+        return $fechas === [] ? '1' : (string) max($fechas);
     }
 
     private function rutaDelScript(): string

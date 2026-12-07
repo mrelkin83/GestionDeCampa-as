@@ -47,6 +47,11 @@ jobs:
           coverage: none
           tools: composer:v2
 
+      - name: Preparar Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Instalar dependencias
         run: composer install --no-interaction --prefer-dist --optimize-autoloader
 
@@ -72,6 +77,11 @@ jobs:
       - name: Revisar scripts de shell
         run: |
           for f in scripts/*.sh deploy/bin/*.sh; do bash -n "$f"; done
+
+      - name: Revisar sintaxis y pruebas de JavaScript
+        run: |
+          for f in assets/js/*.js; do node --check "$f"; done
+          npm run test:js
 
       - name: Ejecutar pruebas
         run: php tests/run.php

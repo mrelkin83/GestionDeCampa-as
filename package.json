@@ -4,7 +4,8 @@
   "description": "Solo compila Tailwind para las vistas PHP. La aplicacion no necesita Node en produccion: el CSS compilado va versionado.",
   "scripts": {
     "css": "tailwindcss -i assets/css/app.src.css -o assets/css/app.css --minify",
-    "css:watch": "tailwindcss -i assets/css/app.src.css -o assets/css/app.css --watch"
+    "css:watch": "tailwindcss -i assets/css/app.src.css -o assets/css/app.css --watch",
+    "test:js": "node --test tests/js/testigos-cola.test.js"
   },
   "devDependencies": {
     "tailwindcss": "^3.4.0"

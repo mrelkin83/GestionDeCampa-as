@@ -1,23 +1,61 @@
 /**
- * PWA de testigos: sesion, cola local y captura de actas.
+ * PWA de testigos: sesion, captura de actas y pantallas.
  *
  * Lo esencial del dia D es que un acta no se pierda. Por eso todo lo que
  * el testigo escribe se guarda primero en IndexedDB y solo despues se
  * intenta enviar: si no hay cobertura, el acta espera en la cola y se
- * manda en cuanto vuelva la red. Es el mismo criterio que tenia el
- * SyncService de la PWA anterior, sin framework.
+ * manda en cuanto vuelva la red.
+ *
+ * La cola, el envio y las funciones puras (uuid, suma, backoff) viven en
+ * testigos-cola.js, que comparten esta pagina y el trabajador de
+ * servicio: asi el envio con la aplicacion cerrada (Background Sync) usa
+ * exactamente la misma logica.
  *
  * El token de la API vive en localStorage porque la aplicacion debe poder
- * arrancar sin red, cuando no hay forma de validar una cookie de sesion
- * contra el servidor.
+ * arrancar sin red, y se copia a IndexedDB porque el trabajador de
+ * servicio no puede leer localStorage.
  */
 (function () {
     'use strict';
 
+    var Cola = window.TestigosCola;
+
+    if (!Cola) {
+        // Sin el modulo compartido no hay cola: se avisa en vez de fallar callado.
+        document.addEventListener('DOMContentLoaded', function () {
+            var nodo = document.querySelector('[data-aviso]');
+
+            if (nodo) {
+                nodo.textContent = 'No se pudo cargar la aplicacion. Recarga la pagina.';
+                nodo.className = 'mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800';
+            }
+        });
+
+        return;
+    }
+
+    var cola = Cola.cola;
     var CLAVE_TOKEN = 'testigos.token';
     var CLAVE_USUARIO = 'testigos.usuario';
-    var BD = 'testigos';
-    var ALMACEN = 'actas';
+
+    var escapar = Cola.escapar;
+
+    /** Borra del cache del trabajador de servicio los datos propios del usuario (sus mesas). */
+    function limpiarCacheDatos() {
+        if (!window.caches) {
+            return Promise.resolve();
+        }
+
+        return window.caches.keys().then(function (claves) {
+            return Promise.all(claves.map(function (clave) {
+                return window.caches.open(clave).then(function (cache) {
+                    return cache.delete('/testigos/mis-mesas');
+                });
+            }));
+        }).catch(function () {
+            // Sin acceso al cache no hay nada que limpiar.
+        });
+    }
 
     var api = {
         token: function () {
@@ -36,14 +74,31 @@
             }
         },
 
+        /** Guarda la sesion en localStorage y en IndexedDB (para el trabajador de servicio). */
         guardarSesion: function (token, usuario) {
             window.localStorage.setItem(CLAVE_TOKEN, token);
             window.localStorage.setItem(CLAVE_USUARIO, JSON.stringify(usuario));
+
+            // Un usuario nuevo no debe ver, sin red, las mesas del anterior.
+            return limpiarCacheDatos().then(function () {
+                return Cola.sesion.guardarToken(token);
+            }).catch(function () {
+                // Sin IndexedDB solo se pierde el envio con la app cerrada.
+            });
         },
 
+        /** Borra el token de los dos sitios y las mesas guardadas en el cache. */
         cerrarSesion: function () {
-            window.localStorage.removeItem(CLAVE_TOKEN);
-            window.localStorage.removeItem(CLAVE_USUARIO);
+            try {
+                window.localStorage.removeItem(CLAVE_TOKEN);
+                window.localStorage.removeItem(CLAVE_USUARIO);
+            } catch (error) {
+                // localStorage no disponible: nada que borrar ahi.
+            }
+
+            return Cola.sesion.borrarToken().catch(function () {
+                // Sin IndexedDB no hay copia que borrar.
+            }).then(limpiarCacheDatos);
         },
 
         /** Peticion a la API con el token puesto. */
@@ -68,157 +123,132 @@
                 return respuesta.json().catch(function () {
                     return {};
                 }).then(function (datos) {
-                    return { ok: respuesta.ok, estado: respuesta.status, datos: datos };
-                });
-            });
-        }
-    };
-
-    /* ----------------------------------------------------------------
-     * Cola local sobre IndexedDB
-     * ---------------------------------------------------------------- */
-
-    var cola = {
-        abrir: function () {
-            return new Promise(function (resolver, rechazar) {
-                var peticion = window.indexedDB.open(BD, 1);
-
-                peticion.onupgradeneeded = function () {
-                    var bd = peticion.result;
-
-                    if (!bd.objectStoreNames.contains(ALMACEN)) {
-                        bd.createObjectStore(ALMACEN, { keyPath: 'id', autoIncrement: true });
-                    }
-                };
-
-                peticion.onsuccess = function () {
-                    resolver(peticion.result);
-                };
-
-                peticion.onerror = function () {
-                    rechazar(peticion.error);
-                };
-            });
-        },
-
-        encolar: function (acta) {
-            return cola.abrir().then(function (bd) {
-                return new Promise(function (resolver, rechazar) {
-                    var tx = bd.transaction(ALMACEN, 'readwrite');
-                    acta.creada = new Date().toISOString();
-                    acta.intentos = 0;
-                    tx.objectStore(ALMACEN).add(acta);
-                    tx.oncomplete = function () {
-                        resolver();
-                    };
-                    tx.onerror = function () {
-                        rechazar(tx.error);
-                    };
-                });
-            });
-        },
-
-        listar: function () {
-            return cola.abrir().then(function (bd) {
-                return new Promise(function (resolver, rechazar) {
-                    var peticion = bd.transaction(ALMACEN, 'readonly').objectStore(ALMACEN).getAll();
-                    peticion.onsuccess = function () {
-                        resolver(peticion.result || []);
-                    };
-                    peticion.onerror = function () {
-                        rechazar(peticion.error);
-                    };
-                });
-            });
-        },
-
-        quitar: function (id) {
-            return cola.abrir().then(function (bd) {
-                return new Promise(function (resolver) {
-                    var tx = bd.transaction(ALMACEN, 'readwrite');
-                    tx.objectStore(ALMACEN).delete(id);
-                    tx.oncomplete = function () {
-                        resolver();
-                    };
-                });
-            });
-        },
-
-        marcarIntento: function (acta, error) {
-            return cola.abrir().then(function (bd) {
-                return new Promise(function (resolver) {
-                    var tx = bd.transaction(ALMACEN, 'readwrite');
-                    acta.intentos = (acta.intentos || 0) + 1;
-                    acta.ultimoError = error;
-                    tx.objectStore(ALMACEN).put(acta);
-                    tx.oncomplete = function () {
-                        resolver();
+                    return {
+                        ok: respuesta.ok,
+                        estado: respuesta.status,
+                        datos: datos,
+                        // El trabajador de servicio marca las copias del cache.
+                        desdeCache: respuesta.headers.get('X-Desde-Cache') === '1',
+                        cacheadoEn: respuesta.headers.get('X-Cacheado-En')
                     };
                 });
             });
         }
     };
+
+    /** Registra Background Sync para que el navegador envie la cola aunque se cierre la app. */
+    function registrarSincronizacion() {
+        if (!('serviceWorker' in navigator)) {
+            return;
+        }
+
+        navigator.serviceWorker.ready.then(function (registro) {
+            if ('sync' in registro) {
+                return registro.sync.register('enviar-actas');
+            }
+        }).catch(function () {
+            // Sin Background Sync (iOS/Safari) queda el reintento con backoff.
+        });
+    }
+
+    /** Guarda en la cola y pide la sincronizacion en segundo plano. */
+    function encolar(acta) {
+        return cola.encolar(acta).then(function (guardada) {
+            registrarSincronizacion();
+
+            return guardada;
+        });
+    }
 
     /* ----------------------------------------------------------------
      * Sincronizacion
      * ---------------------------------------------------------------- */
 
-    var sincronizando = false;
+    var RESULTADO_VACIO = {
+        omitida: true,
+        enviadas: 0,
+        duplicadas: 0,
+        rechazadas: [],
+        avisosNuevos: 0,
+        pendientes: 0,
+        reintentables: 0,
+        sesionVencida: false
+    };
+
+    var sincronizando = null;
+    var fallosSeguidos = 0;
+    var temporizador = null;
 
     function sincronizar() {
-        if (sincronizando || !navigator.onLine || !api.token()) {
-            return Promise.resolve({ enviadas: 0, pendientes: 0 });
+        if (sincronizando) {
+            return sincronizando;
         }
 
-        sincronizando = true;
+        var token = api.token();
 
-        return cola.listar().then(function (actas) {
-            var enviadas = 0;
+        if (!navigator.onLine || !token) {
+            return Promise.resolve(RESULTADO_VACIO);
+        }
 
-            // De una en una y en orden: el servidor versiona cada acta, y
-            // mandarlas en paralelo mezclaria las versiones.
-            return actas.reduce(function (cadena, acta) {
-                return cadena.then(function () {
-                    var esLlegada = acta.tipo === 'llegada';
-                    var destino = esLlegada ? '/api/testigos/llegada' : '/api/internal/preconteo/acta';
+        sincronizando = Cola.enviarCola({ token: token }).then(function (resultado) {
+            sincronizando = null;
 
-                    return api.pedir('POST', destino, acta.cuerpo)
-                        .then(function (respuesta) {
-                            if (respuesta.ok) {
-                                enviadas += 1;
+            return resultado;
+        }, function () {
+            sincronizando = null;
 
-                                return cola.quitar(acta.id);
-                            }
+            return RESULTADO_VACIO;
+        });
 
-                            // Una llegada que el servidor rechaza (sin asignacion
-                            // activa) no tiene sentido reintentarla: se descarta.
-                            if (esLlegada && respuesta.estado === 422) {
-                                return cola.quitar(acta.id);
-                            }
+        return sincronizando;
+    }
 
-                            // Un 422 no se arregla reintentando: el acta
-                            // tiene un problema de datos y se deja en la
-                            // cola con su motivo, visible para el testigo.
-                            return cola.marcarIntento(
-                                acta,
-                                respuesta.datos.message || 'Error ' + respuesta.estado
-                            );
-                        })
-                        .catch(function () {
-                            return cola.marcarIntento(acta, 'Sin conexion');
-                        });
-                });
-            }, Promise.resolve()).then(function () {
-                return cola.listar().then(function (restantes) {
-                    sincronizando = false;
+    /** Avisa de lo que el testigo tiene que saber tras un envio: rechazos, fotos y sesion. */
+    function notificarResultado(resultado) {
+        if (!resultado) {
+            return;
+        }
 
-                    return { enviadas: enviadas, pendientes: restantes.length };
-                });
+        if (resultado.rechazadas && resultado.rechazadas.length > 0) {
+            mostrar('[data-aviso]', resultado.rechazadas.length === 1
+                ? 'El servidor rechazo un acta: ' + resultado.rechazadas[0].motivo + ' Revisa "Pendientes".'
+                : 'El servidor rechazo ' + resultado.rechazadas.length + ' actas. Revisa "Pendientes".', 'error');
+        } else if (resultado.avisosNuevos > 0) {
+            mostrar('[data-aviso]', 'El servidor no acepto algunas fotos. Revisa "Pendientes" y reenvia la foto.', 'error');
+        } else if (resultado.sesionVencida) {
+            mostrar('[data-aviso]', 'Tu sesion vencio. Sal y vuelve a entrar para enviar las actas guardadas.', 'error');
+        }
+    }
+
+    /**
+     * Un ciclo de envio: sincroniza, repinta y, si quedan actas por fallo
+     * pasajero, programa el siguiente intento con backoff exponencial
+     * (30 s, 1, 2, 5 y 10 min). Es el respaldo donde no hay Background
+     * Sync; los eventos online y visibilitychange lo reinician.
+     */
+    function ciclo() {
+        window.clearTimeout(temporizador);
+        temporizador = null;
+
+        return sincronizar().then(function (resultado) {
+            if (!resultado.omitida) {
+                notificarResultado(resultado);
+
+                if (resultado.enviadas > 0) {
+                    fallosSeguidos = 0;
+                }
+
+                if (resultado.reintentables > 0 && !resultado.sesionVencida) {
+                    fallosSeguidos += 1;
+                    temporizador = window.setTimeout(ciclo, Cola.esperaSegundos(fallosSeguidos) * 1000);
+                } else {
+                    fallosSeguidos = 0;
+                }
+            }
+
+            return pintarPendientes().then(function () {
+                return resultado;
             });
-        }).catch(function () {
-            sincronizando = false;
-
-            return { enviadas: 0, pendientes: 0 };
         });
     }
 
@@ -254,9 +284,61 @@
             : 'bg-amber-100 text-amber-800');
     }
 
+    /** Marca visible cuando los datos vienen del cache y no del servidor. */
+    function avisarDatosCache(respuesta, puedeOcultar) {
+        var nodo = document.querySelector('[data-datos-cache]');
+
+        if (!nodo) {
+            return;
+        }
+
+        if (respuesta.desdeCache) {
+            var fecha = respuesta.cacheadoEn ? new Date(respuesta.cacheadoEn) : null;
+            var hora = fecha && !isNaN(fecha.getTime())
+                ? fecha.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })
+                : null;
+
+            nodo.textContent = hora
+                ? 'Datos sin conexion, actualizados a las ' + hora + '.'
+                : 'Datos sin conexion, sin hora de actualizacion.';
+            nodo.classList.remove('hidden');
+        } else if (puedeOcultar) {
+            nodo.classList.add('hidden');
+        }
+    }
+
+    function pintarAvisosFotos(contenedor) {
+        return Cola.avisos.listar().then(function (lista) {
+            if (!contenedor) {
+                return;
+            }
+
+            contenedor.innerHTML = lista.map(function (aviso) {
+                var destino = aviso.mesaId
+                    ? '/testigos/acta?mesa=' + encodeURIComponent(aviso.mesaId)
+                        + '&numero=' + encodeURIComponent(aviso.mesaNumero || '')
+                    : '/testigos/acta';
+
+                return '<div class="rounded-xl border border-amber-300 bg-amber-50 p-3">'
+                    + '<p class="text-sm font-medium text-amber-900">Fotos no aceptadas</p>'
+                    + '<p class="mt-1 text-sm text-amber-900">El acta de la mesa ' + escapar(aviso.mesaNumero || aviso.mesaId || '')
+                    + (aviso.cargo ? ' (' + escapar(aviso.cargo) + ')' : '')
+                    + ' se envio, pero el servidor no acepto ' + escapar(aviso.cantidad)
+                    + (Number(aviso.cantidad) === 1 ? ' foto' : ' fotos')
+                    + '. Debes reenviar la foto: vuelve a capturar el acta con las fotos.</p>'
+                    + '<div class="mt-2 flex gap-2">'
+                    + '<a href="' + escapar(destino) + '" class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white">Reenviar foto</a>'
+                    + '<button type="button" data-aviso-entendido="' + escapar(aviso.id) + '"'
+                    + ' class="rounded-lg border border-amber-400 px-3 py-1.5 text-xs font-medium text-amber-900">Entendido</button>'
+                    + '</div></div>';
+            }).join('');
+        });
+    }
+
     function pintarPendientes() {
         var contador = document.querySelector('[data-pendientes-contador]');
         var lista = document.querySelector('[data-pendientes-lista]');
+        var avisosFotos = document.querySelector('[data-avisos-lista]');
 
         return cola.listar().then(function (actas) {
             if (contador) {
@@ -268,25 +350,91 @@
             }
 
             if (actas.length === 0) {
-                lista.innerHTML = '<p class="py-8 text-center text-sm text-gray-500">'
-                    + 'No hay actas esperando. Todo enviado.</p>';
+                lista.innerHTML = '<li class="px-4 py-8 text-center text-sm text-gray-500">'
+                    + 'No hay actas esperando. Todo enviado.</li>';
 
                 return;
             }
 
             lista.innerHTML = actas.map(function (acta) {
+                var titulo = acta.tipo === 'llegada'
+                    ? 'Llegada a ' + (acta.puestoNombre || 'mi puesto')
+                    : 'Mesa ' + (acta.mesaNumero || acta.cuerpo.polling_table_id)
+                        + (acta.cargoNombre ? ' - ' + acta.cargoNombre : '');
+                var estado = '';
+
+                if (acta.rechazada) {
+                    estado = '<p class="mt-1 rounded-lg bg-red-50 px-2 py-1 text-xs text-red-700">'
+                        + '<span class="font-semibold">Rechazada por el servidor:</span> '
+                        + escapar(acta.motivoRechazo || acta.ultimoError || 'sin detalle') + '</p>';
+                } else if (acta.ultimoError) {
+                    estado = '<p class="mt-1 text-xs text-red-600">Ultimo error: ' + escapar(acta.ultimoError) + '</p>';
+                }
+
                 return '<li class="border-b border-gray-100 px-4 py-3">'
-                    + '<p class="text-sm font-medium text-gray-900">'
-                    + (acta.tipo === 'llegada'
-                        ? 'Llegada a ' + (acta.puestoNombre || 'mi puesto')
-                        : 'Mesa ' + (acta.mesaNumero || acta.cuerpo.polling_table_id)) + '</p>'
-                    + '<p class="text-xs text-gray-500">Guardada ' + new Date(acta.creada).toLocaleString('es-CO')
-                    + ' &middot; intentos: ' + (acta.intentos || 0) + '</p>'
-                    + (acta.ultimoError
-                        ? '<p class="mt-1 text-xs text-red-600">' + acta.ultimoError + '</p>'
-                        : '')
-                    + '</li>';
+                    + '<p class="text-sm font-medium text-gray-900">' + escapar(titulo) + '</p>'
+                    + '<p class="text-xs text-gray-500">Guardada ' + escapar(new Date(acta.creada).toLocaleString('es-CO'))
+                    + ' &middot; intentos: ' + escapar(acta.intentos || 0) + '</p>'
+                    + estado
+                    + '<div class="mt-2 flex gap-2">'
+                    + '<button type="button" data-accion="reintentar" data-id="' + escapar(acta.id) + '"'
+                    + ' class="rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-medium text-white">Reintentar ahora</button>'
+                    + '<button type="button" data-accion="descartar" data-id="' + escapar(acta.id) + '"'
+                    + ' class="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700">Descartar</button>'
+                    + '</div></li>';
             }).join('');
+        }).then(function () {
+            return pintarAvisosFotos(avisosFotos);
+        }).catch(function () {
+            // Sin IndexedDB no hay cola que mostrar.
+        });
+    }
+
+    /* Acciones por acta en Pendientes: reintentar y descartar. */
+    var listaPendientes = document.querySelector('[data-pendientes-lista]');
+
+    if (listaPendientes) {
+        listaPendientes.addEventListener('click', function (evento) {
+            var boton = evento.target.closest('[data-accion]');
+
+            if (!boton) {
+                return;
+            }
+
+            var id = Number(boton.getAttribute('data-id'));
+
+            if (boton.getAttribute('data-accion') === 'descartar') {
+                if (!window.confirm('Descartar esta acta? Se borra del telefono y no se enviara.')) {
+                    return;
+                }
+
+                cola.quitar(id).then(pintarPendientes);
+
+                return;
+            }
+
+            boton.disabled = true;
+
+            // Reabrir devuelve una rechazada a la cola activa; en una acta normal no cambia nada.
+            cola.reabrir(id).then(ciclo).then(function (resultado) {
+                if (resultado.omitida) {
+                    mostrar('[data-aviso]', 'Sin conexion o sin sesion: se reintentara solo cuando vuelva la senal.', 'error');
+                } else if (resultado.enviadas > 0 && resultado.rechazadas.length === 0) {
+                    mostrar('[data-aviso]', 'Acta enviada.', 'exito');
+                }
+            });
+        });
+    }
+
+    var avisosFotosContenedor = document.querySelector('[data-avisos-lista]');
+
+    if (avisosFotosContenedor) {
+        avisosFotosContenedor.addEventListener('click', function (evento) {
+            var boton = evento.target.closest('[data-aviso-entendido]');
+
+            if (boton) {
+                Cola.avisos.quitar(Number(boton.getAttribute('data-aviso-entendido'))).then(pintarPendientes);
+            }
         });
     }
 
@@ -328,7 +476,7 @@
             }
 
             var guardarEnCola = function () {
-                return cola.encolar({ tipo: 'llegada', puestoNombre: puestoNombre, cuerpo: cuerpo }).then(function () {
+                return encolar({ tipo: 'llegada', puestoNombre: puestoNombre, cuerpo: cuerpo }).then(function () {
                     mostrar('[data-aviso]', 'Sin conexion: tu llegada quedo guardada y se enviara sola cuando haya senal.', 'exito');
 
                     return pintarPendientes();
@@ -425,6 +573,8 @@
         }
 
         return api.pedir('GET', '/testigos/mis-mesas').then(function (respuesta) {
+            avisarDatosCache(respuesta, true);
+
             if (!respuesta.ok) {
                 lista.innerHTML = '<p class="py-8 text-center text-sm text-gray-500">'
                     + 'No se pudieron cargar las mesas. Revisa la conexion.</p>';
@@ -450,19 +600,23 @@
                             : 'bg-blue-100 text-blue-800');
 
                     return '<span class="mr-1 rounded-full px-2 py-0.5 text-xs ' + color + '">'
-                        + (cargo.cargo || 'Cargo') + ': ' + cargo.estado + '</span>';
+                        + escapar(cargo.cargo || 'Cargo') + ': ' + escapar(cargo.estado) + '</span>';
                 }).join('');
 
                 return '<li class="border-b border-gray-100 px-4 py-3">'
                     + '<div class="flex items-start justify-between gap-3"><div>'
-                    + '<p class="text-sm font-medium text-gray-900">Mesa ' + mesa.numero + '</p>'
-                    + '<p class="text-xs text-gray-500">' + mesa.puesto + ' &middot; ' + mesa.municipio + '</p>'
+                    + '<p class="text-sm font-medium text-gray-900">Mesa ' + escapar(mesa.numero) + '</p>'
+                    + '<p class="text-xs text-gray-500">' + escapar(mesa.puesto) + ' &middot; ' + escapar(mesa.municipio) + '</p>'
                     + (cargos ? '<p class="mt-1">' + cargos + '</p>' : '')
                     + '</div>'
-                    + '<a href="/testigos/acta?mesa=' + mesa.id + '&numero=' + encodeURIComponent(mesa.numero)
+                    + '<a href="/testigos/acta?mesa=' + encodeURIComponent(mesa.id) + '&numero=' + encodeURIComponent(mesa.numero)
                     + '" class="whitespace-nowrap rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-medium text-white">'
                     + 'Capturar</a></div></li>';
             }).join('');
+        }).catch(function () {
+            // Sin red y sin copia en el cache: no hay mesas que mostrar.
+            lista.innerHTML = '<p class="py-8 text-center text-sm text-gray-500">'
+                + 'No se pudieron cargar las mesas. Revisa la conexion.</p>';
         });
     }
 
@@ -507,14 +661,28 @@
             nodo.textContent = usuario ? (usuario.full_name || usuario.email) : '';
         });
 
+        // Quien ya habia entrado con la version anterior solo tiene el token
+        // en localStorage: se copia a IndexedDB para el trabajador de servicio.
+        Cola.sesion.guardarToken(api.token()).catch(function () {
+            // Sin IndexedDB solo se pierde el envio con la app cerrada.
+        });
+
         pintarMesas();
         pintarPendientes();
-        sincronizar().then(pintarPendientes);
+        ciclo();
     });
 
     window.addEventListener('online', function () {
         pintarEstadoRed();
-        sincronizar().then(pintarPendientes);
+        fallosSeguidos = 0;
+        ciclo();
+    });
+
+    // Al volver a la app (iOS no tiene Background Sync) se intenta de nuevo.
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible' && api.token()) {
+            ciclo();
+        }
     });
 
     window.addEventListener('offline', pintarEstadoRed);
@@ -542,8 +710,9 @@
                     return;
                 }
 
-                api.guardarSesion(respuesta.datos.data.token, respuesta.datos.data.user);
-                window.location.href = '/testigos/';
+                return api.guardarSesion(respuesta.datos.data.token, respuesta.datos.data.user).then(function () {
+                    window.location.href = '/testigos/';
+                });
             }).catch(function () {
                 mostrar('[data-aviso]', 'Sin conexion. Para entrar la primera vez hace falta red.', 'error');
             });
@@ -559,9 +728,247 @@
                 // Sin red igual se cierra en el dispositivo: el token
                 // caduca en el servidor por su cuenta.
             }).then(function () {
-                api.cerrarSesion();
+                return api.cerrarSesion();
+            }).then(function () {
                 window.location.href = '/testigos/';
             });
+        });
+    }
+
+    /* ----------------------------------------------------------------
+     * Fotos del acta
+     * ---------------------------------------------------------------- */
+
+    /*
+     * De cada foto solo se conserva en memoria el Blob ya comprimido y su
+     * URL de miniatura. El original se suelta apenas se comprime y el
+     * data URL se genera al enviar el formulario, no antes: asi nunca hay
+     * dos copias de la misma foto vivas a la vez.
+     */
+    var fotos = [];
+    var secuenciaFoto = 0;
+
+    function mensajeFotos(texto) {
+        var nodo = document.querySelector('[data-fotos-mensaje]');
+
+        if (!nodo) {
+            return;
+        }
+
+        nodo.textContent = texto;
+        nodo.classList.toggle('hidden', !texto);
+    }
+
+    function pintarFotos() {
+        var lista = document.querySelector('[data-fotos-miniaturas]');
+        var contador = document.querySelector('[data-fotos-contador]');
+
+        if (contador) {
+            contador.textContent = fotos.length + ' de ' + Cola.MAX_IMAGENES + ' fotos.';
+        }
+
+        if (!lista) {
+            return;
+        }
+
+        while (lista.firstChild) {
+            lista.removeChild(lista.firstChild);
+        }
+
+        fotos.forEach(function (foto) {
+            var item = document.createElement('li');
+            item.className = 'relative overflow-hidden rounded-lg border border-gray-200';
+
+            var imagen = document.createElement('img');
+            imagen.src = foto.url;
+            imagen.alt = 'Foto del acta';
+            imagen.className = 'h-24 w-full object-cover';
+            item.appendChild(imagen);
+
+            var quitar = document.createElement('button');
+            quitar.type = 'button';
+            quitar.setAttribute('data-quitar-foto', String(foto.id));
+            quitar.setAttribute('aria-label', 'Quitar foto');
+            quitar.className = 'absolute right-1 top-1 rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white';
+            quitar.textContent = 'Quitar';
+            item.appendChild(quitar);
+
+            lista.appendChild(item);
+        });
+    }
+
+    function quitarFoto(id) {
+        fotos = fotos.filter(function (foto) {
+            if (foto.id === id) {
+                URL.revokeObjectURL(foto.url);
+
+                return false;
+            }
+
+            return true;
+        });
+
+        mensajeFotos('');
+        pintarFotos();
+    }
+
+    function limpiarFotos() {
+        fotos.forEach(function (foto) {
+            URL.revokeObjectURL(foto.url);
+        });
+        fotos = [];
+        mensajeFotos('');
+        pintarFotos();
+    }
+
+    /** Respaldo sin createImageBitmap: el elemento <img> aplica la orientacion EXIF por su cuenta. */
+    function cargarConElementoImagen(archivo) {
+        return new Promise(function (resolver, rechazar) {
+            var url = URL.createObjectURL(archivo);
+            var imagen = new Image();
+
+            imagen.onload = function () {
+                resolver({
+                    fuente: imagen,
+                    ancho: imagen.naturalWidth,
+                    alto: imagen.naturalHeight,
+                    liberar: function () {
+                        URL.revokeObjectURL(url);
+                        imagen.src = '';
+                    }
+                });
+            };
+
+            imagen.onerror = function () {
+                URL.revokeObjectURL(url);
+                rechazar(new Error('Imagen no valida'));
+            };
+
+            imagen.src = url;
+        });
+    }
+
+    function cargarImagen(archivo) {
+        if (!window.createImageBitmap) {
+            return cargarConElementoImagen(archivo);
+        }
+
+        return window.createImageBitmap(archivo, { imageOrientation: 'from-image' }).catch(function () {
+            return window.createImageBitmap(archivo);
+        }).then(function (bitmap) {
+            return {
+                fuente: bitmap,
+                ancho: bitmap.width,
+                alto: bitmap.height,
+                liberar: function () {
+                    if (bitmap.close) {
+                        bitmap.close();
+                    }
+                }
+            };
+        }).catch(function () {
+            return cargarConElementoImagen(archivo);
+        });
+    }
+
+    /** Reduce a 2000 px de lado largo y recodifica en JPEG 0.85. Resuelve con un Blob. */
+    function comprimirImagen(archivo) {
+        return cargarImagen(archivo).then(function (imagen) {
+            var lienzo = document.createElement('canvas');
+
+            try {
+                var medidas = Cola.calcularDimensiones(imagen.ancho, imagen.alto, Cola.LADO_MAX);
+                lienzo.width = medidas.ancho;
+                lienzo.height = medidas.alto;
+
+                var contexto = lienzo.getContext('2d');
+                // Fondo blanco: un PNG con transparencia saldria negro en JPEG.
+                contexto.fillStyle = '#ffffff';
+                contexto.fillRect(0, 0, medidas.ancho, medidas.alto);
+                contexto.drawImage(imagen.fuente, 0, 0, medidas.ancho, medidas.alto);
+            } finally {
+                imagen.liberar();
+            }
+
+            return new Promise(function (resolver, rechazar) {
+                lienzo.toBlob(function (blob) {
+                    // Suelta la memoria del lienzo apenas se tiene el resultado.
+                    lienzo.width = 0;
+                    lienzo.height = 0;
+
+                    if (blob) {
+                        resolver(blob);
+                    } else {
+                        rechazar(new Error('No se pudo comprimir la imagen'));
+                    }
+                }, 'image/jpeg', Cola.CALIDAD_JPEG);
+            });
+        });
+    }
+
+    function blobADataUrl(blob) {
+        return new Promise(function (resolver, rechazar) {
+            var lector = new FileReader();
+            lector.onload = function () {
+                resolver(String(lector.result));
+            };
+            lector.onerror = function () {
+                rechazar(lector.error);
+            };
+            lector.readAsDataURL(blob);
+        });
+    }
+
+    /** Comprime y agrega las fotos elegidas, de una en una para no disparar la memoria. */
+    function agregarArchivos(archivos) {
+        var problemas = [];
+        var sobrantes = 0;
+
+        return archivos.reduce(function (cadena, archivo) {
+            return cadena.then(function () {
+                if (fotos.length >= Cola.MAX_IMAGENES) {
+                    sobrantes += 1;
+
+                    return null;
+                }
+
+                if (archivo.type && archivo.type.indexOf('image/') !== 0) {
+                    problemas.push('"' + archivo.name + '" no es una imagen.');
+
+                    return null;
+                }
+
+                var huella = [archivo.name, archivo.size, archivo.lastModified].join('|');
+                var repetida = fotos.some(function (foto) {
+                    return foto.huella === huella;
+                });
+
+                if (repetida) {
+                    problemas.push('"' + archivo.name + '" ya estaba agregada.');
+
+                    return null;
+                }
+
+                return comprimirImagen(archivo).then(function (blob) {
+                    if (blob.size > Cola.MAX_BYTES_IMAGEN) {
+                        problemas.push('"' + archivo.name + '" pesa mas de 10 MB aun comprimida y no se agrego.');
+
+                        return;
+                    }
+
+                    secuenciaFoto += 1;
+                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob) });
+                }).catch(function () {
+                    problemas.push('No se pudo leer "' + archivo.name + '".');
+                });
+            });
+        }, Promise.resolve()).then(function () {
+            if (sobrantes > 0) {
+                problemas.push('Maximo ' + Cola.MAX_IMAGENES + ' fotos por acta: se ignoraron ' + sobrantes + '.');
+            }
+
+            mensajeFotos(problemas.join(' '));
+            pintarFotos();
         });
     }
 
@@ -572,6 +979,7 @@
         var parametros = new URLSearchParams(window.location.search);
         var mesaId = parametros.get('mesa');
         var mesaNumero = parametros.get('numero');
+        var enviandoActa = false;
 
         if (mesaNumero) {
             document.querySelectorAll('[data-mesa-numero]').forEach(function (nodo) {
@@ -579,16 +987,108 @@
             });
         }
 
-        /* Cargos y candidatos del catalogo publico. */
+        function valorCampo(nombre) {
+            var campo = formularioActa.querySelector('[name="' + nombre + '"]');
+
+            return campo ? campo.value : '';
+        }
+
+        /** Suma del formulario: candidatos + blanco + nulos + no marcados contra sufragantes. */
+        function leerSuma() {
+            var candidatos = [];
+
+            formularioActa.querySelectorAll('[data-candidato]').forEach(function (campo) {
+                candidatos.push(campo.value);
+            });
+
+            return Cola.calcularSuma({
+                candidatos: candidatos,
+                blancos: valorCampo('votos_blanco'),
+                nulos: valorCampo('votos_nulos'),
+                noMarcados: valorCampo('votos_no_marcados'),
+                sufragantes: valorCampo('total_sufragantes')
+            });
+        }
+
+        function textoDiferencia(suma) {
+            return 'La suma (' + suma.suma + ') no coincide con los sufragantes (' + suma.sufragantes
+                + '). Diferencia: ' + (suma.diferencia > 0 ? '+' : '') + suma.diferencia + '.';
+        }
+
+        /** Avisa, sin bloquear, cuando la suma no cuadra. */
+        function actualizarAvisoSuma() {
+            var nodo = formularioActa.querySelector('[data-aviso-suma]');
+
+            if (!nodo) {
+                return;
+            }
+
+            var suma = leerSuma();
+            var hayDatos = valorCampo('total_sufragantes') !== '' && formularioActa.querySelector('[data-candidato]');
+
+            if (!hayDatos || suma.cuadra) {
+                nodo.classList.add('hidden');
+
+                return;
+            }
+
+            nodo.textContent = textoDiferencia(suma);
+            nodo.classList.remove('hidden');
+        }
+
+        formularioActa.addEventListener('input', actualizarAvisoSuma);
+
+        /* Fotos: miniaturas, quitar y entradas de camara y galeria. */
+        pintarFotos();
+
+        formularioActa.querySelectorAll('[data-foto-entrada]').forEach(function (entrada) {
+            entrada.addEventListener('change', function () {
+                var archivos = Array.prototype.slice.call(entrada.files || []);
+
+                // Se vacia el campo para poder elegir de nuevo la misma foto
+                // y para no retener los archivos originales.
+                entrada.value = '';
+                agregarArchivos(archivos);
+            });
+        });
+
+        var listaMiniaturas = formularioActa.querySelector('[data-fotos-miniaturas]');
+
+        if (listaMiniaturas) {
+            listaMiniaturas.addEventListener('click', function (evento) {
+                var boton = evento.target.closest('[data-quitar-foto]');
+
+                if (boton) {
+                    quitarFoto(Number(boton.getAttribute('data-quitar-foto')));
+                }
+            });
+        }
+
+        window.addEventListener('pagehide', limpiarFotos);
+
+        /* Cargos y candidatos del catalogo publico (con respaldo en cache sin red). */
         api.pedir('GET', '/api/preconteo/elecciones').then(function (respuesta) {
+            avisarDatosCache(respuesta, false);
+
             var elecciones = (respuesta.datos.data || []);
 
             if (elecciones.length === 0) {
                 return;
             }
 
-            return api.pedir('GET', '/api/preconteo/elecciones/' + elecciones[0].id + '/cargos')
+            // Solo los cargos que aplican al territorio de la mesa. Sin senal y sin
+            // copia de esa mesa, se usa el catalogo completo (el servidor valida igual).
+            var urlCargos = '/api/preconteo/elecciones/' + elecciones[0].id + '/cargos';
+            var pedirCargos = mesaId
+                ? api.pedir('GET', urlCargos + '?mesa_id=' + encodeURIComponent(mesaId)).catch(function () {
+                    return api.pedir('GET', urlCargos);
+                })
+                : api.pedir('GET', urlCargos);
+
+            return pedirCargos
                 .then(function (cargosResp) {
+                    avisarDatosCache(cargosResp, false);
+
                     var selector = formularioActa.querySelector('[name="election_position_id"]');
 
                     (cargosResp.datos.data || []).forEach(function (cargo) {
@@ -600,6 +1100,8 @@
 
                     selector.dispatchEvent(new Event('change'));
                 });
+        }).catch(function () {
+            mostrar('[data-aviso]', 'No se pudieron cargar los cargos. Abre esta pantalla una vez con senal.', 'error');
         });
 
         var selectorCargo = formularioActa.querySelector('[name="election_position_id"]');
@@ -610,6 +1112,8 @@
 
             api.pedir('GET', '/api/preconteo/candidatos?election_position_id=' + selectorCargo.value)
                 .then(function (respuesta) {
+                    avisarDatosCache(respuesta, false);
+
                     var candidatos = respuesta.datos.data || [];
 
                     if (candidatos.length === 0) {
@@ -622,17 +1126,27 @@
                     contenedor.innerHTML = candidatos.map(function (candidato) {
                         return '<label class="flex items-center justify-between gap-3 border-b border-gray-100 py-2">'
                             + '<span class="text-sm text-gray-900">'
-                            + (candidato.numero_tarjeton ? candidato.numero_tarjeton + '. ' : '')
-                            + candidato.nombre + '</span>'
+                            + (candidato.numero_tarjeton ? escapar(candidato.numero_tarjeton) + '. ' : '')
+                            + escapar(candidato.nombre) + '</span>'
                             + '<input type="number" min="0" value="0" inputmode="numeric"'
-                            + ' data-candidato="' + candidato.id + '"'
+                            + ' data-candidato="' + escapar(candidato.id) + '"'
                             + ' class="w-24 rounded-lg border border-gray-300 px-2 py-1 text-right text-sm"></label>';
                     }).join('');
+
+                    actualizarAvisoSuma();
+                }).catch(function () {
+                    contenedor.innerHTML = '<p class="text-sm text-gray-500">'
+                        + 'No se pudieron cargar los candidatos. Revisa la conexion.</p>';
                 });
         });
 
         formularioActa.addEventListener('submit', function (evento) {
             evento.preventDefault();
+
+            // Un doble toque no debe guardar dos actas (cada una tendria su uuid).
+            if (enviandoActa) {
+                return;
+            }
 
             var datos = new FormData(formularioActa);
             var resultados = [];
@@ -650,10 +1164,20 @@
                 return;
             }
 
+            // La suma no bloquea: el servidor marca la alerta y el coordinador
+            // revisa. Pero el testigo tiene que confirmar que lo sabe.
+            var suma = leerSuma();
+
+            if (!suma.cuadra && !window.confirm(textoDiferencia(suma)
+                + '\n\nEl acta se enviara igual y quedara marcada para revision. Enviar de todos modos?')) {
+                return;
+            }
+
             var cuerpo = {
                 polling_table_id: Number(mesaId || datos.get('polling_table_id')),
                 election_position_id: Number(datos.get('election_position_id')),
                 total_sufragantes: Number(datos.get('total_sufragantes') || 0),
+                votos_blanco: Number(datos.get('votos_blanco') || 0),
                 votos_nulos: Number(datos.get('votos_nulos') || 0),
                 votos_no_marcados: Number(datos.get('votos_no_marcados') || 0),
                 observaciones: datos.get('observaciones') || null,
@@ -661,24 +1185,30 @@
                 offline: !navigator.onLine
             };
 
-            var foto = formularioActa.querySelector('[name="imagen"]');
-            var pendiente = Promise.resolve();
+            var opcionCargo = selectorCargo.options[selectorCargo.selectedIndex];
+            var cargoNombre = opcionCargo ? opcionCargo.textContent : null;
+            var boton = formularioActa.querySelector('[type="submit"]');
 
-            if (foto && foto.files && foto.files[0]) {
-                pendiente = new Promise(function (resolver) {
-                    var lector = new FileReader();
-                    lector.onload = function () {
-                        cuerpo.imagenes_acta = [String(lector.result)];
-                        resolver();
-                    };
-                    lector.onerror = function () {
-                        resolver();
-                    };
-                    lector.readAsDataURL(foto.files[0]);
-                });
+            enviandoActa = true;
+
+            if (boton) {
+                boton.disabled = true;
             }
 
-            pendiente.then(function () {
+            // Las fotos pasan de Blob a data URL de una en una, solo ahora.
+            fotos.reduce(function (cadena, foto) {
+                return cadena.then(function (urls) {
+                    return blobADataUrl(foto.blob).then(function (url) {
+                        urls.push(url);
+
+                        return urls;
+                    });
+                });
+            }, Promise.resolve([])).then(function (urls) {
+                if (urls.length > 0) {
+                    cuerpo.imagenes_acta = urls;
+                }
+            }).then(function () {
                 if (!navigator.geolocation) {
                     return;
                 }
@@ -697,18 +1227,28 @@
             }).then(function () {
                 // Primero a la cola, siempre. Un acta guardada en el
                 // dispositivo no se pierde aunque la red falle a medias.
-                return cola.encolar({ cuerpo: cuerpo, mesaNumero: mesaNumero });
+                // El uuid_cliente se asigna aqui y no cambia en los reintentos.
+                return encolar({ cuerpo: cuerpo, mesaNumero: mesaNumero, cargoNombre: cargoNombre });
             }).then(function () {
                 formularioActa.reset();
+                limpiarFotos();
+                actualizarAvisoSuma();
                 mostrar('[data-aviso]', 'Acta guardada en el dispositivo. Se envia en cuanto haya red.', 'exito');
 
-                return sincronizar();
+                return ciclo();
             }).then(function (resultado) {
-                if (resultado && resultado.enviadas > 0) {
+                if (resultado && resultado.enviadas > 0 && resultado.rechazadas.length === 0
+                    && resultado.avisosNuevos === 0) {
                     mostrar('[data-aviso]', 'Acta enviada correctamente.', 'exito');
                 }
+            }).catch(function () {
+                mostrar('[data-aviso]', 'No se pudo guardar el acta en el telefono. No cierres la pantalla e intenta de nuevo.', 'error');
+            }).then(function () {
+                enviandoActa = false;
 
-                return pintarPendientes();
+                if (boton) {
+                    boton.disabled = false;
+                }
             });
         });
     }
@@ -719,21 +1259,27 @@
     if (botonSincronizar) {
         botonSincronizar.addEventListener('click', function () {
             botonSincronizar.disabled = true;
+            fallosSeguidos = 0;
 
-            sincronizar().then(function (resultado) {
+            ciclo().then(function (resultado) {
                 botonSincronizar.disabled = false;
+
+                if (resultado.omitida) {
+                    mostrar('[data-aviso]', 'Sin conexion o sin sesion: no se puede enviar ahora.', 'error');
+
+                    return;
+                }
+
                 mostrar(
                     '[data-aviso]',
                     resultado.enviadas + ' enviadas, ' + resultado.pendientes + ' pendientes.',
                     resultado.pendientes > 0 ? 'error' : 'exito'
                 );
-
-                return pintarPendientes();
             });
         });
     }
 
-    /* El trabajador de servicio avisa cuando vuelve la red. */
+    /* Trabajador de servicio: registro y avisos de la cola enviada en segundo plano. */
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/testigos/sw.js', { scope: '/testigos/' }).catch(function () {
             // Sin trabajador de servicio la aplicacion sigue funcionando
@@ -741,11 +1287,24 @@
         });
 
         navigator.serviceWorker.addEventListener('message', function (evento) {
-            if (evento.data && evento.data.tipo === 'sincronizar') {
-                sincronizar().then(pintarPendientes);
+            var datos = evento.data;
+
+            if (!datos) {
+                return;
+            }
+
+            if (datos.tipo === 'cola-actualizada') {
+                notificarResultado(datos.resultado);
+
+                if (datos.resultado && datos.resultado.reintentables === 0) {
+                    window.clearTimeout(temporizador);
+                    fallosSeguidos = 0;
+                }
+
+                pintarPendientes();
             }
         });
     }
 
-    window.testigos = { api: api, cola: cola, sincronizar: sincronizar };
+    window.testigos = { api: api, cola: cola, sincronizar: sincronizar, ciclo: ciclo };
 })();

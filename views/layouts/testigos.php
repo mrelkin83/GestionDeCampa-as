@@ -40,6 +40,8 @@ $navegacion = [
 </header>
 
 <main class="px-4 py-4">
+    <p data-datos-cache class="mb-3 hidden rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"></p>
+
     <div data-sin-sesion class="hidden">
         <?= $this->include('pages/testigos/entrada') ?>
     </div>
@@ -72,6 +74,7 @@ $navegacion = [
     </ul>
 </nav>
 
+<script src="<?= asset('assets/js/testigos-cola.js') ?>" defer></script>
 <script src="<?= asset('assets/js/testigos.js') ?>?v=<?= $this->e($version) ?>" defer></script>
 </body>
 </html>
