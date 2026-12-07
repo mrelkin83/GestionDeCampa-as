@@ -167,7 +167,7 @@ Notas: lo guardado en Ajustes tiene prioridad sobre el `.env`; sin nada guardado
 
 - [ ] Backup completo (base de datos y carpeta de actas) **y prueba de restauración** (ver `DESPLIEGUE-VPS.md`).
 - [ ] Snapshot del VPS. Si se planificó, subir el plan de CPU y RAM para la jornada.
-- [ ] Worker activo con reinicio automático en las dos colas: `scripts/worker.php` (cola `default`) y `scripts/worker.php --cola=ia`.
+- [ ] Workers activos con reinicio automático en las tres colas (`plataforma-worker@mensajes`, `plataforma-worker@importaciones` y `plataforma-worker@ia-1`...`ia-N`; equivalen a `scripts/worker.php --cola=mensajes|importaciones|ia`).
 - [ ] Si se usa la IA:
   - `ANTHROPIC_E14_HABILITADA=true`.
   - Clave cargada en `.env`.

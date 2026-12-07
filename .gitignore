@@ -7,6 +7,9 @@
 .env
 .env.local
 .env.*.local
+# Cualquier variante del .env (.env.testing, .env.bak.*, .env.production...) salvo la plantilla.
+.env.*
+!.env.example
 *.log
 *.pid
 *.seed

@@ -8,7 +8,14 @@
 #
 # REEMPLAZA los datos actuales de la base indicada en .env. Pide escribir el
 # nombre de la base como confirmacion. Pone la aplicacion en modo
-# mantenimiento mientras restaura y la deja como estaba.
+# mantenimiento mientras restaura y la deja como estaba. Detiene los
+# trabajadores de cola (plataforma-worker@*) durante la restauracion y los
+# vuelve a arrancar al final. Si migrar.php falla, la aplicacion queda en modo
+# mantenimiento y los trabajadores detenidos (error; revise a mano).
+#
+# El .env NO se restaura: el backup trae una copia en env.respaldo. Si va a
+# restaurar en un servidor nuevo, copie de ahi la APP_KEY al .env ANTES, o las
+# claves de API cifradas no se podran leer.
 set -euo pipefail
 umask 077
 
@@ -86,6 +93,21 @@ escapar() { local s="${1//\\/\\\\}"; printf '%s' "${s//\"/\\\"}"; }
 php "${APP}/scripts/mantenimiento.php" on >/dev/null 2>&1 || true
 log "Modo mantenimiento activado"
 
+# Detener los trabajadores de cola: no deben escribir en la base mientras se
+# hace DROP/restore. Se guardan los nombres de las instancias activas para
+# arrancar exactamente esas al final (un 'start' con comodin no alcanza a las
+# instancias detenidas).
+WORKERS_ACTIVOS=()
+if command -v systemctl >/dev/null 2>&1; then
+    while read -r unidad _; do
+        [[ -n "${unidad}" ]] && WORKERS_ACTIVOS+=("${unidad}")
+    done < <(systemctl list-units --plain --no-legend --state=active 'plataforma-worker@*' 2>/dev/null || true)
+    if [[ "${#WORKERS_ACTIVOS[@]}" -gt 0 ]]; then
+        log "Deteniendo trabajadores: ${WORKERS_ACTIVOS[*]}"
+        systemctl stop "${WORKERS_ACTIVOS[@]}" || log "Aviso: no se pudieron detener todos los trabajadores."
+    fi
+fi
+
 log "Recreando la base '${DB_NAME}'"
 mysql --defaults-extra-file="${CNF}" -e "DROP DATABASE IF EXISTS \`${DB_NAME}\`; CREATE DATABASE \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 
@@ -102,7 +124,16 @@ if [[ "${SOLO_BD}" -ne 1 && -f "${ORIGEN}/actas.tar.gz" ]]; then
 fi
 
 # Aplica migraciones posteriores al backup (si el codigo es mas nuevo).
-php "${APP}/scripts/migrar.php" || log "Aviso: migrar.php fallo; revisar a mano."
+if ! php "${APP}/scripts/migrar.php"; then
+    log "ERROR: migrar.php fallo. La aplicacion SIGUE en modo mantenimiento y los trabajadores quedan detenidos; corrija y ejecute:" >&2
+    log "       php ${APP}/scripts/migrar.php && php ${APP}/scripts/mantenimiento.php off && systemctl start ${WORKERS_ACTIVOS[*]:-'plataforma-worker@<cola>'}" >&2
+    exit 1
+fi
+
+if [[ "${#WORKERS_ACTIVOS[@]}" -gt 0 ]]; then
+    log "Arrancando trabajadores: ${WORKERS_ACTIVOS[*]}"
+    systemctl start "${WORKERS_ACTIVOS[@]}" || log "Aviso: no se pudieron arrancar todos los trabajadores; revise systemctl status."
+fi
 
 if [[ "${HABIA_FLAG}" -eq 0 ]]; then
     php "${APP}/scripts/mantenimiento.php" off >/dev/null 2>&1 || true

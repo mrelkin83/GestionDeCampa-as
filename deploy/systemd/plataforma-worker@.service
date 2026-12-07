@@ -5,7 +5,6 @@
 # quita):
 #
 #   plataforma-worker@mensajes.service      cola 'mensajes'
-#   plataforma-worker@default.service       cola 'default'
 #   plataforma-worker@importaciones.service cola 'importaciones'
 #   plataforma-worker@ia-1.service          cola 'ia' (trabajador 1)
 #   plataforma-worker@ia-2.service          cola 'ia' (trabajador 2)
@@ -13,7 +12,7 @@
 # Instalacion (ajuste WorkingDirectory/ExecStart si la app no esta en /var/www/plataforma):
 #   cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
 #   systemctl daemon-reload
-#   systemctl enable --now plataforma-worker@mensajes plataforma-worker@default plataforma-worker@importaciones
+#   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones
 #   systemctl enable --now plataforma-worker@ia-{1..4}        # N trabajadores de IA
 #
 # Todos a la vez:   systemctl restart 'plataforma-worker@*'
@@ -23,6 +22,10 @@
 Description=Plataforma Electoral - trabajador de cola (%i)
 After=network-online.target mysql.service
 Wants=network-online.target
+# Evita bucles de reinicio infinitos si algo esta roto de verdad. Van en
+# [Unit]: en [Service] systemd los ignora (con aviso) en versiones modernas.
+StartLimitIntervalSec=300
+StartLimitBurst=20
 
 [Service]
 Type=simple
@@ -35,9 +38,6 @@ KillSignal=SIGTERM
 TimeoutStopSec=190
 Restart=always
 RestartSec=3
-# Evita bucles de reinicio infinitos si algo esta roto de verdad.
-StartLimitIntervalSec=300
-StartLimitBurst=20
 
 # Limites de recursos: un trabajador desbocado no debe tumbar el VPS.
 MemoryMax=512M

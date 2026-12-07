@@ -70,9 +70,10 @@ sudo bash scripts/setup.sh \
 
 - Sin `--db-root-defaults` se asume que la base y el usuario ya existen y que sus datos están en `.env`.
 - Si no se da `DB_PASSWORD`, se genera una aleatoria que queda solo en `.env` (permisos 640, grupo `www-data`).
-- No sobrescribe un `.env` existente salvo `--forzar` (guarda copia `.env.bak.*`).
+- No sobrescribe un `.env` existente salvo `--forzar` (guarda copia `.env.bak.*`). Si el `.env` existente tiene `APP_ENV` distinto de `production` o `APP_DEBUG=true`, el script **se detiene** con un error; corrija el `.env` o ejecute con `FORZAR_ENV=1` si de verdad lo desea.
+- **`APP_KEY`**: si falta o está vacía, `setup.sh` la genera (`base64:` + 32 bytes aleatorios) y la guarda en `.env`. Cifra las claves de API guardadas en Ajustes > IA. **Nunca la cambie después de instalar** (las claves ya cifradas quedarían ilegibles) y **respáldela**: `scripts/backup.sh` incluye una copia del `.env` (`env.respaldo`, permisos 600). Una `APP_KEY` existente jamás se sobrescribe.
 - Las semillas (`database/seeds/`, en orden alfabético) traen los roles y permisos (01), los 33 departamentos (02) y los **1.122 municipios DANE** (03, fuente: DIVIPOLA del DANE; ver `database/seeds/data/README.md`). El importador DIVIPOL resuelve los municipios de la Registraduría por nombre contra ellos, así que no hay que cargarlos aparte. En una base que ya tiene tablas no se cargan solas: aplique `02_departamentos_dane.sql` y `03_municipios_dane.sql` con `mysql` (son idempotentes).
-- Carga `schema.sql` y las semillas solo si la base está vacía; luego `scripts/migrar.php`. Las migraciones son idempotentes: repasar las que ya vienen dentro de `schema.sql` no tiene efecto y solo las deja registradas.
+- Carga `schema.sql` y las semillas si la base está vacía; si una carga anterior quedó a medias, un reintento la completa (repite `schema.sql`, que es idempotente, hasta que existe `schema_migrations`, y siembra roles/permisos, departamentos y municipios cuando esas tablas están vacías). Luego `scripts/migrar.php`. Las migraciones son idempotentes: repasar las que ya vienen dentro de `schema.sql` no tiene efecto y solo las deja registradas.
 - Para automatizar: `ADMIN_NOMBRE`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (mínimo 12 caracteres), `ADMIN_DOCUMENTO` (opcional). Más tarde: `php scripts/crear-admin.php` (idempotente por correo; también sirve para restablecer la contraseña del administrador).
 
 Edite `/var/www/plataforma/.env` y complete lo propio de la campaña: proveedores (Twilio, SES, WhatsApp), `GOOGLE_MAPS_API_KEY`, y para la IA de E-14 `ANTHROPIC_API_KEY` (deje `ANTHROPIC_E14_HABILITADA=false` hasta pasar el banco de pruebas; ver `scripts/evaluar-e14.php`).
@@ -134,10 +135,12 @@ Ambas configuraciones envían la CSP como **`Content-Security-Policy-Report-Only
 
 ## 8. Trabajadores de cola (systemd)
 
+Colas que usa la aplicación: `mensajes` (envío de SMS/correo/WhatsApp), `importaciones` (importadores DIVIPOL y de testigos) e `ia` (lectura de E-14). No hay trabajos en la cola `default`: no necesita un trabajador para ella.
+
 ```bash
 cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now plataforma-worker@mensajes plataforma-worker@default plataforma-worker@importaciones
+systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones
 systemctl enable --now plataforma-worker@ia-1 plataforma-worker@ia-2     # cola ia, 2 trabajadores
 ```
 
@@ -165,7 +168,7 @@ El cron programa el backup diario (03:30) y la limpieza del contador de intentos
 bash scripts/backup.sh                      # backup manual
 ```
 
-Genera `BACKUP_DIR/AAAA-MM-DD_HHMMSS/` con `bd.sql.gz` (mysqldump `--single-transaction --routines --triggers`), `actas.tar.gz` (fotos de actas) y un archivo `COMPLETO` que marca que el backup terminó bien.
+Genera `BACKUP_DIR/AAAA-MM-DD_HHMMSS/` con `bd.sql.gz` (mysqldump `--single-transaction --routines --triggers`), `actas.tar.gz` (fotos de actas), `env.respaldo` (copia del `.env` con la `APP_KEY`, permisos 600; **no está cifrada**, así que proteja el destino remoto) y un archivo `COMPLETO` que marca que el backup terminó bien.
 
 | Variable | Por defecto | Uso |
 |---|---|---|
@@ -184,7 +187,7 @@ bash scripts/restaurar.sh /var/backups/plataforma/2026-12-07_033000
 bash scripts/restaurar.sh <directorio> --solo-bd        # sin tocar las fotos
 ```
 
-Durante la restauración la aplicación queda en modo mantenimiento. **Pruebe una restauración completa en otro servidor antes del Día D.**
+Durante la restauración la aplicación queda en modo mantenimiento y los trabajadores `plataforma-worker@*` se detienen (se arrancan de nuevo al final). Si `migrar.php` falla, el script termina con error y deja la aplicación en mantenimiento. El `.env` no se restaura: en un servidor nuevo copie la `APP_KEY` de `env.respaldo` antes de usar la aplicación. **Pruebe una restauración completa en otro servidor antes del Día D.**
 
 ## 11. Actualizar
 
@@ -270,3 +273,32 @@ curl -fsS https://campana.ejemplo.com/api/health        # responde success:true
 Programe una comprobación externa (UptimeRobot, Healthchecks.io o un `cron` desde otro servidor) cada minuto contra `/api/health`, con aviso por correo o mensaje. Durante el modo mantenimiento responde 503. Complementos: `df -h` (disco), `systemctl --failed`, `journalctl -u 'plataforma-worker@*' --since "10 min ago"` y `tail -f /var/www/plataforma/storage/logs/app-$(date +%F).log`.
 
 Nota: `/api/health` hoy confirma que PHP responde; no comprueba la base de datos ni la cola (ver pendientes de integración en el reporte de esta fase).
+
+## 15. Ensayo previo al Día D
+
+La carpeta `datos/` (E-14 reales de Arauca 2023) y `e14.zip` **no se despliegan**: están fuera de git y las reglas de nginx/Apache las responden con 404. Solo existen en la máquina de desarrollo o en un VPS de ensayo al que usted las copie.
+
+**1. Pruebas automáticas** (desarrollo o CI, nunca en producción: usan una base `*_test` aparte):
+
+```bash
+php scripts/preparar-bd-pruebas.php && php tests/run.php
+```
+
+**2. Simulacro del Día D** (`scripts/simulacro-dia-d.php`). Requiere `datos/e14_2023` y **aborta con `APP_ENV=production`**: ejecútelo en un VPS de ensayo/staging clonado o en local, **nunca contra la base de producción**.
+
+```bash
+php scripts/simulacro-dia-d.php --preparar --importar-mesas --ejecutar --modo=http     --url=https://staging.ejemplo.com --concurrencia=20 --leer-ia-fake --informe
+php scripts/simulacro-dia-d.php --limpiar        # borra los datos del simulacro
+```
+
+Opciones: `--preparar`, `--importar-mesas`, `--ejecutar`, `--modo=http`, `--url=...`, `--concurrencia=N`, `--leer-ia-fake` (lector de IA simulado, sin gasto), `--informe`, `--limpiar`. Resultado de referencia en un PC de escritorio: 675 mesas, concurrencia 20, unas 30 actas/s, p50 de 0,56 s y todas las verificaciones en OK. Un VPS pequeño dará cifras distintas: úselas para dimensionar `pm.max_children` y los trabajadores.
+
+**3. Evaluación de la IA** (hace llamadas reales de pago, aprox. USD 0,70):
+
+```bash
+php scripts/generar-banco-e14.php
+php scripts/evaluar-e14.php --confirmar-costo
+```
+
+Active la lectura (`ANTHROPIC_E14_HABILITADA=true`) solo si la exactitud es **>= 99 %** y hay **0 errores con seguridad** (lecturas equivocadas que la IA daba por seguras).
+

@@ -15,7 +15,12 @@
 # archivo temporal con permisos 600 (--defaults-extra-file), nunca por la
 # linea de comandos, para que no aparezcan en `ps`.
 #
-# Salida: BACKUP_DIR/AAAA-MM-DD_HHMMSS/{bd.sql.gz,actas.tar.gz,COMPLETO}
+# Tambien se copia el .env (permisos 600) como env.respaldo: contiene APP_KEY, y
+# sin ella las claves de API cifradas en la base (Ajustes > IA) son irrecuperables.
+# Esta copia NO esta cifrada: BACKUP_DIR es 700 y root, pero si la envia fuera del
+# VPS (RSYNC_DESTINO) use un destino de confianza y con acceso restringido.
+#
+# Salida: BACKUP_DIR/AAAA-MM-DD_HHMMSS/{bd.sql.gz,actas.tar.gz,env.respaldo,COMPLETO}
 set -euo pipefail
 umask 077
 
@@ -97,6 +102,10 @@ mysqldump --defaults-extra-file="${CNF}" \
     --default-character-set=utf8mb4 --no-tablespaces \
     "${DB_NAME}" | gzip -9 > "${DESTINO}/bd.sql.gz"
 gzip -t "${DESTINO}/bd.sql.gz" || fallar "El volcado quedo corrupto."
+
+log "Copiando .env (incluye APP_KEY)"
+cp "${ENV_FILE}" "${DESTINO}/env.respaldo"
+chmod 600 "${DESTINO}/env.respaldo"
 
 if [[ -d "${ACTAS}" ]]; then
     log "Comprimiendo fotos de actas de ${ACTAS}"

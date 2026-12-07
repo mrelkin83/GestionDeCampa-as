@@ -14,6 +14,16 @@ APP=/var/www/plataforma
 # Destino y retencion se configuran con variables de entorno
 # (BACKUP_DIR, RETENCION_DIAS, ACTAS_PATH, RSYNC_DESTINO); ver scripts/backup.sh.
 # Corre como root para poder leer .env y escribir en /var/backups.
+# El respaldo incluye una copia del .env (env.respaldo, permisos 600) con la
+# APP_KEY: sin ella las claves de API cifradas no se pueden recuperar.
+#
+# RSYNC_DESTINO (RECOMENDADO): copia fuera del VPS. Si el servidor se pierde,
+# un respaldo que vive en el mismo disco se pierde con el. Ejemplo (descomente
+# y ajuste; RSYNC_SSH es opcional):
+#   RSYNC_DESTINO=usuario@servidor-remoto:/backups/campana1/
+#   RSYNC_SSH="ssh -i /root/.ssh/backup_key -p 2222"
+# Las variables definidas arriba de la linea del backup las ve el script;
+# el destino debe ser de confianza porque recibe tambien el .env.
 30 3 * * * root /bin/bash $APP/scripts/backup.sh >> /var/log/plataforma-backup.log 2>&1
 
 # Limpieza del contador de intentos (throttle): archivos de mas de 1 dia.

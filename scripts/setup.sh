@@ -19,7 +19,11 @@
 #
 # Variables de entorno equivalentes (para automatizar): APP_URL, DB_HOST, DB_PORT,
 # DB_DATABASE, DB_USERNAME, DB_PASSWORD, MYSQL_ROOT_DEFAULTS, ADMIN_NOMBRE,
-# ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_DOCUMENTO.
+# ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_DOCUMENTO, FORZAR_ENV.
+#
+# Si ya existe un .env con APP_ENV distinto de production o APP_DEBUG=true, el
+# script se detiene (un VPS de produccion no debe quedar en modo depuracion);
+# para continuar de todos modos use FORZAR_ENV=1.
 #
 # La contrasena de la base de datos nunca se pasa por la linea de comandos:
 # si no la da (DB_PASSWORD), se genera una aleatoria y queda solo en .env.
@@ -55,7 +59,7 @@ for arg in "$@"; do
         --db-name=*) DB_DATABASE="${arg#*=}" ;;
         --db-user=*) DB_USERNAME="${arg#*=}" ;;
         --db-root-defaults=*) MYSQL_ROOT_DEFAULTS="${arg#*=}" ;;
-        --ayuda|-h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --ayuda|-h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fallar "Opcion desconocida: ${arg} (use --ayuda)" ;;
     esac
 done
@@ -159,13 +163,22 @@ fi
 paso "Configuracion (.env)"
 if [[ -f .env && "${FORZAR}" -eq 0 ]]; then
     info ".env ya existe: se respeta (use --forzar para regenerarlo)."
+    if [[ "${DEV}" -eq 0 && "${FORZAR_ENV:-0}" != "1" ]]; then
+        ENV_ACTUAL="$(leer_env APP_ENV)"
+        DEBUG_ACTUAL="$(leer_env APP_DEBUG)"
+        if [[ "${ENV_ACTUAL}" != "production" || "${DEBUG_ACTUAL,,}" == "true" || "${DEBUG_ACTUAL}" == "1" ]]; then
+            fallar ".env existente con APP_ENV='${ENV_ACTUAL}' y APP_DEBUG='${DEBUG_ACTUAL}': un VPS de produccion necesita APP_ENV=production y APP_DEBUG=false. Corrijalo en .env o ejecute con FORZAR_ENV=1 para continuar de todos modos."
+        fi
+    fi
 else
     [[ -f .env.example ]] || fallar "No se encontro .env.example."
     [[ -f .env && "${FORZAR}" -eq 1 ]] && { cp .env ".env.bak.$(date +%s)"; info "Copia del .env anterior guardada como .env.bak.*"; }
     cp .env.example .env
 
     if [[ "${DEV}" -eq 1 ]]; then
-        info ".env creado desde el ejemplo (modo desarrollo): ajuste las credenciales de MySQL."
+        fijar_env APP_ENV local
+        fijar_env APP_DEBUG true
+        info ".env creado desde el ejemplo (modo desarrollo, APP_ENV=local): ajuste las credenciales de MySQL."
     else
         preguntar APP_URL "URL publica de la aplicacion (https://...)" ""
         [[ "${APP_URL}" =~ ^https?://[^[:space:]]+$ ]] || fallar "APP_URL no es valida (ejemplo: https://campana.ejemplo.com). Use --url=..."
@@ -193,6 +206,16 @@ else
         fijar_env DB_PASSWORD "\"${DB_PASSWORD}\""
         info ".env creado con APP_ENV=production y APP_DEBUG=false."
     fi
+fi
+
+# APP_KEY cifra las claves de API guardadas en la base (app/Core/Cifrado.php:
+# 'base64:' + 32 bytes aleatorios). Solo se genera si falta o esta vacia; una
+# existente NUNCA se sobrescribe: cambiarla vuelve ilegibles las claves cifradas.
+if [[ -z "$(leer_env APP_KEY)" ]]; then
+    fijar_env APP_KEY "base64:$(php -r 'echo base64_encode(random_bytes(32));')"
+    info "APP_KEY generada en .env. RESPALDELA (scripts/backup.sh incluye el .env): sin ella las claves cifradas se pierden."
+else
+    info "APP_KEY ya definida: se conserva."
 fi
 
 # Permisos del .env: solo el propietario y el grupo del servidor web.
@@ -256,19 +279,51 @@ SQL
     mysql --defaults-extra-file="${CNF_APP}" "${DB_DATABASE}" -e "SELECT 1" >/dev/null 2>&1 \
         || fallar "No se pudo conectar a MySQL con las credenciales de .env (${DB_USERNAME}@${DB_HOST}:${DB_PORT}/${DB_DATABASE})."
 
-    TABLAS="$(mysql --defaults-extra-file="${CNF_APP}" -N -B "${DB_DATABASE}" -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")"
+    consulta() { mysql --defaults-extra-file="${CNF_APP}" -N -B "${DB_DATABASE}" -e "$1" 2>/dev/null || echo 0; }
+    sql_archivo() { mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < "$1"; }
+
+    # Idempotencia: si una carga anterior se corto a medias, el esquema existe
+    # pero pueden faltar semillas; un reintento las completa en vez de saltarselas.
+    # El orden alfabetico es el correcto: 01 roles y permisos, 02 departamentos DANE,
+    # 03 los 1.122 municipios DANE (necesita los departamentos). La carpeta data/ solo
+    # trae los CSV de origen y no entra en el patron *.sql.
+    # Una tabla que aun no existe cuenta como 0 filas.
+    TABLAS="$(consulta "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")"
+    # schema.sql es idempotente (IF NOT EXISTS, INSERT ... WHERE NOT EXISTS) y su
+    # ultima sentencia crea schema_migrations: si falta, la carga no termino.
+    TIENE_MARCA="$(consulta "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'schema_migrations'")"
     if [[ "${TABLAS}" -eq 0 ]]; then
-        info "Base vacia: cargando schema.sql y semillas"
-        mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < database/schema.sql
-        # El orden alfabetico es el correcto: 01 roles y permisos, 02 departamentos DANE,
-        # 03 los 1.122 municipios DANE (necesita los departamentos). La carpeta data/ solo
-        # trae los CSV de origen y no entra en el patron *.sql.
-        for semilla in database/seeds/*.sql; do
-            mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < "${semilla}"
-        done
-        info "Esquema y semillas aplicados."
+        info "Base vacia: cargando schema.sql"
+        sql_archivo database/schema.sql
+    elif [[ "${TIENE_MARCA}" -eq 0 ]]; then
+        info "La carga previa de schema.sql quedo a medias (${TABLAS} tablas, sin schema_migrations): se repite."
+        sql_archivo database/schema.sql
     else
-        info "La base ya tiene ${TABLAS} tablas: no se carga schema.sql ni las semillas."
+        info "La base ya tiene ${TABLAS} tablas: no se recarga schema.sql."
+    fi
+
+    N_ROLES="$(consulta "SELECT COUNT(*) FROM roles")"
+    N_PERMISOS="$(consulta "SELECT COUNT(*) FROM permissions")"
+    N_DEPTOS="$(consulta "SELECT COUNT(*) FROM departamentos")"
+    N_MUNIS="$(consulta "SELECT COUNT(*) FROM municipios")"
+
+    # 01 no es idempotente (INSERT simple): solo se aplica con ambas tablas vacias.
+    if [[ "${N_ROLES}" -eq 0 && "${N_PERMISOS}" -eq 0 ]]; then
+        info "Sembrando roles y permisos"
+        sql_archivo database/seeds/01_roles_permissions.sql
+    elif [[ "${N_ROLES}" -eq 0 || "${N_PERMISOS}" -eq 0 ]]; then
+        fallar "Semilla de roles/permisos incompleta (roles=${N_ROLES}, permissions=${N_PERMISOS}). Vacie ambas tablas y repita, o recree la base."
+    else
+        info "Roles y permisos ya sembrados."
+    fi
+
+    # 02 y 03 son idempotentes (INSERT IGNORE / ON DUPLICATE KEY UPDATE).
+    if [[ "${N_DEPTOS}" -eq 0 || "${N_MUNIS}" -eq 0 ]]; then
+        info "Sembrando departamentos y municipios DANE"
+        sql_archivo database/seeds/02_departamentos_dane.sql
+        sql_archivo database/seeds/03_municipios_dane.sql
+    else
+        info "Departamentos y municipios ya sembrados."
     fi
 
     # schema.sql ya trae el contenido de las migraciones, pero no las deja
@@ -324,7 +379,7 @@ Siguientes pasos (guia completa: docs/DESPLIEGUE-VPS.md):
   2. PHP-FPM:      deploy/php-fpm/plataforma.conf y deploy/php-fpm/opcache.ini
   3. HTTPS:        certbot certonly --webroot -w /var/www/certbot -d SU.DOMINIO
   4. Trabajadores: cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
-                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@ia-1
+                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@ia-1
   5. Cron:         cp deploy/cron/plataforma /etc/cron.d/plataforma
   6. Logrotate:    cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
   7. Backups:      bash scripts/backup.sh   (compruebe una restauracion de prueba)

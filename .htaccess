@@ -43,7 +43,7 @@
 # ---------------------------------------------------------------------
 
 # Codigo y datos internos de la aplicacion
-RedirectMatch 404 ^/(app|config|routes|views|storage|database|tests|vendor)(/|$)
+RedirectMatch 404 ^/(app|config|routes|views|storage|database|tests|vendor|datos)(/|$)
 
 # Operacion, documentacion y herramientas
 RedirectMatch 404 ^/(scripts|docs|monitoring|deploy|node_modules|infrastructure)(/|$)
@@ -62,6 +62,11 @@ RedirectMatch 404 ^/package(-lock)?\.json$
 RedirectMatch 404 ^/tailwind\.config\.cjs$
 RedirectMatch 404 ^/phpunit\.xml
 RedirectMatch 404 ^/skills-lock\.json$
+
+# Archivos sueltos de la raiz (datos, notas, volcados, copias, .env y variantes).
+# Solo afecta a /archivo.ext en la raiz: /assets/... y index.php no coinciden.
+RedirectMatch 404 (?i)^/[^/]+\.(zip|txt|md|log|sql|bak|env)$
+RedirectMatch 404 (?i)^/[^/]*\.env
 
 # El unico PHP ejecutable por web es el front controller
 RedirectMatch 404 ^/(?!index\.php$).+\.php(/|$)
