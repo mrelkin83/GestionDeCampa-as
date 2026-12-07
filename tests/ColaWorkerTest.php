@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 $base = dirname(__DIR__);
 
+require __DIR__ . '/bootstrap.php';
 require $base . '/app/Core/Autoloader.php';
 
 (new App\Core\Autoloader())

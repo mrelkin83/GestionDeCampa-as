@@ -25,8 +25,7 @@ jobs:
           --health-retries=10
 
     env:
-      # Las pruebas usan la conexion 'testing' de config/database.php.
-      DB_CONNECTION: testing
+      # Las pruebas (tests/bootstrap.php) usan DB_TEST_* y exigen un nombre terminado en _test.
       DB_TEST_HOST: 127.0.0.1
       DB_TEST_PORT: 3306
       DB_TEST_DATABASE: gestion_campanas_test
@@ -63,16 +62,8 @@ jobs:
           done < <(find app scripts config routes tests views index.php -name '*.php')
           exit $fallos
 
-      - name: Cargar esquema y semillas
-        run: |
-          mysql -h 127.0.0.1 -u root gestion_campanas_test < database/schema.sql
-          # Orden alfabetico: 01 roles, 02 departamentos DANE, 03 municipios DANE (1.122).
-          for semilla in database/seeds/*.sql; do
-            mysql -h 127.0.0.1 -u root gestion_campanas_test < "$semilla"
-          done
-
-      - name: Aplicar migraciones
-        run: php scripts/migrar.php
+      - name: Preparar la base de pruebas (esquema, migraciones y semillas)
+        run: php scripts/preparar-bd-pruebas.php
 
       - name: Revisar scripts de shell
         run: |

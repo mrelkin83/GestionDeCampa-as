@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 $base = dirname(__DIR__);
 
+require __DIR__ . '/bootstrap.php';
 require $base . '/app/Core/Autoloader.php';
 
 (new App\Core\Autoloader())
@@ -39,6 +40,12 @@ use App\Services\ProveedorIaService;
 $app = App::boot($base);
 $db = Database::connection();
 Config::set('app.env', 'local');
+
+// La cache de modelos es de archivos y la comparten las suites (p. ej. LecturaE14Test deja
+// una lista a,b,c con la misma clave): se vacia para que esta suite parta de cero.
+foreach (glob($app->storagePath('cache/ia-modelos') . '/*.json') ?: [] as $archivoCache) {
+    @unlink($archivoCache);
+}
 $APP_KEY_REAL = (string) Config::get('app.key', '');
 
 $pasa = 0;

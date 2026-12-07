@@ -9,10 +9,13 @@ declare(strict_types=1);
  *
  * Cada suite se ejecuta en su propio proceso para que no compartan estado
  * estatico (conexion, usuario autenticado, configuracion). Las suites
- * trabajan contra la base de datos real configurada en .env, asi que
- * conviene apuntar DB_DATABASE a una base de pruebas: borran y recrean
- * las filas de las tablas que tocan.
+ * trabajan contra la base de PRUEBAS (DB_TEST_DATABASE, por defecto
+ * `gestion_campanas_test`; ver tests/bootstrap.php y tests/README.md) y se
+ * niegan a correr si su nombre no termina en `_test`. Prepararla con
+ * `php scripts/preparar-bd-pruebas.php`.
  */
+
+require __DIR__ . '/bootstrap.php';
 
 $suites = [
     'Autenticacion y autorizacion' => __DIR__ . '/AutenticacionTest.php',

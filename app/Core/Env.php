@@ -21,6 +21,51 @@ final class Env
     {
         self::$loaded = true;
 
+        self::read($path);
+
+        // Modo pruebas (lo activa tests/bootstrap.php): las suites borran y
+        // recrean filas, asi que jamas deben apuntar a la base principal.
+        if (defined('APP_TESTING') && APP_TESTING === true) {
+            self::read($path . '.testing');
+            self::applyTesting();
+        }
+    }
+
+    /**
+     * Redirige la conexion por defecto a la base de pruebas (DB_TEST_*, con
+     * respaldo en DB_*) y aborta si su nombre no termina en `_test`.
+     */
+    private static function applyTesting(): void
+    {
+        $base = self::get('DB_DATABASE', 'gestion_campanas');
+        $nombre = (string) self::get('DB_TEST_DATABASE', 'gestion_campanas_test');
+
+        if (!str_ends_with($nombre, '_test')) {
+            fwrite(STDERR, "ABORTADO: en modo pruebas la base de datos debe terminar en '_test' (efectiva: '{$nombre}', "
+                . "principal: '" . (string) $base . "'). Revise DB_TEST_DATABASE.
+");
+            exit(1);
+        }
+
+        self::$vars['APP_ENV'] = 'testing';
+        self::$vars['DB_CONNECTION'] = 'mysql';
+        self::$vars['DB_DATABASE'] = $nombre;
+
+        foreach (['HOST', 'PORT', 'USERNAME', 'PASSWORD'] as $campo) {
+            $valor = self::$vars['DB_TEST_' . $campo] ?? getenv('DB_TEST_' . $campo);
+
+            if ($valor === false) {
+                $valor = self::$vars['DB_' . $campo] ?? getenv('DB_' . $campo);
+            }
+
+            if ($valor !== false) {
+                self::$vars['DB_' . $campo] = (string) $valor;
+            }
+        }
+    }
+
+    private static function read(string $path): void
+    {
         if (!is_file($path) || !is_readable($path)) {
             return;
         }
