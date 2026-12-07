@@ -35,7 +35,8 @@ var ARMAZON = [
     '/testigos/perfil',
     '/assets/css/app.css',
     '/assets/js/testigos.js',
-    '/assets/js/testigos-cola.js'
+    '/assets/js/testigos-cola.js',
+    '/assets/js/testigos-cargos.js'
 ];
 
 /** Consultas que van red primero con cache de respaldo. */

@@ -39,6 +39,7 @@
     var CLAVE_USUARIO = 'testigos.usuario';
 
     var escapar = Cola.escapar;
+    var Cargos = window.TestigosCargos;
 
     /** Borra del cache del trabajador de servicio los datos propios del usuario (sus mesas). */
     function limpiarCacheDatos() {
@@ -565,6 +566,23 @@
         });
     }
 
+    /** Precarga los cargos de cada mesa asignada (no bloquea ni avisa si falla). */
+    function precargarCargosDeMesas(mesas) {
+        if (!Cargos || mesas.length === 0) {
+            return;
+        }
+
+        api.pedir('GET', '/api/preconteo/elecciones').then(function (respuesta) {
+            var elecciones = respuesta.ok ? (respuesta.datos.data || []) : [];
+
+            if (elecciones.length > 0) {
+                return Cargos.precargarCargos(api.pedir, elecciones[0].id, mesas);
+            }
+        }).catch(function () {
+            // Sin red o con error: la mesa se abrira con el catalogo completo.
+        });
+    }
+
     function pintarMesas() {
         var lista = document.querySelector('[data-mesas]');
 
@@ -583,6 +601,11 @@
             }
 
             var mesas = respuesta.datos.data || [];
+
+            // Con red, deja en el cache los cargos filtrados de cada mesa para abrirlas sin senal.
+            if (!respuesta.desdeCache) {
+                precargarCargosDeMesas(mesas);
+            }
 
             pintarLlegadas(mesas, respuesta.datos.llegadas || []);
 
@@ -1078,15 +1101,11 @@
 
             // Solo los cargos que aplican al territorio de la mesa. Sin senal y sin
             // copia de esa mesa, se usa el catalogo completo (el servidor valida igual).
-            var urlCargos = '/api/preconteo/elecciones/' + elecciones[0].id + '/cargos';
-            var pedirCargos = mesaId
-                ? api.pedir('GET', urlCargos + '?mesa_id=' + encodeURIComponent(mesaId)).catch(function () {
-                    return api.pedir('GET', urlCargos);
-                })
-                : api.pedir('GET', urlCargos);
+            // Primero la copia de esa mesa (precargada con red); el catalogo completo solo si no hay.
+            return Cargos.cargosParaMesa(api.pedir, elecciones[0].id, mesaId)
+                .then(function (resultado) {
+                    var cargosResp = resultado.respuesta;
 
-            return pedirCargos
-                .then(function (cargosResp) {
                     avisarDatosCache(cargosResp, false);
 
                     var selector = formularioActa.querySelector('[name="election_position_id"]');

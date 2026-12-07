@@ -202,7 +202,11 @@ final class TestigoWebController extends WebController
     {
         $fechas = [];
 
-        foreach ([$this->rutaDelScript(), App::instance()->basePath('assets/js/testigos-cola.js')] as $ruta) {
+        foreach ([
+            $this->rutaDelScript(),
+            App::instance()->basePath('assets/js/testigos-cola.js'),
+            App::instance()->basePath('assets/js/testigos-cargos.js'),
+        ] as $ruta) {
             if (is_file($ruta)) {
                 $fechas[] = (int) filemtime($ruta);
             }
