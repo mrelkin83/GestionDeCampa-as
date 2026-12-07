@@ -75,3 +75,26 @@ Que devuelva `null` es aceptable; que lea mal no lo es. El script reporta ademas
 el porcentaje de casillas en `null`, los falsos "coincide" (errores de
 digitacion que la comparacion no detectaria), el costo y el tiempo por acta. Con
 estos datos se decide el modelo y el esfuerzo.
+
+## Banco real: Gobernación de Arauca 2023 (50 actas)
+
+Los archivos `gob-40-MUN-ZONA-PUESTO-MESA.esperado.json` son 50 actas E-14 reales de
+Gobernación (elecciones territoriales del 29-oct-2023), escogidas por cuota de mesas
+en los 7 municipios e incluyendo puestos rurales (zona 99). La foto es la copia de
+**divulgación** (delegados), un escaneo a 1 bit como el que publica la Registraduría.
+
+- Generar las fotos (no se versionan): descomprimir `e14.zip` en `datos/e14_2023/` y
+  correr `php scripts/generar-banco-e14.php`.
+- Valores esperados: transcripción de la copia de divulgación y de la de escrutinio
+  (claveros), cada una por separado, más un consenso casilla por casilla. Si las copias
+  no coinciden, la casilla queda en `null`. Las dos copias son el mismo papel
+  autocopiante, así que el consenso confirma la legibilidad del escaneo, no una segunda
+  escritura independiente. Se revisó a mano una muestra y coincidió exactamente.
+- 8 copias (4 actas) traen errores aritméticos escritos por los propios jurados:
+  la suma total no cuadra con las casillas, o el E-11 difiere de los votos en la urna.
+  Se dejan tal como están escritos: sirven para probar que la plataforma levanta
+  `SUMA_INVALIDA` con actas reales.
+- Los `candidate_id` 1..10 corresponden al número de tarjetón. El partido no se anota
+  (`null`).
+- Costo estimado de la evaluación real: unos USD 0,70 en total con el modelo por defecto.
+  `php scripts/evaluar-e14.php --confirmar-costo` (requiere clave configurada).
