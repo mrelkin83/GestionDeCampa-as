@@ -30,6 +30,9 @@ final class Request
 
     private ?Model $user = null;
 
+    /** Peticion que se esta atendiendo (la fija App::handle). Sirve a la auditoria. */
+    private static ?self $actual = null;
+
     private function __construct(
         private readonly string $method,
         private readonly string $path,
@@ -139,6 +142,17 @@ final class Request
             $files,
             $body === [] ? '' : (string) json_encode($body)
         );
+    }
+
+    /** Peticion en curso, o null en consola (trabajador, scripts). */
+    public static function actual(): ?self
+    {
+        return self::$actual;
+    }
+
+    public static function fijarActual(?self $peticion): void
+    {
+        self::$actual = $peticion;
     }
 
     public function method(): string

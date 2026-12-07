@@ -107,13 +107,22 @@ final class ActaEstadoService
         $validar = $accion === 'VALIDAR';
         $estado = $validar ? PrecountRecord::ESTADO_VALIDADA : PrecountRecord::ESTADO_OBSERVADA;
 
+        // Una version reemplazada es historia: no se valida ni se observa.
+        if ($record->getAttribute('estado') === PrecountRecord::ESTADO_REEMPLAZADA) {
+            throw new ActaVersionObsoletaException(
+                'Esta version del acta fue reemplazada por una mas reciente y quedo como historico: no admite cambios.'
+            );
+        }
+
         if ($validar && !$this->esVersionVigente($record)) {
             throw new ActaVersionObsoletaException(
                 'Esta version del acta ya fue reemplazada por una mas reciente: no se puede validar. Revisa la version vigente.'
             );
         }
 
-        Database::connection()->transaction(function () use ($record, $comentario, $estado, $validar): void {
+        $reemplazadas = [];
+
+        Database::connection()->transaction(function () use ($record, $comentario, $estado, $validar, &$reemplazadas): void {
             $mesaId = (int) $record->getAttribute('polling_table_id');
             $cargoId = (int) $record->getAttribute('election_position_id');
             $eraValidada = $record->getAttribute('estado') === PrecountRecord::ESTADO_VALIDADA;
@@ -134,8 +143,9 @@ final class ActaEstadoService
                     ->get();
 
                 foreach ($anteriores as $anterior) {
+                    $reemplazadas[] = (int) $anterior->getAttribute('version');
                     $anterior->update([
-                        'estado' => PrecountRecord::ESTADO_OBSERVADA,
+                        'estado' => PrecountRecord::ESTADO_REEMPLAZADA,
                         'observaciones' => 'Reemplazada por la version ' . (int) $record->getAttribute('version') . ' al validarla.',
                     ]);
                 }
@@ -154,6 +164,20 @@ final class ActaEstadoService
                 $this->agregados->recalcular($record);
             }
         });
+
+        Auditoria::registrar(
+            $validar ? 'acta.validar' : 'acta.observar',
+            'precount_record',
+            (int) $record->getKey(),
+            [
+                'estado' => $estado,
+                'version' => (int) $record->getAttribute('version'),
+                'mesa_id' => (int) $record->getAttribute('polling_table_id'),
+                'cargo_id' => (int) $record->getAttribute('election_position_id'),
+                'comentario' => $comentario,
+                'versiones_reemplazadas' => $reemplazadas,
+            ]
+        );
 
         return $estado;
     }

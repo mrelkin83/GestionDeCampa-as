@@ -28,8 +28,11 @@ final class PrecountRecord extends Model
         'polling_table_id',
         'election_position_id',
         'version',
+        'uuid_cliente',
         'total_sufragantes',
         'votos_nulos',
+        'votos_blanco',
+        'blanco_reportado',
         'votos_no_marcados',
         'observaciones',
         'estado',
@@ -39,6 +42,8 @@ final class PrecountRecord extends Model
         'version' => 'int',
         'total_sufragantes' => 'int',
         'votos_nulos' => 'int',
+        'votos_blanco' => 'int',
+        'blanco_reportado' => 'boolean',
         'votos_no_marcados' => 'int',
     ];
 
@@ -46,6 +51,9 @@ final class PrecountRecord extends Model
     public const ESTADO_REPORTADA = 'REPORTADA';
     public const ESTADO_OBSERVADA = 'OBSERVADA';
     public const ESTADO_VALIDADA = 'VALIDADA';
+
+    /** Version validada que dejo de ser vigente porque se valido una mas nueva (historico). */
+    public const ESTADO_REEMPLAZADA = 'REEMPLAZADA';
 
     // -----------------------------------------------------------------
     // Relaciones
@@ -104,12 +112,13 @@ final class PrecountRecord extends Model
     }
 
     /**
-     * Total de tarjetones contados: los de candidatos mas los nulos y los
-     * no marcados. Debe cuadrar con total_sufragantes.
+     * Total de tarjetones contados: los de candidatos mas los votos en
+     * blanco, los nulos y los no marcados. Debe cuadrar con total_sufragantes.
      */
     public function getTotalVotosAttribute(): int
     {
         return $this->getVotosCandidatosAttribute()
+            + (int) $this->getAttribute('votos_blanco')
             + (int) $this->getAttribute('votos_nulos')
             + (int) $this->getAttribute('votos_no_marcados');
     }

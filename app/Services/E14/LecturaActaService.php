@@ -530,7 +530,7 @@ final class LecturaActaService
     {
         $record = PrecountRecord::find((int) $record->getKey()) ?? $record;
 
-        if ($record->getAttribute('estado') === PrecountRecord::ESTADO_VALIDADA) {
+        if (in_array($record->getAttribute('estado'), [PrecountRecord::ESTADO_VALIDADA, PrecountRecord::ESTADO_REEMPLAZADA], true)) {
             return;
         }
 
@@ -572,6 +572,9 @@ final class LecturaActaService
             'total_sufragantes' => (int) $record->getAttribute('total_sufragantes'),
             'votos_nulos' => (int) $record->getAttribute('votos_nulos'),
             'votos_no_marcados' => (int) $record->getAttribute('votos_no_marcados'),
+            'votos_blanco' => (int) $record->getAttribute('votos_blanco'),
+            // Falso en las actas anteriores al dato: el 0 no es una cifra del testigo y no se compara.
+            'blanco_reportado' => (bool) $record->getAttribute('blanco_reportado'),
             'votos' => $votos,
         ];
     }

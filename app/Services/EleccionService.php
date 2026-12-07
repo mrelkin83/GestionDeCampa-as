@@ -124,6 +124,7 @@ final class EleccionService
         return Database::connection()->transaction(function () use ($eleccion): Election {
             $this->desactivarTodas((int) $eleccion->getKey());
             $eleccion->update(['activa' => true]);
+            Auditoria::registrar('eleccion.activar', 'election', (int) $eleccion->getKey(), ['nombre' => $eleccion->getAttribute('nombre')]);
 
             return $eleccion;
         });
@@ -172,6 +173,7 @@ final class EleccionService
     {
         $limpios = $this->validarCargo($datos, false);
         $this->exigirNombreDeCargoLibre((int) $eleccion->getKey(), (string) $limpios['nombre'], null);
+        $limpios += (new CargoTerritorioService())->normalizar($datos);
 
         return ElectionPosition::create(['election_id' => (int) $eleccion->getKey()] + $limpios);
     }
@@ -183,6 +185,10 @@ final class EleccionService
 
         if (isset($limpios['nombre'])) {
             $this->exigirNombreDeCargoLibre((int) $cargo->getAttribute('election_id'), (string) $limpios['nombre'], (int) $cargo->getKey());
+        }
+
+        if (array_key_exists('departamento_id', $datos) || array_key_exists('municipio_id', $datos)) {
+            $limpios += (new CargoTerritorioService())->normalizar($datos);
         }
 
         $cargo->update($limpios);
@@ -475,6 +481,12 @@ final class EleccionService
             'tipo' => $c->getAttribute('tipo'),
             'nombre' => $c->getAttribute('nombre'),
             'nivel' => $c->getAttribute('nivel'),
+            'departamento_id' => $c->getAttribute('departamento_id') === null ? null : (int) $c->getAttribute('departamento_id'),
+            'municipio_id' => $c->getAttribute('municipio_id') === null ? null : (int) $c->getAttribute('municipio_id'),
+            'territorio' => (new CargoTerritorioService())->etiqueta(
+                $c->getAttribute('departamento_id') === null ? null : (int) $c->getAttribute('departamento_id'),
+                $c->getAttribute('municipio_id') === null ? null : (int) $c->getAttribute('municipio_id')
+            ),
             'candidatos' => $this->contar('SELECT COUNT(*) AS n FROM `candidates` WHERE `election_position_id` = ?', [$id]),
             'actas' => $this->contar('SELECT COUNT(*) AS n FROM `precount_records` WHERE `election_position_id` = ?', [$id]),
         ];

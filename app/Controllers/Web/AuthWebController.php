@@ -64,6 +64,7 @@ final class AuthWebController extends WebController
         }
 
         Session::login((int) $usuario->getKey());
+        \App\Services\Auditoria::registrar('login.ok', 'user', (int) $usuario->getKey(), ['canal' => 'web'], $usuario);
 
         $usuario->update(['last_login_at' => \App\Core\Dates::nowString()]);
 

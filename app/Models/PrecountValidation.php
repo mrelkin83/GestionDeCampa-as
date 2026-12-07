@@ -21,6 +21,7 @@ final class PrecountValidation extends Model
         'resuelta',
         'resuelta_at',
         'resuelta_por',
+        'nota_resolucion',
     ];
 
     protected static array $casts = [

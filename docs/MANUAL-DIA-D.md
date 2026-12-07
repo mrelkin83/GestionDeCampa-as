@@ -20,7 +20,7 @@
    - Desde ese momento abre siempre la app desde el ícono, no desde el navegador.
 3. **Verifica "Mis mesas".** Debes ver la(s) mesa(s) que te asignaron, con puesto y municipio.
    - Si aparece *"No tienes mesas asignadas todavía"*, avisa al coordinador **ya**. Sin asignación el sistema **rechaza tus actas**.
-   - Si te cambian de mesa, abre la app **con conexión** para que se actualice la lista. **[Cambia con la Fase G]** Hoy la lista puede quedar guardada en el celular y no mostrar el cambio. Si no ves tu nueva mesa, cierra sesión y vuelve a entrar con datos o wifi.
+   - Si te cambian de mesa, abre la app **con conexión**: la lista se pide al servidor cada vez que abres "Mis mesas" y las asignaciones nuevas aparecen al recargar. Sin señal la app muestra la última lista guardada con el aviso *"Datos sin conexión, actualizados a las HH:MM"*; si ves ese aviso, la lista puede estar desactualizada.
 4. **Haz una prueba** con el coordinador, si él habilita un entorno de práctica. No envíes actas de prueba en la instalación real.
 5. **Prepara el celular:** batería cargada, batería externa, datos móviles activos y espacio libre para fotos.
 
@@ -35,15 +35,15 @@ Abre la app y entra en **"Capturar acta"** (`/testigos/acta`).
    - **Total de sufragantes** (obligatorio).
    - **Votos nulos** (obligatorio; si no hay, deja 0).
    - **Tarjetones no marcados** (obligatorio; si no hay, deja 0).
-5. **Voto en blanco [Cambia con la Fase G]:** hoy la app **no tiene casilla para el voto en blanco**. Si el E-14 trae votos en blanco, escribe en **Observaciones**: `VOTO EN BLANCO: <número>`. Ejemplo: `VOTO EN BLANCO: 12`. En ese caso la suma de la app no va a cuadrar y el acta llegará marcada para revisión. Es normal: el coordinador la valida con tu observación y la foto.
-6. **Revisa la suma antes de enviar:** *votos de candidatos + voto en blanco + nulos + no marcados* debe ser igual a *total de sufragantes*. Si no da, revisa lo que digitaste. Si el E-14 físico de verdad no cuadra, envíalo tal cual y escríbelo en **Observaciones**; el coordinador lo revisará.
-7. **Toma la foto del E-14:**
+5. **Votos en blanco:** hay una casilla propia **"Votos en blanco"** junto a nulos y no marcados. Digita ahí el número del E-14 (si no hay, deja 0). Ya no lo escribas en Observaciones.
+6. **Revisa la suma antes de enviar:** *votos de candidatos + voto en blanco + nulos + no marcados* debe ser igual a *total de sufragantes*. Si no da, la app te avisa en pantalla con la **diferencia** y, al pulsar enviar, te pide confirmar. Primero revisa lo que digitaste. Si el E-14 físico de verdad no cuadra, envía de todos modos: el acta queda marcada para revisión y el coordinador la valida con tu foto.
+7. **Toma las fotos del E-14** (hasta **5** por acta, con **"Tomar foto"** o **"Elegir de la galería"**):
    - El acta completa, de frente, sin cortar bordes, con buena luz, sin sombra ni reflejo y enfocada.
    - Que se lean el encabezado (departamento, municipio, zona, puesto, mesa) y todas las casillas.
    - Formato JPG o PNG (la cámara del celular ya lo hace así).
-   - Hoy la app envía **una** foto por acta: escoge la mejor.
+   - La app reduce cada foto antes de guardarla (lado largo de 2000 px). Ves una miniatura de cada una y puedes quitarla con **"Quitar"**. Si una foto pesa más de 10 MB aun reducida, la app la rechaza y te lo dice.
    - La foto no es obligatoria, pero **sin foto el acta no se puede verificar**. Tómala siempre.
-8. **Observaciones:** voto en blanco (mientras no exista la casilla), tachones, enmendaduras, reclamaciones, acta incompleta o cualquier novedad.
+8. **Observaciones:** tachones, enmendaduras, reclamaciones, acta incompleta o cualquier novedad.
 9. Pulsa **Enviar**. La app puede pedir tu ubicación; acéptala si puedes. Si la niegas, el acta se envía igual.
 
 Después del envío, la revisión (alertas, comparación con la IA y validación) la hace el coordinador. **El testigo no ve esas alertas**; si hay un problema, el coordinador te llamará.
@@ -56,7 +56,10 @@ Después del envío, la revisión (alertas, comparación con la IA y validación
   - Al abrir la app.
   - Cuando el celular recupera conexión.
   - Al pulsar **"Enviar ahora"**.
-- **Importante [Cambia con la Fase G]:** hoy la app **solo reenvía mientras está abierta**. Si tienes pendientes, **deja la app abierta** al llegar a un sitio con señal, o pulsa "Enviar ahora", hasta que la lista de Pendientes quede vacía.
+- **Envío con la app cerrada:** en **Android con Chrome** el celular envía las actas pendientes **solo, aunque cierres la app**, en cuanto recupera señal. En **iPhone (Safari) eso no existe**: la app reintenta sola (a los 30 s, 1, 2, 5 y 10 min) **mientras esté abierta**, y de nuevo al volver a abrirla o al recuperar la conexión. Si usas iPhone y tienes pendientes, **deja la app abierta** o pulsa "Enviar ahora" hasta que Pendientes quede vacío.
+- **Un acta nunca se envía dos veces:** si el envío se repite, el servidor lo reconoce y no la duplica.
+- **Acta rechazada:** si el servidor la rechaza de forma definitiva (por ejemplo, mesa no asignada), aparece en Pendientes con el motivo. Puedes **Reintentar ahora** (si el coordinador ya corrigió la asignación) o **Descartar**.
+- **Fotos no aceptadas:** si el servidor no acepta alguna foto, Pendientes muestra un aviso amarillo con el botón **Reenviar foto**: vuelve a capturar el acta con las fotos.
 - **No desinstales la app ni borres los datos del navegador** mientras tengas pendientes: se perderían.
 
 ### 1.4 Mensajes que puedes ver

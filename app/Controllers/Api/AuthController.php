@@ -64,6 +64,11 @@ final class AuthController extends Controller
                 'ip' => $request->ip(),
             ]);
 
+            \App\Services\Auditoria::registrar('login.fallido', 'user', $user?->getKey(), [
+                'email' => $correo !== '' ? $correo : null,
+                'cedula' => $cedula !== '' ? $cedula : null,
+            ]);
+
             return $this->error('Credenciales incorrectas', 401);
         }
 
@@ -75,6 +80,8 @@ final class AuthController extends Controller
             'last_login_at' => Dates::nowString(),
             'last_login_ip' => $request->ip(),
         ]);
+
+        \App\Services\Auditoria::registrar('login.ok', 'user', (int) $user->getKey(), [], $user);
 
         $token = Auth::createToken($user, 'auth-token');
         $user->load('role', 'campanas');

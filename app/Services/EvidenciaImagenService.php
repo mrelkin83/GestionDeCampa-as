@@ -8,6 +8,7 @@ use App\Core\Database;
 use App\Core\Model;
 use App\Core\Response;
 use App\Models\PrecountEvidence;
+use App\Models\PrecountValidation;
 
 /**
  * Entrega las fotos de las actas con control de acceso.
@@ -53,6 +54,11 @@ final class EvidenciaImagenService
             return Response::error('No tienes permiso para ver esta imagen.', 403);
         }
 
+        // Integridad: la foto original debe seguir siendo la que se subio.
+        if ($this->estaAlterada($evidencia)) {
+            return Response::error('La foto del acta no supera la verificacion de integridad y no se entrega.', 409);
+        }
+
         // Una acta sin miniatura sirve la imagen completa.
         $ruta = ($miniatura ? ActaAlmacen::rutaDe($evidencia, true) : null) ?? ActaAlmacen::rutaDe($evidencia);
 
@@ -72,5 +78,49 @@ final class EvidenciaImagenService
             'Cache-Control' => 'private, max-age=300',
             'X-Content-Type-Options' => 'nosniff',
         ]);
+    }
+
+    /**
+     * Compara el SHA-256 del archivo en disco con el hash guardado al subirlo.
+     * Si difiere (o el original desaparecio) deja una alerta CRITICAL
+     * EVIDENCIA_ALTERADA (una sola vez por acta) y una entrada de auditoria.
+     */
+    private function estaAlterada(PrecountEvidence $evidencia): bool
+    {
+        $hashGuardado = (string) $evidencia->getAttribute('hash_imagen');
+        $original = ActaAlmacen::rutaDe($evidencia);
+
+        // Sin hash guardado (evidencia antigua o fallida) o sin archivo: no hay con que comparar.
+        if ($hashGuardado === '' || $original === null) {
+            return false;
+        }
+
+        $actual = hash_file('sha256', $original);
+
+        if ($actual !== false && hash_equals($hashGuardado, $actual)) {
+            return false;
+        }
+
+        $recordId = (int) $evidencia->getAttribute('precount_record_id');
+        $existe = PrecountValidation::where('precount_validations.precount_record_id', '=', $recordId)
+            ->where('precount_validations.tipo', '=', 'EVIDENCIA_ALTERADA')
+            ->exists();
+
+        if (!$existe) {
+            PrecountValidation::create([
+                'precount_record_id' => $recordId,
+                'tipo' => 'EVIDENCIA_ALTERADA',
+                'severidad' => 'CRITICAL',
+                'mensaje' => 'La foto del acta (evidencia ' . (int) $evidencia->getKey() . ') no coincide con el hash registrado al subirla.',
+            ]);
+        }
+
+        Auditoria::registrar('evidencia.alterada', 'precount_evidence', (int) $evidencia->getKey(), [
+            'acta_id' => $recordId,
+            'hash_guardado' => $hashGuardado,
+            'hash_actual' => $actual === false ? null : $actual,
+        ]);
+
+        return true;
     }
 }

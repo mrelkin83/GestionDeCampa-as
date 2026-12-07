@@ -1136,12 +1136,20 @@ CREATE TABLE IF NOT EXISTS `election_positions` (
     `tipo` VARCHAR(50) NOT NULL COMMENT 'alcaldia, concejo, gobernacion, asamblea...',
     `nombre` VARCHAR(150) NOT NULL,
     `nivel` VARCHAR(50) NOT NULL COMMENT 'municipal, departamental, nacional',
+    `departamento_id` BIGINT UNSIGNED NULL COMMENT 'NULL = todo el pais',
+    `municipio_id` BIGINT UNSIGNED NULL COMMENT 'NULL = no restringe por municipio',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
     KEY `election_positions_election_id_index` (`election_id`),
+    KEY `election_positions_departamento_index` (`departamento_id`),
+    KEY `election_positions_municipio_index` (`municipio_id`),
     CONSTRAINT `election_positions_election_id_foreign`
-        FOREIGN KEY (`election_id`) REFERENCES `elections` (`id`) ON DELETE CASCADE
+        FOREIGN KEY (`election_id`) REFERENCES `elections` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `election_positions_departamento_foreign`
+        FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`) ON DELETE RESTRICT,
+    CONSTRAINT `election_positions_municipio_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE RESTRICT
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `candidates` (
@@ -1171,15 +1179,19 @@ CREATE TABLE IF NOT EXISTS `precount_records` (
     `polling_table_id` BIGINT UNSIGNED NOT NULL COMMENT 'ID de la mesa',
     `election_position_id` BIGINT UNSIGNED NOT NULL COMMENT 'ID del cargo electoral',
     `version` INT NOT NULL DEFAULT 1 COMMENT 'Version del acta',
+    `uuid_cliente` CHAR(36) NULL COMMENT 'UUID v4 generado por la PWA',
     `total_sufragantes` INT NOT NULL,
     `votos_nulos` INT NOT NULL DEFAULT 0,
+    `votos_blanco` INT NOT NULL DEFAULT 0,
+    `blanco_reportado` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 si el cliente envio votos_blanco',
     `votos_no_marcados` INT NOT NULL DEFAULT 0,
     `observaciones` TEXT NULL,
-    `estado` ENUM('CARGADA', 'REPORTADA', 'OBSERVADA', 'VALIDADA') NOT NULL DEFAULT 'CARGADA',
+    `estado` ENUM('CARGADA', 'REPORTADA', 'OBSERVADA', 'VALIDADA', 'REEMPLAZADA') NOT NULL DEFAULT 'CARGADA',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
     UNIQUE KEY `unique_acta_version` (`polling_table_id`, `election_position_id`, `version`),
+    UNIQUE KEY `uq_precount_records_uuid_cliente` (`uuid_cliente`),
     KEY `idx_precount_records_table` (`polling_table_id`),
     KEY `idx_precount_records_cargo` (`election_position_id`),
     KEY `idx_precount_records_estado` (`estado`),
@@ -1255,13 +1267,15 @@ CREATE TABLE IF NOT EXISTS `precount_validations` (
     `tipo` ENUM(
         'SUMA_INVALIDA', 'VOTOS_SUPERAN_SUFRAGANTES', 'ACTA_ILEGIBLE',
         'MESA_DUPLICADA', 'VERSION_DUPLICADA',
-        'DISCREPANCIA_IA', 'MESA_NO_COINCIDE_FOTO', 'ENMENDADURA_DETECTADA'
+        'DISCREPANCIA_IA', 'MESA_NO_COINCIDE_FOTO', 'ENMENDADURA_DETECTADA',
+        'EVIDENCIA_ALTERADA'
     ) NOT NULL,
     `severidad` ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL DEFAULT 'WARNING',
     `mensaje` TEXT NOT NULL,
     `resuelta` TINYINT(1) NOT NULL DEFAULT 0,
     `resuelta_at` TIMESTAMP NULL DEFAULT NULL,
     `resuelta_por` BIGINT UNSIGNED NULL,
+    `nota_resolucion` TEXT NULL,
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
@@ -1269,6 +1283,7 @@ CREATE TABLE IF NOT EXISTS `precount_validations` (
     KEY `idx_validations_tipo_resuelta` (`tipo`, `resuelta`),
     KEY `idx_validations_record_severidad` (`precount_record_id`, `severidad`),
     KEY `idx_validations_tipo_severidad` (`tipo`, `severidad`, `created_at`),
+    KEY `idx_validations_resuelta_record` (`resuelta`, `precount_record_id`, `severidad`),
     CONSTRAINT `precount_validations_precount_record_id_foreign`
         FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
@@ -1323,6 +1338,23 @@ CREATE TABLE IF NOT EXISTS `precount_aggregates` (
         FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE RESTRICT,
     CONSTRAINT `precount_aggregates_candidate_id_foreign`
         FOREIGN KEY (`candidate_id`) REFERENCES `candidates` (`id`) ON DELETE RESTRICT
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Totales por ambito de las actas VALIDADA: sufragantes, blancos, nulos y no
+-- marcados (precount_aggregates es una fila por candidato). Sin claves ajenas.
+CREATE TABLE IF NOT EXISTS `precount_aggregate_totales` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `scope_type` ENUM('MESA', 'PUESTO', 'MUNICIPIO', 'DEPARTAMENTO') NOT NULL,
+    `scope_id` BIGINT UNSIGNED NOT NULL,
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `actas` INT NOT NULL DEFAULT 0 COMMENT 'Actas VALIDADA incluidas',
+    `total_sufragantes` BIGINT NOT NULL DEFAULT 0,
+    `votos_blanco` BIGINT NOT NULL DEFAULT 0,
+    `votos_nulos` BIGINT NOT NULL DEFAULT 0,
+    `votos_no_marcados` BIGINT NOT NULL DEFAULT 0,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `unique_aggregate_totales` (`scope_type`, `scope_id`, `election_position_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `mesa_cargo_status` (
@@ -1561,6 +1593,34 @@ CREATE TABLE IF NOT EXISTS `testigo_importaciones` (
     CONSTRAINT `testigo_importaciones_user_id_foreign`
         FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Auditoria de solo insercion (Fase G1). Los triggers rechazan UPDATE y
+-- DELETE; las pruebas limpian con TRUNCATE, que no dispara triggers.
+CREATE TABLE IF NOT EXISTS `auditoria` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id` BIGINT UNSIGNED NULL,
+    `rol` VARCHAR(50) NULL,
+    `accion` VARCHAR(80) NOT NULL,
+    `entidad` VARCHAR(60) NOT NULL,
+    `entidad_id` BIGINT UNSIGNED NULL,
+    `datos` JSON NULL,
+    `ip` VARCHAR(45) NULL,
+    `user_agent` VARCHAR(255) NULL,
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    KEY `idx_auditoria_entidad` (`entidad`, `entidad_id`),
+    KEY `idx_auditoria_user` (`user_id`, `created_at`),
+    KEY `idx_auditoria_accion` (`accion`, `created_at`),
+    KEY `idx_auditoria_created` (`created_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+DROP TRIGGER IF EXISTS `auditoria_no_update`;
+
+CREATE TRIGGER `auditoria_no_update` BEFORE UPDATE ON `auditoria` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'auditoria es de solo insercion';
+
+DROP TRIGGER IF EXISTS `auditoria_no_delete`;
+
+CREATE TRIGGER `auditoria_no_delete` BEFORE DELETE ON `auditoria` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'auditoria es de solo insercion';
 
 -- Control de migraciones incrementales (scripts/migrar.php).
 CREATE TABLE IF NOT EXISTS `schema_migrations` (

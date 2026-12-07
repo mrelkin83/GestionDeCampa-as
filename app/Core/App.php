@@ -141,6 +141,8 @@ final class App
 
     public function handle(Request $request): Response
     {
+        Request::fijarActual($request);
+
         try {
             return $this->router->dispatch($request);
         } catch (Throwable $e) {

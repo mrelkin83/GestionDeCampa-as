@@ -23,6 +23,7 @@ $suites = [
     'Comunicaciones y webhooks' => __DIR__ . '/ComunicacionTest.php',
     'Preconteo del dia D' => __DIR__ . '/PreconteoTest.php',
     'Lectura de E-14 con IA' => __DIR__ . '/LecturaE14Test.php',
+    'Dia D G1: blanco, idempotencia, auditoria' => __DIR__ . '/DiaDG1Test.php',
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
     'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
     'Importador de DIVIPOL' => __DIR__ . '/DivipolImportTest.php',

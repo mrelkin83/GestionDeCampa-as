@@ -13,6 +13,7 @@ declare(strict_types=1);
  */
 
 use App\Controllers\Api\AnalyticsController;
+use App\Controllers\Api\AuditoriaController;
 use App\Controllers\Api\AuthController;
 use App\Controllers\Api\CampanaController;
 use App\Controllers\Api\ComunicacionController;
@@ -297,6 +298,11 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('permission:diad.actas.view');
         $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
             ->middleware('permission:diad.actas.validate');
+        $router->post('/internal/preconteo/alertas/{id}/resolver', [PrecountController::class, 'resolverAlerta'])
+            ->middleware('permission:diad.actas.validate');
+        // Auditoria de acciones sensibles (solo lectura).
+        $router->get('/internal/auditoria', [AuditoriaController::class, 'index'])
+            ->middleware('permission:auditoria.view');
         // Revision de un acta (fotos, digitado, lectura de IA) y entrega de las fotos.
         // La foto la ve quien valida o el testigo que la subio: el permiso se
         // comprueba dentro, no con middleware.

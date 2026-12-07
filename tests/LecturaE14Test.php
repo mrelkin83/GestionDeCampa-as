@@ -579,10 +579,10 @@ $cmp = new ComparadorE14();
 $ctx = ['mesa' => '001', 'puesto' => 'Colegio Nacional', 'candidatos' => [
     ['candidate_id' => 1, 'nombre' => 'A'], ['candidate_id' => 2, 'nombre' => 'B'],
 ]];
-$dig = ['total_sufragantes' => 10, 'votos_nulos' => 1, 'votos_no_marcados' => 1, 'votos' => [1 => 5, 2 => 3]];
+$dig = ['total_sufragantes' => 10, 'votos_nulos' => 1, 'votos_no_marcados' => 1, 'votos_blanco' => 2, 'blanco_reportado' => true, 'votos' => [1 => 5, 2 => 3]];
 $lect = [
     'encabezado' => ['mesa' => '001', 'puesto' => 'Colegio Nacional'],
-    'totales' => ['sufragantes_e11' => 10, 'votos_nulos' => 1, 'votos_no_marcados' => 1],
+    'totales' => ['sufragantes_e11' => 10, 'votos_nulos' => 1, 'votos_no_marcados' => 1, 'votos_blanco' => 2],
     'resultados' => [['candidate_id' => 1, 'votos' => 5, 'legible' => true], ['candidate_id' => 2, 'votos' => 3, 'legible' => true]],
     'enmendaduras' => ['presentes' => false, 'detalle' => null], 'legibilidad' => 'buena',
 ];
@@ -594,13 +594,29 @@ $lect2['resultados'][0] = ['candidate_id' => 1, 'votos' => null, 'legible' => fa
 $lect2['resultados'][1] = ['candidate_id' => 2, 'votos' => 4, 'legible' => true];
 $res2 = $cmp->comparar($dig, $lect2, $ctx);
 comprobar('un null no es diferencia; un numero distinto si', count($res2['diferencias']) === 1 && $res2['diferencias'][0]['candidate_id'] === 2);
-comprobar('1 de 5 casillas en null (20 %) no supera el umbral', !in_array('ACTA_ILEGIBLE', array_column($res2['alertas'], 'tipo'), true), json_encode($res2['porcentaje_null']));
+comprobar('1 de 6 casillas en null (16.67 %) no supera el umbral', !in_array('ACTA_ILEGIBLE', array_column($res2['alertas'], 'tipo'), true), json_encode($res2['porcentaje_null']));
 
 $lect3 = $lect;
 $lect3['totales']['votos_nulos'] = null;
 $lect3['resultados'][0]['votos'] = null;
 $res3 = $cmp->comparar($dig, $lect3, $ctx);
-comprobar('2 de 5 casillas en null (40 %) da ACTA_ILEGIBLE', in_array('ACTA_ILEGIBLE', array_column($res3['alertas'], 'tipo'), true));
+comprobar('2 de 6 casillas en null (33.33 %) da ACTA_ILEGIBLE', in_array('ACTA_ILEGIBLE', array_column($res3['alertas'], 'tipo'), true));
+
+// votos_blanco es una casilla mas: se compara y cuenta para la legibilidad.
+$digB = $dig;
+$digB['votos_blanco'] = 7;
+$resB = $cmp->comparar($digB, $lect, $ctx);
+$difB = array_values(array_filter($resB['diferencias'], static fn (array $d): bool => $d['campo'] === 'votos_blanco'));
+comprobar('votos_blanco distinto: diferencia digitado 7, IA 2', count($difB) === 1 && $difB[0]['digitado'] === 7 && $difB[0]['ia'] === 2 && !$resB['coincide']);
+
+$digB['blanco_reportado'] = false;
+$resB2 = $cmp->comparar($digB, $lect, $ctx);
+comprobar('acta sin blanco reportado: el blanco no se compara', $resB2['diferencias'] === [] && $resB2['coincide']);
+
+$lectB = $lect;
+$lectB['totales']['votos_blanco'] = null;
+$resB3 = $cmp->comparar($dig, $lectB, $ctx);
+comprobar('blanco en null: no es diferencia pero sube porcentaje_null (1 de 6)', $resB3['diferencias'] === [] && $resB3['porcentaje_null'] === 16.67, json_encode($resB3['porcentaje_null']));
 
 // =====================================================================
 echo "=== 16. Revision del acta: endpoint JSON ===\n";

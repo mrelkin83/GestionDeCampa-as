@@ -25,6 +25,8 @@ use App\Services\ActaEstadoService;
 use App\Services\ActaVersionObsoletaException;
 use App\Services\ActaImagenService;
 use App\Services\AgregadosService;
+use App\Services\Auditoria;
+use App\Services\CargoTerritorioService;
 use App\Services\E14\LecturaActaService;
 
 /**
@@ -48,7 +50,8 @@ final class PrecountController extends Controller
         private readonly AgregadosService $agregados = new AgregadosService(),
         private readonly ActaImagenService $imagenes = new ActaImagenService(),
         private readonly ActaEstadoService $estados = new ActaEstadoService(),
-        private readonly LecturaActaService $lecturas = new LecturaActaService()
+        private readonly LecturaActaService $lecturas = new LecturaActaService(),
+        private readonly CargoTerritorioService $territorio = new CargoTerritorioService()
     ) {
     }
 
@@ -108,11 +111,24 @@ final class PrecountController extends Controller
             ->orderBy('election_positions.nombre')
             ->get();
 
+        // Con ?mesa_id= solo los cargos que aplican a esa mesa (territorio del cargo).
+        $mesaFiltro = (int) $request->input('mesa_id', 0);
+
+        if ($mesaFiltro > 0) {
+            $aplican = array_column($this->territorio->cargosDeMesa($mesaFiltro, (int) $eleccionId), 'id');
+            $cargos = array_values(array_filter(
+                $cargos,
+                static fn (ElectionPosition $c): bool => in_array((int) $c->getKey(), array_map('intval', $aplican), true)
+            ));
+        }
+
         $datos = array_map(static fn (ElectionPosition $c): array => [
             'id' => (int) $c->getKey(),
             'tipo' => $c->getAttribute('tipo'),
             'nombre' => $c->getAttribute('nombre'),
             'nivel' => $c->getAttribute('nivel'),
+            'departamento_id' => $c->getAttribute('departamento_id') === null ? null : (int) $c->getAttribute('departamento_id'),
+            'municipio_id' => $c->getAttribute('municipio_id') === null ? null : (int) $c->getAttribute('municipio_id'),
         ], $cargos);
 
         $esEjemplo = false;
@@ -303,6 +319,8 @@ final class PrecountController extends Controller
             'total_sufragantes' => 'required|integer|min:0',
             'votos_nulos' => 'required|integer|min:0',
             'votos_no_marcados' => 'required|integer|min:0',
+            'votos_blanco' => 'nullable|integer|min:0',
+            'uuid_cliente' => ['nullable', 'regex:/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i'],
             'resultados' => 'required|array',
             'observaciones' => 'nullable|string|max:1000',
             'imagenes_acta' => 'nullable|array',
@@ -319,6 +337,15 @@ final class PrecountController extends Controller
         }
 
         $cargoId = (int) $datos['election_position_id'];
+
+        // El cargo debe aplicar al territorio de la mesa (la Alcaldia de
+        // Arauca no se reporta en una mesa de Saravena).
+        if (!$this->territorio->aplicaAMesa($cargoId, (int) $datos['polling_table_id'])) {
+            return $this->error('Datos de validacion incorrectos', 422, [
+                'election_position_id' => ['Este cargo no aplica al territorio de la mesa.'],
+            ]);
+        }
+
         $candidatosDelCargo = $this->candidatosDelCargo($cargoId);
         $ajenos = array_diff(array_column($resultados, 'candidate_id'), $candidatosDelCargo);
 
@@ -347,11 +374,23 @@ final class PrecountController extends Controller
             return $this->forbidden('La mesa no está asignada a este testigo');
         }
 
+        // Idempotencia: un reintento con el mismo uuid_cliente no crea otra version.
+        $uuid = isset($datos['uuid_cliente']) ? strtolower((string) $datos['uuid_cliente']) : null;
+
+        if ($uuid !== null) {
+            $previa = $this->actaPorUuid($uuid, $usuario);
+
+            if ($previa !== null) {
+                return $previa;
+            }
+        }
+
         $imagenesRechazadas = 0;
         $evidenciasParaLeer = [];
 
-        $resultado = Database::connection()->transaction(
-            function () use ($datos, $resultados, $cargoId, $imagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
+        try {
+            $resultado = Database::connection()->transaction(
+            function () use ($datos, $resultados, $cargoId, $uuid, $imagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
                 $mesaId = (int) $datos['polling_table_id'];
 
                 // Cada reporte guarda su propia version: una correccion no
@@ -363,7 +402,11 @@ final class PrecountController extends Controller
                     'election_position_id' => $cargoId,
                     'version' => $version,
                     'total_sufragantes' => $datos['total_sufragantes'],
+                    'uuid_cliente' => $uuid,
                     'votos_nulos' => $datos['votos_nulos'],
+                    'votos_blanco' => (int) ($datos['votos_blanco'] ?? 0),
+                    // Sin votos_blanco en la peticion el 0 no es una cifra del testigo.
+                    'blanco_reportado' => isset($datos['votos_blanco']),
                     'votos_no_marcados' => $datos['votos_no_marcados'],
                     'observaciones' => $datos['observaciones'] ?? null,
                     'estado' => PrecountRecord::ESTADO_CARGADA,
@@ -432,7 +475,28 @@ final class PrecountController extends Controller
                     ),
                 ];
             }
-        );
+            );
+        } catch (\PDOException $e) {
+            // Dos envios simultaneos del mismo uuid: gana el primero y el otro responde como reintento.
+            $previa = $uuid !== null && str_contains($e->getMessage(), 'uuid_cliente')
+                ? $this->actaPorUuid($uuid, $usuario)
+                : null;
+
+            if ($previa === null) {
+                throw $e;
+            }
+
+            return $previa;
+        }
+
+        Auditoria::registrar('acta.crear', 'precount_record', (int) $resultado['record_id'], [
+            'mesa_id' => (int) $datos['polling_table_id'],
+            'cargo_id' => $cargoId,
+            'version' => $resultado['version'],
+            'estado' => $resultado['estado'],
+            'offline' => (bool) ($datos['offline'] ?? false),
+            'uuid_cliente' => $uuid,
+        ]);
 
         $resultado['imagenes_rechazadas'] = $imagenesRechazadas;
 
@@ -445,6 +509,74 @@ final class PrecountController extends Controller
         }
 
         return $this->created($resultado, 'Acta registrada exitosamente');
+    }
+
+    /**
+     * Respuesta para un reintento: 200 con duplicada=true si el acta del uuid
+     * es de este usuario, 409 si es de otro, o null si el uuid no existe.
+     */
+    private function actaPorUuid(string $uuid, \App\Core\Model $usuario): ?Response
+    {
+        $record = PrecountRecord::where('precount_records.uuid_cliente', '=', $uuid)->first();
+
+        if ($record === null) {
+            return null;
+        }
+
+        $dueno = Database::connection()->selectOne(
+            'SELECT `reportado_por_usuario_id` FROM `precount_metadata` WHERE `precount_record_id` = ? LIMIT 1',
+            [(int) $record->getKey()]
+        );
+
+        if ($dueno === null || (int) $dueno['reportado_por_usuario_id'] !== (int) $usuario->getKey()) {
+            return $this->error('Este identificador de envio pertenece a otro usuario.', 409);
+        }
+
+        return $this->success([
+            'record_id' => (int) $record->getKey(),
+            'version' => (int) $record->getAttribute('version'),
+            'estado' => $record->getAttribute('estado'),
+            'alertas' => [],
+            'imagenes_rechazadas' => 0,
+            'duplicada' => true,
+        ], 'Acta ya registrada');
+    }
+
+    public function resolverAlerta(Request $request, string $id): Response
+    {
+        $alerta = PrecountValidation::find((int) $id);
+
+        if ($alerta === null) {
+            return $this->notFound('Alerta no encontrada');
+        }
+
+        $datos = $this->validate($request, [
+            'nota' => 'required|string|min:3|max:1000',
+        ]);
+
+        if ((bool) $alerta->getAttribute('resuelta')) {
+            return $this->error('La alerta ya estaba resuelta.', 409);
+        }
+
+        $usuario = $this->user($request);
+        $alerta->update([
+            'resuelta' => true,
+            'resuelta_at' => Dates::nowString(),
+            'resuelta_por' => (int) $usuario->getKey(),
+            'nota_resolucion' => trim((string) $datos['nota']),
+        ]);
+
+        Auditoria::registrar('alerta.resolver', 'precount_validation', (int) $alerta->getKey(), [
+            'tipo' => $alerta->getAttribute('tipo'),
+            'severidad' => $alerta->getAttribute('severidad'),
+            'acta_id' => (int) $alerta->getAttribute('precount_record_id'),
+            'nota' => trim((string) $datos['nota']),
+        ]);
+
+        return $this->success([
+            'id' => (int) $alerta->getKey(),
+            'resuelta' => true,
+        ], 'Alerta resuelta');
     }
 
     public function validarActa(Request $request, string $id): Response
@@ -481,7 +613,7 @@ final class PrecountController extends Controller
     public function listarActas(Request $request): Response
     {
         $datos = $this->validate($request, [
-            'estado' => 'nullable|in:CARGADA,REPORTADA,OBSERVADA,VALIDADA',
+            'estado' => 'nullable|in:CARGADA,REPORTADA,OBSERVADA,VALIDADA,REEMPLAZADA',
             'municipality_id' => 'nullable|integer',
             'election_position_id' => 'nullable|integer',
         ]);

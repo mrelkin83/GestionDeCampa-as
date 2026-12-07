@@ -23,10 +23,11 @@ class ComparadorE14
         'sufragantes_e11' => 'total_sufragantes',
         'votos_nulos' => 'votos_nulos',
         'votos_no_marcados' => 'votos_no_marcados',
+        'votos_blanco' => 'votos_blanco',
     ];
 
     /**
-     * @param array<string, mixed> $digitado total_sufragantes, votos_nulos, votos_no_marcados y votos[candidate_id => int]
+     * @param array<string, mixed> $digitado total_sufragantes, votos_nulos, votos_no_marcados, votos_blanco, blanco_reportado (opcional) y votos[candidate_id => int]
      * @param array<string, mixed> $lectura salida estructurada de la IA (resultados ya filtrados a candidatos del cargo)
      * @param array<string, mixed> $contexto mesa (numero, codigo del puesto, nombre del puesto) y candidatos esperados
      * @return array{
@@ -81,6 +82,11 @@ class ComparadorE14
             $valorIa = $totales[$campoIa] ?? null;
 
             if ($valorIa === null) {
+                continue;
+            }
+
+            // Acta anterior al dato del blanco (el testigo no lo reporto): no hay con que discrepar.
+            if ($campoIa === 'votos_blanco' && ($digitado['blanco_reportado'] ?? true) === false) {
                 continue;
             }
 
