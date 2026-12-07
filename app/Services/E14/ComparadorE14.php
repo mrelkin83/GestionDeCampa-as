@@ -13,7 +13,7 @@ namespace App\Services\E14;
  *
  * Es una clase pura (sin base de datos) para poder probarla aislada.
  */
-final class ComparadorE14
+class ComparadorE14
 {
     /** Proporcion de casillas en null a partir de la cual el acta se considera ilegible. */
     public const UMBRAL_NULL = 0.20;
@@ -103,16 +103,20 @@ final class ComparadorE14
             ];
         }
 
-        // 3. El encabezado debe corresponder a la mesa del acta.
-        $motivo = $this->encabezadoNoCoincide((array) ($lectura['encabezado'] ?? []), $contexto);
+        // 3. El encabezado debe corresponder a la mesa del acta. Un numero de
+        // mesa distinto es CRITICAL (foto de otra mesa); un puesto escrito de
+        // otra forma con la misma mesa es solo WARNING (abreviaturas, erratas).
+        $discrepancia = $this->encabezadoNoCoincide((array) ($lectura['encabezado'] ?? []), $contexto);
 
-        if ($motivo !== null) {
+        if ($discrepancia !== null) {
             $alertas[] = [
                 'tipo' => 'MESA_NO_COINCIDE_FOTO',
-                'severidad' => 'CRITICAL',
-                'mensaje' => 'La foto no parece corresponder a la mesa del acta: ' . $motivo,
+                'severidad' => $discrepancia['severidad'],
+                'mensaje' => 'La foto no parece corresponder a la mesa del acta: ' . $discrepancia['motivo'],
             ];
         }
+
+        $motivo = $discrepancia !== null && $discrepancia['severidad'] === 'CRITICAL' ? $discrepancia['motivo'] : null;
 
         // 4. Legibilidad.
         $porcentajeNull = $this->porcentajeNull($lectura, $candidatos);
@@ -150,39 +154,119 @@ final class ComparadorE14
 
     /**
      * Compara numero de mesa y puesto leidos con los de la mesa del acta.
-     * Devuelve el motivo, o null si coinciden o no se pudieron leer.
+     * Devuelve severidad y motivo, o null si coinciden o no se pudieron leer.
+     * Los valores que no son texto se tratan como no leidos.
      *
      * @param array<string, mixed> $encabezado
      * @param array<string, mixed> $contexto
+     * @return array{severidad: string, motivo: string}|null
      */
-    private function encabezadoNoCoincide(array $encabezado, array $contexto): ?string
+    private function encabezadoNoCoincide(array $encabezado, array $contexto): ?array
     {
-        $mesaLeida = $this->numero((string) ($encabezado['mesa'] ?? ''));
-        $mesaEsperada = $this->numero((string) ($contexto['mesa'] ?? ''));
+        $mesaLeida = $this->numero($this->texto($encabezado['mesa'] ?? null));
+        $mesaEsperada = $this->numero($this->texto($contexto['mesa'] ?? null));
 
         if ($mesaLeida !== null && $mesaEsperada !== null && $mesaLeida !== $mesaEsperada) {
-            return "la foto dice mesa {$mesaLeida} y el acta es de la mesa {$mesaEsperada}";
+            return [
+                'severidad' => 'CRITICAL',
+                'motivo' => "la foto dice mesa {$mesaLeida} y el acta es de la mesa {$mesaEsperada}",
+            ];
         }
 
-        $puestoLeido = $this->normalizar((string) ($encabezado['puesto'] ?? ''));
-        $puestoEsperado = $this->normalizar((string) ($contexto['puesto'] ?? ''));
+        $puestoTexto = $this->texto($encabezado['puesto'] ?? null);
+        $puestoEsperadoTexto = $this->texto($contexto['puesto'] ?? null);
 
-        if ($puestoLeido !== '' && $puestoEsperado !== '' && !$this->puestosSimilares($puestoLeido, $puestoEsperado)) {
-            return 'la foto dice puesto "' . $encabezado['puesto'] . '" y el acta es del puesto "' . ($contexto['puesto'] ?? '') . '"';
+        if ($puestoTexto !== '' && $puestoEsperadoTexto !== '' && !$this->puestosSimilares($puestoTexto, $puestoEsperadoTexto)) {
+            return [
+                'severidad' => 'WARNING',
+                'motivo' => 'la foto dice puesto "' . $puestoTexto . '" y el acta es del puesto "' . $puestoEsperadoTexto . '"',
+            ];
         }
 
         return null;
     }
 
-    private function puestosSimilares(string $a, string $b): bool
+    /** Solo cuenta lo que es texto: un arreglo, un numero suelto o null se tratan como no leido. */
+    private function texto(mixed $valor): string
     {
-        if (str_contains($a, $b) || str_contains($b, $a)) {
+        return is_string($valor) ? trim($valor) : '';
+    }
+
+    /** ¿Dos nombres de puesto son el mismo, aunque uno vaya abreviado? */
+    public function puestosSimilares(string $a, string $b): bool
+    {
+        $palabrasA = $this->palabras($a);
+        $palabrasB = $this->palabras($b);
+
+        if ($palabrasA === [] || $palabrasB === []) {
+            // Solo palabras genericas ("Colegio", "Escuela"): se compara el texto completo.
+            return $this->normalizar($a) === $this->normalizar($b);
+        }
+
+        $menor = count($palabrasA) <= count($palabrasB) ? $palabrasA : $palabrasB;
+        $mayor = $menor === $palabrasA ? $palabrasB : $palabrasA;
+
+        if (array_diff($menor, $mayor) === []) {
             return true;
         }
 
-        similar_text($a, $b, $porcentaje);
+        similar_text(implode('', $palabrasA), implode('', $palabrasB), $porcentaje);
 
-        return $porcentaje >= 60.0;
+        return $porcentaje >= 70.0;
+    }
+
+    /** Palabras distintivas del nombre: sin tildes, abreviaturas expandidas y sin palabras genericas. */
+    private function palabras(string $nombre): array
+    {
+        $genericas = [
+            'de', 'del', 'la', 'el', 'los', 'las', 'y', 'e', 'no', 'nro', 'n',
+            'institucion', 'educativa', 'educativo', 'colegio', 'escuela', 'centro', 'sede',
+            'secundaria', 'primaria', 'distrital', 'municipal', 'departamental', 'publico', 'publica',
+        ];
+
+        $palabras = array_filter(
+            explode(' ', $this->normalizar($nombre)),
+            static fn (string $p): bool => $p !== '' && !in_array($p, $genericas, true)
+        );
+
+        return array_values(array_unique($palabras));
+    }
+
+    /**
+     * Minusculas, sin tildes ni puntuacion y con las abreviaturas comunes
+     * expandidas: I.E., I.E.D., INST EDUC, COL, ESC, SEC, CENTRO EDUC...
+     */
+    private function normalizar(string $valor): string
+    {
+        $valor = mb_strtolower(trim($valor));
+        $valor = strtr($valor, ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n']);
+        // "i.e." -> "ie"; el resto de la puntuacion pasa a espacio.
+        $valor = (string) preg_replace('/(?<=\b[a-z])\.(?=[a-z]\b)/', '', $valor);
+        $valor = (string) preg_replace('/[^a-z0-9]+/', ' ', $valor);
+        $valor = ' ' . trim($valor) . ' ';
+
+        $abreviaturas = [
+            '/ i e [dm] /' => ' institucion educativa ',
+            '/ ie[dm]? /' => ' institucion educativa ',
+            '/ i e /' => ' institucion educativa ',
+            '/ inst(?:itucion)? educ(?:ativa|ativo)? /' => ' institucion educativa ',
+            '/ inst /' => ' institucion ',
+            '/ centro educ(?:ativo)? /' => ' centro educativo ',
+            '/ cent /' => ' centro ',
+            '/ col(?:eg)? /' => ' colegio ',
+            '/ esc /' => ' escuela ',
+            '/ sec /' => ' secundaria ',
+            '/ univ(?:ers)? /' => ' universidad ',
+        ];
+
+        // Se aplica varias veces: las coincidencias comparten el espacio de borde.
+        for ($i = 0; $i < 2; ++$i) {
+            foreach ($abreviaturas as $patron => $reemplazo) {
+                $valor = (string) preg_replace($patron, $reemplazo, $valor);
+            }
+        }
+
+        return trim((string) preg_replace('/\s+/', ' ', $valor));
     }
 
     /**
@@ -237,13 +321,5 @@ final class ComparadorE14
     private function numero(string $valor): ?int
     {
         return preg_match('/\d+/', $valor, $m) === 1 ? (int) $m[0] : null;
-    }
-
-    private function normalizar(string $valor): string
-    {
-        $valor = mb_strtolower(trim($valor));
-        $sinTildes = strtr($valor, ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n']);
-
-        return (string) preg_replace('/[^a-z0-9]+/', '', $sinTildes);
     }
 }

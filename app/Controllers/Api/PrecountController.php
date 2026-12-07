@@ -20,7 +20,9 @@ use App\Models\PrecountRecord;
 use App\Models\PrecountValidation;
 use App\Models\PrecountVote;
 use App\Models\TestigoAsignacion;
+use App\Models\User;
 use App\Services\ActaEstadoService;
+use App\Services\ActaVersionObsoletaException;
 use App\Services\ActaImagenService;
 use App\Services\AgregadosService;
 use App\Services\E14\LecturaActaService;
@@ -256,7 +258,9 @@ final class PrecountController extends Controller
             . ' FROM `precount_validations` v'
             . ' INNER JOIN `precount_records` r ON r.`id` = v.`precount_record_id`'
             . ' LEFT JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
-            . ' WHERE v.`resuelta` = 0 AND r.`election_position_id` = ?';
+            . ' WHERE v.`resuelta` = 0 AND r.`election_position_id` = ?'
+            // Ruta publica: nada derivado de la IA (segundo lector independiente).
+            . ' AND ' . PrecountValidation::sqlSinIa();
 
         $bindings = [(int) $datos['election_position_id']];
 
@@ -411,7 +415,12 @@ final class PrecountController extends Controller
                     : PrecountRecord::ESTADO_REPORTADA;
 
                 $record->update(['estado' => $estado]);
-                $this->estados->marcarMesa($mesaId, $cargoId, $estado, (int) $record->getKey(), false);
+
+                // Si la mesa ya tiene una version VALIDADA, esta queda
+                // registrada con su estado y sus alertas, pero no mueve el
+                // estado de la mesa ni los agregados hasta que coordinacion
+                // la valide explicitamente.
+                $this->estados->registrarVersionNueva($record, $estado);
 
                 return [
                     'record_id' => (int) $record->getKey(),
@@ -451,11 +460,16 @@ final class PrecountController extends Controller
             'comentario' => 'nullable|string|max:1000',
         ]);
 
-        $estado = $this->estados->resolver(
-            $record,
-            (string) $datos['accion'],
-            isset($datos['comentario']) ? (string) $datos['comentario'] : null
-        );
+        try {
+            $estado = $this->estados->resolver(
+                $record,
+                (string) $datos['accion'],
+                isset($datos['comentario']) ? (string) $datos['comentario'] : null
+            );
+        } catch (ActaVersionObsoletaException $e) {
+            return $this->error($e->getMessage(), 409);
+        }
+
         $validar = $estado === PrecountRecord::ESTADO_VALIDADA;
 
         return $this->success([
@@ -503,8 +517,28 @@ final class PrecountController extends Controller
             ->orderBy('precount_records.id', 'desc')
             ->paginate($perPage, $page);
 
+        // Sin permiso de validar no se muestra nada derivado de la IA: ni sus
+        // alertas ni sus lecturas (el segundo lector debe seguir independiente).
+        $veIa = $this->puedeVerIa($request);
+
         return $this->success([
-            'data' => array_map(static fn (PrecountRecord $r): array => $r->toArray(), $resultado['data']),
+            'data' => array_map(function (PrecountRecord $r) use ($veIa): array {
+                $fila = $r->toArray();
+
+                if (!$veIa && isset($fila['validations']) && is_array($fila['validations'])) {
+                    $fila['validations'] = array_values(array_filter(
+                        $fila['validations'],
+                        static fn (array $v): bool => !in_array($v['tipo'] ?? '', PrecountValidation::TIPOS_IA, true)
+                    ));
+                }
+
+                // Defensa: ninguna de estas claves debe llegar a quien no valida.
+                if (!$veIa) {
+                    unset($fila['lecturas_ia'], $fila['ocr_text'], $fila['evidence']);
+                }
+
+                return $fila;
+            }, $resultado['data']),
             'total' => $resultado['meta']['total'],
             'per_page' => $resultado['meta']['per_page'],
             'current_page' => $resultado['meta']['current_page'],
@@ -637,6 +671,15 @@ final class PrecountController extends Controller
         return $rol instanceof \App\Core\Model
             ? (string) $rol->getAttribute('name')
             : 'testigo';
+    }
+
+    /** Solo quien valida actas (o super_admin) puede ver lo que leyo la IA. */
+    private function puedeVerIa(Request $request): bool
+    {
+        $usuario = $request->user();
+
+        return $usuario instanceof User
+            && ($usuario->hasRole('super_admin') || $usuario->hasPermission('diad.actas.validate'));
     }
 
     private function enProduccion(): bool

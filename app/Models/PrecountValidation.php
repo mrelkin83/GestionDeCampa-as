@@ -28,6 +28,20 @@ final class PrecountValidation extends Model
         'resuelta_at' => 'datetime',
     ];
 
+    /**
+     * Alertas que produce la lectura de IA. Solo las ve quien valida actas
+     * (diad.actas.validate): el testigo y el publico no deben conocer lo que
+     * leyo la IA, para que las dos lecturas sigan siendo independientes.
+     * ACTA_ILEGIBLE hoy solo la genera la IA, de ahi que se incluya.
+     */
+    public const TIPOS_IA = ['DISCREPANCIA_IA', 'MESA_NO_COINCIDE_FOTO', 'ENMENDADURA_DETECTADA', 'ACTA_ILEGIBLE'];
+
+    /** Fragmento SQL "tipo NOT IN (...)" para consultas sin permiso de validar. */
+    public static function sqlSinIa(string $columna = 'v.`tipo`'): string
+    {
+        return $columna . " NOT IN ('" . implode("', '", self::TIPOS_IA) . "')";
+    }
+
     public function record(): BelongsTo
     {
         return $this->belongsTo(PrecountRecord::class, 'precount_record_id');

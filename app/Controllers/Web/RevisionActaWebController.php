@@ -8,6 +8,7 @@ use App\Core\Request;
 use App\Core\Response;
 use App\Models\PrecountRecord;
 use App\Services\ActaEstadoService;
+use App\Services\ActaVersionObsoletaException;
 use App\Services\EvidenciaImagenService;
 use App\Services\RevisionActaService;
 
@@ -78,7 +79,11 @@ final class RevisionActaWebController extends WebController
             ? trim((string) $datos['comentario'])
             : null;
 
-        $estado = $this->estados->resolver($record, (string) $datos['accion'], $comentario);
+        try {
+            $estado = $this->estados->resolver($record, (string) $datos['accion'], $comentario);
+        } catch (ActaVersionObsoletaException $e) {
+            return $this->conError('/dia-d/acta/' . $id, $e->getMessage());
+        }
 
         return $this->conExito(
             '/dia-d/acta/' . $id,

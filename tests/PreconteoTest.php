@@ -77,7 +77,7 @@ foreach ([
     'eventos_asistencia', 'eventos',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
     'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
-    'personal_access_tokens', 'users',
+    'divipol_importaciones', 'personal_access_tokens', 'users',
     'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos',
 ] as $tabla) {
     $db->affectingStatement("DELETE FROM {$tabla}");
@@ -446,7 +446,18 @@ $actaInexistente = $app->handle(Request::create('POST', '/api/internal/preconteo
 ], $cabCoord));
 comprobar('validar un acta inexistente da 404', $actaInexistente->status() === 404);
 
-$validar = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActa1 . '/validar', [], [
+// Se valida la version 2, la vigente: una version anterior ya no se puede validar.
+$validarObsoleta = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActa1 . '/validar', [], [
+    'accion' => 'VALIDAR',
+], $cabCoord));
+comprobar('validar una version que ya no es la vigente se rechaza con 409', $validarObsoleta->status() === 409, $validarObsoleta->content());
+comprobar(
+    'el rechazo explica que la version fue reemplazada',
+    str_contains((string) ($validarObsoleta->decoded()['message'] ?? ''), 'reemplazada')
+);
+comprobar('y el acta anterior no cambia de estado', (string) PrecountRecord::find($idActa1)->getAttribute('estado') !== 'VALIDADA');
+
+$validar = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActa2 . '/validar', [], [
     'accion' => 'VALIDAR',
     'comentario' => 'Coincide con el acta fisica',
 ], $cabCoord));
@@ -597,15 +608,21 @@ comprobar('filtro por municipio', ($porMunicipio->decoded()['data']['total'] ?? 
 echo "=== 8. Observar y recalcular ===\n";
 
 // Observar el acta validada: deja de contar en los resultados.
-$observar = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActa1 . '/validar', [], [
+$observar = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActa2 . '/validar', [], [
     'accion' => 'OBSERVAR',
     'comentario' => 'El acta fisica no coincide',
 ], $cabCoord));
 comprobar('observar responde 200', $observar->status() === 200, $observar->content());
 comprobar('el acta queda OBSERVADA', ($observar->decoded()['data']['estado'] ?? null) === 'OBSERVADA');
 
-// Los agregados no se tocan al observar: solo al validar. Se valida la
-// segunda version para ver el recalculo completo.
+// Sacar de la validacion un acta que ya contaba recalcula los agregados.
+comprobar(
+    'observar un acta validada la saca de los resultados (recalcula)',
+    $porAmbito('MESA', (int) $mesa1->getKey()) === 0,
+    (string) $porAmbito('MESA', (int) $mesa1->getKey())
+);
+
+// Se vuelve a validar la version vigente para ver el recalculo completo.
 $validarV2 = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActa2 . '/validar', [], [
     'accion' => 'VALIDAR',
 ], $cabCoord));

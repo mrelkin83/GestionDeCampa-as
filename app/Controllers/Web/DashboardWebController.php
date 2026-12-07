@@ -9,6 +9,7 @@ use App\Core\Request;
 use App\Core\Response;
 use App\Models\Election;
 use App\Models\ElectionPosition;
+use App\Models\PrecountValidation;
 use App\Services\AgregadosService;
 use App\Services\AnalyticsService;
 use App\Services\E14\LecturaActaService;
@@ -92,6 +93,7 @@ final class DashboardWebController extends WebController
         $resultados = null;
         $info = null;
         $alertas = [];
+        $puedeRevisar = $this->puedeRevisarActas($request->user());
 
         if ($cargoId > 0 && $ambitoId > 0) {
             $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
@@ -102,6 +104,8 @@ final class DashboardWebController extends WebController
                 . ' INNER JOIN `precount_records` r ON r.`id` = v.`precount_record_id`'
                 . ' LEFT JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
                 . ' WHERE v.`resuelta` = 0 AND r.`election_position_id` = ?'
+                // Sin permiso de validar no se ve nada derivado de la IA.
+                . ($puedeRevisar ? '' : ' AND ' . PrecountValidation::sqlSinIa())
                 . " ORDER BY CASE v.`severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END,"
                 . ' v.`created_at` DESC LIMIT 10',
                 [$cargoId]
@@ -118,7 +122,7 @@ final class DashboardWebController extends WebController
             'info' => $info,
             'alertas' => $alertas,
             'ambitos' => AgregadosService::AMBITOS,
-            'puedeRevisar' => $this->puedeRevisarActas($request->user()),
+            'puedeRevisar' => $puedeRevisar,
             'iaPresupuestoSuperado' => $this->lecturas->habilitada() && $this->lecturas->presupuestoSuperado(),
         ]);
     }

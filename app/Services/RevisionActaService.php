@@ -60,18 +60,111 @@ final class RevisionActaService
             ->orderBy('precount_lecturas_ia.id', 'desc')
             ->get();
 
-        $lecturaPrincipal = null;
+        // Ultima lectura de cada foto (no una sola por acta). Vienen de la mas
+        // reciente a la mas antigua: la primera de cada evidencia es la vigente.
+        $ultimaPorFoto = [];
 
         foreach ($lecturas as $lectura) {
-            if ($lectura->getAttribute('estado') === PrecountLecturaIa::COMPLETADA) {
-                $lecturaPrincipal = $lectura;
+            $ultimaPorFoto[(int) $lectura->getAttribute('precount_evidence_id')] ??= $lectura;
+        }
+
+        ksort($ultimaPorFoto);
+
+        $porFoto = [];
+
+        foreach ($ultimaPorFoto as $evidenciaId => $lectura) {
+            $completada = $lectura->getAttribute('estado') === PrecountLecturaIa::COMPLETADA;
+            $ia = $completada ? (array) $lectura->getAttribute('resultado') : [];
+            $diferencias = $completada ? (array) $lectura->getAttribute('diferencias') : [];
+
+            $porFoto[] = [
+                'evidence_id' => $evidenciaId,
+                'estado' => (string) $lectura->getAttribute('estado'),
+                'modelo' => $lectura->getAttribute('modelo'),
+                'coincide' => $lectura->getAttribute('coincide') === null ? null : (bool) $lectura->getAttribute('coincide'),
+                'legibilidad' => $lectura->getAttribute('legibilidad'),
+                'encabezado' => $ia['encabezado'] ?? null,
+                'enmendaduras' => $ia['enmendaduras'] ?? null,
+                'firmas_jurados' => $ia['firmas_jurados'] ?? null,
+                'observaciones' => $ia['observaciones'] ?? null,
+                'costo_usd' => $lectura->getAttribute('costo_usd'),
+                'diferencias' => $diferencias,
+                'error' => $lectura->getAttribute('error'),
+                'comparacion' => $completada ? $this->comparar($record, $ia, $diferencias) : null,
+            ];
+        }
+
+        // Compatibilidad: la primera lectura completada, con su comparacion.
+        $principal = null;
+
+        foreach ($porFoto as $entrada) {
+            if ($entrada['estado'] === PrecountLecturaIa::COMPLETADA) {
+                $principal = $entrada;
 
                 break;
             }
         }
 
-        $ia = $lecturaPrincipal === null ? null : (array) $lecturaPrincipal->getAttribute('resultado');
-        $diferencias = $lecturaPrincipal === null ? [] : (array) $lecturaPrincipal->getAttribute('diferencias');
+        $sinComparar = $principal === null ? $this->comparar($record, [], []) : $principal['comparacion'];
+
+        $alertas = $db->select(
+            'SELECT `id`, `tipo`, `severidad`, `mensaje`, `resuelta`, `created_at`'
+            . ' FROM `precount_validations` WHERE `precount_record_id` = ?'
+            . " ORDER BY CASE `severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END, `id`",
+            [$recordId]
+        );
+
+        return [
+            'record' => [
+                'id' => $recordId,
+                'version' => (int) $record->getAttribute('version'),
+                'estado' => (string) $record->getAttribute('estado'),
+                'observaciones' => $record->getAttribute('observaciones'),
+                'mesa' => $ubicacion['mesa'] ?? null,
+                'puesto' => $ubicacion['puesto'] ?? null,
+                'municipio' => $ubicacion['municipio'] ?? null,
+                'cargo' => $ubicacion['cargo'] ?? null,
+                'reportado_por' => trim(($ubicacion['first_name'] ?? '') . ' ' . ($ubicacion['last_name'] ?? '')) ?: null,
+                'reportado_at' => $ubicacion['reportado_at'] ?? null,
+            ],
+            'evidencias' => array_map(static fn (PrecountEvidence $e): array => [
+                'id' => (int) $e->getKey(),
+                'url' => $urlImagen((int) $e->getKey(), false),
+                'miniatura_url' => $e->getAttribute('thumbnail_url') ? $urlImagen((int) $e->getKey(), true) : null,
+                'legible' => (bool) $e->getAttribute('legible'),
+                'procesado' => (bool) $e->getAttribute('procesado'),
+            ], $evidencias),
+            'lectura_ia' => $principal === null ? null : array_diff_key($principal, ['comparacion' => 1]),
+            'lecturas_ia' => $porFoto,
+            'lecturas' => array_map(static fn (array $l): array => [
+                'evidence_id' => $l['evidence_id'],
+                'estado' => $l['estado'],
+                'modelo' => $l['modelo'],
+                'coincide' => $l['coincide'],
+                'error' => $l['error'],
+            ], $porFoto),
+            'comparacion' => $sinComparar,
+            'alertas' => array_map(static fn (array $a): array => [
+                'id' => (int) $a['id'],
+                'tipo' => $a['tipo'],
+                'severidad' => $a['severidad'],
+                'mensaje' => $a['mensaje'],
+                'resuelta' => (bool) $a['resuelta'],
+            ], $alertas),
+        ];
+    }
+
+    /**
+     * Filas comparativas (candidatos y totales) de una lectura completada.
+     *
+     * @param array<string, mixed> $ia
+     * @param list<array<string, mixed>> $diferencias
+     * @return array{candidatos: list<array<string, mixed>>, totales: list<array<string, mixed>>}
+     */
+    private function comparar(PrecountRecord $record, array $ia, array $diferencias): array
+    {
+        $db = Database::connection();
+        $cargoId = (int) $record->getAttribute('election_position_id');
 
         // Candidatos y votos digitados.
         $votos = [];
@@ -132,60 +225,6 @@ final class RevisionActaService
             ];
         }
 
-        $alertas = $db->select(
-            'SELECT `id`, `tipo`, `severidad`, `mensaje`, `resuelta`, `created_at`'
-            . ' FROM `precount_validations` WHERE `precount_record_id` = ?'
-            . " ORDER BY CASE `severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END, `id`",
-            [$recordId]
-        );
-
-        return [
-            'record' => [
-                'id' => $recordId,
-                'version' => (int) $record->getAttribute('version'),
-                'estado' => (string) $record->getAttribute('estado'),
-                'observaciones' => $record->getAttribute('observaciones'),
-                'mesa' => $ubicacion['mesa'] ?? null,
-                'puesto' => $ubicacion['puesto'] ?? null,
-                'municipio' => $ubicacion['municipio'] ?? null,
-                'cargo' => $ubicacion['cargo'] ?? null,
-                'reportado_por' => trim(($ubicacion['first_name'] ?? '') . ' ' . ($ubicacion['last_name'] ?? '')) ?: null,
-                'reportado_at' => $ubicacion['reportado_at'] ?? null,
-            ],
-            'evidencias' => array_map(static fn (PrecountEvidence $e): array => [
-                'id' => (int) $e->getKey(),
-                'url' => $urlImagen((int) $e->getKey(), false),
-                'miniatura_url' => $e->getAttribute('thumbnail_url') ? $urlImagen((int) $e->getKey(), true) : null,
-                'legible' => (bool) $e->getAttribute('legible'),
-                'procesado' => (bool) $e->getAttribute('procesado'),
-            ], $evidencias),
-            'lectura_ia' => $lecturaPrincipal === null ? null : [
-                'estado' => PrecountLecturaIa::COMPLETADA,
-                'modelo' => $lecturaPrincipal->getAttribute('modelo'),
-                'coincide' => (bool) $lecturaPrincipal->getAttribute('coincide'),
-                'legibilidad' => $lecturaPrincipal->getAttribute('legibilidad'),
-                'encabezado' => $ia['encabezado'] ?? null,
-                'enmendaduras' => $ia['enmendaduras'] ?? null,
-                'firmas_jurados' => $ia['firmas_jurados'] ?? null,
-                'observaciones' => $ia['observaciones'] ?? null,
-                'costo_usd' => $lecturaPrincipal->getAttribute('costo_usd'),
-                'diferencias' => $diferencias,
-            ],
-            'lecturas' => array_map(static fn (PrecountLecturaIa $l): array => [
-                'evidence_id' => (int) $l->getAttribute('precount_evidence_id'),
-                'estado' => (string) $l->getAttribute('estado'),
-                'modelo' => $l->getAttribute('modelo'),
-                'coincide' => $l->getAttribute('coincide') === null ? null : (bool) $l->getAttribute('coincide'),
-                'error' => $l->getAttribute('error'),
-            ], $lecturas),
-            'comparacion' => ['candidatos' => $candidatos, 'totales' => $totales],
-            'alertas' => array_map(static fn (array $a): array => [
-                'id' => (int) $a['id'],
-                'tipo' => $a['tipo'],
-                'severidad' => $a['severidad'],
-                'mensaje' => $a['mensaje'],
-                'resuelta' => (bool) $a['resuelta'],
-            ], $alertas),
-        ];
+        return ['candidatos' => $candidatos, 'totales' => $totales];
     }
 }

@@ -60,6 +60,6 @@ return [
         'precio_entrada_mtok' => (float) Env::get('ANTHROPIC_PRECIO_ENTRADA_MTOK', 4),
         'precio_salida_mtok' => (float) Env::get('ANTHROPIC_PRECIO_SALIDA_MTOK', 20),
         // Segundos maximos de espera por respuesta.
-        'timeout' => (float) Env::get('ANTHROPIC_TIMEOUT', 180),
+        'timeout' => (float) Env::get('ANTHROPIC_TIMEOUT', 240),
     ],
 ];

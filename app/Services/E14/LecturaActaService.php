@@ -31,6 +31,9 @@ final class LecturaActaService
     public const TRABAJO = 'preconteo:leer-acta';
     public const COLA = 'ia';
 
+    /** Marca en la fila para contar los JSON invalidos (se reintenta una sola vez). */
+    private const MARCA_JSON_INVALIDO = 'JSON_INVALIDO:';
+
     public function __construct(
         private ?LectorE14 $lector = null,
         private readonly ComparadorE14 $comparador = new ComparadorE14(),
@@ -104,7 +107,8 @@ final class LecturaActaService
      * Con una lectura completada o rechazada para esa foto y ese modelo no
      * hace nada (idempotencia). Un error transitorio se relanza para que el
      * Worker reintente; con $ultimoIntento, o si el error es definitivo, la
-     * lectura queda 'fallida' y se avisa a coordinacion.
+     * lectura queda 'fallida' y se avisa a coordinacion. Si el presupuesto
+     * diario ya se supero, la lectura queda pendiente sin llamar al lector.
      */
     public function procesar(int $evidenciaId, bool $ultimoIntento = false): ?PrecountLecturaIa
     {
@@ -147,6 +151,12 @@ final class LecturaActaService
             }
         }
 
+        // El presupuesto se comprueba tambien aqui, no solo al encolar: los
+        // trabajos que ya estaban en la cola no deben seguir gastando.
+        if ($this->presupuestoSuperado()) {
+            return $this->omitirPorPresupuesto($lectura, $record);
+        }
+
         $ruta = ActaAlmacen::rutaDe($evidencia);
         $binario = $ruta === null ? false : @file_get_contents($ruta);
 
@@ -161,11 +171,19 @@ final class LecturaActaService
         try {
             $resultado = $lector->leer($binario, $mime, $contexto);
         } catch (LectorE14Exception $e) {
-            if (!$e->reintentable || $ultimoIntento) {
+            // La llamada pudo haberse cobrado aunque la lectura falle (max_tokens, JSON invalido).
+            if ($e->uso !== null) {
+                $this->acumularUso($lectura, $e->uso['tokens_entrada'], $e->uso['tokens_salida'], $e->uso['costo_usd'], $e->uso['duracion_ms']);
+            }
+
+            // JSON invalido: un solo reintento como maximo.
+            $segundoJsonInvalido = $e->reintentoUnico && str_starts_with((string) $lectura->getAttribute('error'), self::MARCA_JSON_INVALIDO);
+
+            if (!$e->reintentable || $ultimoIntento || $segundoJsonInvalido) {
                 return $this->fallar($lectura, $evidencia, $record, $e->getMessage());
             }
 
-            $lectura->update(['error' => $e->getMessage()]);
+            $lectura->update(['error' => ($e->reintentoUnico ? self::MARCA_JSON_INVALIDO . ' ' : '') . $e->getMessage()]);
 
             throw $e;
         } catch (Throwable $e) {
@@ -178,11 +196,114 @@ final class LecturaActaService
             throw $e;
         }
 
-        if ($resultado->rechazada) {
-            return $this->registrarRechazo($lectura, $evidencia, $record, $resultado);
+        // Si guardar el resultado falla, en el ultimo intento la lectura no
+        // puede quedar pendiente para siempre.
+        try {
+            $this->acumularUso($lectura, $resultado->tokensEntrada, $resultado->tokensSalida, $resultado->costoUsd, $resultado->duracionMs);
+
+            if ($resultado->rechazada) {
+                return $this->registrarRechazo($lectura, $evidencia, $record, $resultado);
+            }
+
+            return $this->registrarLectura($lectura, $evidencia, $record, $resultado, $contexto);
+        } catch (Throwable $e) {
+            if ($ultimoIntento) {
+                return $this->fallar($lectura, $evidencia, $record, 'No se pudo guardar la lectura: ' . $e->getMessage());
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Reencola las fotos cuyo trabajo se perdio (el encolado va despues del
+     * commit y un fallo ahi no se reintenta): evidencias con mas de N minutos
+     * sin lectura completada, rechazada ni fallida y sin trabajo en la cola.
+     * Respeta el interruptor y el presupuesto. Es idempotente.
+     *
+     * @return int cuantas reencolo
+     */
+    public function reencolarPerdidas(int $minutosAntiguedad = 10, int $limite = 200): int
+    {
+        if (!$this->habilitada() || $this->presupuestoSuperado()) {
+            return 0;
         }
 
-        return $this->registrarLectura($lectura, $evidencia, $record, $resultado, $contexto);
+        $db = Database::connection();
+        $corte = Dates::toSql(Dates::now()->modify('-' . max(0, $minutosAntiguedad) . ' minutes'));
+
+        $candidatas = $db->select(
+            'SELECT e.`id` FROM `precount_evidence` e'
+            . " WHERE e.`imagen_url` <> 'pendiente' AND e.`created_at` <= ?"
+            . ' AND NOT EXISTS (SELECT 1 FROM `precount_lecturas_ia` l WHERE l.`precount_evidence_id` = e.`id`'
+            . "   AND l.`modelo` = ? AND l.`estado` IN ('completada', 'rechazada', 'fallida'))"
+            . ' ORDER BY e.`id` LIMIT ' . max(1, $limite),
+            [$corte, $this->lector()->modelo()]
+        );
+
+        $encoladas = 0;
+
+        foreach ($candidatas as $fila) {
+            $id = (int) $fila['id'];
+
+            // Ya hay un trabajo en la cola (pendiente o en curso) para esta foto.
+            $enCola = $db->selectOne(
+                'SELECT 1 AS ok FROM `jobs` WHERE `queue` = ? AND `payload` LIKE ? LIMIT 1',
+                [self::COLA, '%"evidence_id":' . $id . '}%']
+            );
+
+            if ($enCola !== null) {
+                continue;
+            }
+
+            if ($this->presupuestoSuperado()) {
+                break;
+            }
+
+            Queue::push(self::TRABAJO, ['evidence_id' => $id], self::COLA);
+            ++$encoladas;
+        }
+
+        return $encoladas;
+    }
+
+    /** La lectura queda pendiente, con su error y una alerta de coordinacion. */
+    private function omitirPorPresupuesto(PrecountLecturaIa $lectura, PrecountRecord $record): PrecountLecturaIa
+    {
+        $mensaje = 'lectura IA omitida por presupuesto';
+
+        $lectura->update(['error' => 'Presupuesto diario de IA superado: ' . $mensaje . '.']);
+
+        $yaAvisada = PrecountValidation::where('precount_validations.precount_record_id', '=', $record->getKey())
+            ->where('precount_validations.tipo', '=', 'ACTA_ILEGIBLE')
+            ->where('precount_validations.mensaje', '=', $mensaje)
+            ->exists();
+
+        if (!$yaAvisada) {
+            PrecountValidation::create([
+                'precount_record_id' => $record->getKey(),
+                'tipo' => 'ACTA_ILEGIBLE',
+                'severidad' => 'WARNING',
+                'mensaje' => $mensaje,
+            ]);
+        }
+
+        Logger::warning('Lectura de E-14 omitida: presupuesto diario superado', [
+            'evidence_id' => (int) $lectura->getAttribute('precount_evidence_id'),
+        ]);
+
+        return $lectura;
+    }
+
+    /** Suma el uso de una llamada al de las anteriores de la misma foto (cada llamada se cobra). */
+    private function acumularUso(PrecountLecturaIa $lectura, int $entrada, int $salida, float $costo, int $duracionMs): void
+    {
+        $lectura->update([
+            'tokens_entrada' => (int) $lectura->getAttribute('tokens_entrada') + $entrada,
+            'tokens_salida' => (int) $lectura->getAttribute('tokens_salida') + $salida,
+            'costo_usd' => round((float) $lectura->getAttribute('costo_usd') + $costo, 5),
+            'duracion_ms' => (int) $lectura->getAttribute('duracion_ms') + $duracionMs,
+        ]);
     }
 
     // -----------------------------------------------------------------
@@ -275,6 +396,13 @@ final class LecturaActaService
 
         $datos['resultados'] = array_values($limpios);
 
+        // El encabezado solo admite texto: cualquier otra cosa cuenta como no leida.
+        foreach (['departamento', 'municipio', 'zona', 'puesto', 'mesa'] as $campo) {
+            if (isset($datos['encabezado'][$campo]) && !is_string($datos['encabezado'][$campo])) {
+                $datos['encabezado'][$campo] = null;
+            }
+        }
+
         if ($descartados > 0) {
             $datos['candidatos_ajenos_descartados'] = $descartados;
         }
@@ -293,10 +421,6 @@ final class LecturaActaService
                 'coincide' => $comparacion['coincide'],
                 'diferencias' => $comparacion['diferencias'],
                 'legibilidad' => $legibilidad,
-                'tokens_entrada' => $resultado->tokensEntrada,
-                'tokens_salida' => $resultado->tokensSalida,
-                'costo_usd' => $resultado->costoUsd,
-                'duracion_ms' => $resultado->duracionMs,
                 'error' => null,
             ]);
 
@@ -349,10 +473,6 @@ final class LecturaActaService
             $lectura->update([
                 'estado' => PrecountLecturaIa::RECHAZADA,
                 'error' => $motivo,
-                'tokens_entrada' => $resultado->tokensEntrada,
-                'tokens_salida' => $resultado->tokensSalida,
-                'costo_usd' => $resultado->costoUsd,
-                'duracion_ms' => $resultado->duracionMs,
             ]);
 
             PrecountValidation::create([
@@ -401,8 +521,10 @@ final class LecturaActaService
 
     /**
      * Pasa el acta a OBSERVADA, salvo que ya este VALIDADA: un acta validada
-     * nunca cambia de estado sola, solo recibe la alerta. Si el acta ya no es
-     * la vigente de la mesa (hay una version mas nueva), tampoco se toca la mesa.
+     * nunca cambia de estado sola, solo recibe la alerta. La mesa solo se
+     * toca si esta acta es la vigente y la mesa no tiene otra version
+     * VALIDADA: una version nueva sobre una mesa validada queda observada por
+     * si sola, sin mover la mesa ni los agregados.
      */
     private function observar(PrecountRecord $record): void
     {
@@ -415,18 +537,18 @@ final class LecturaActaService
         $mesaId = (int) $record->getAttribute('polling_table_id');
         $cargoId = (int) $record->getAttribute('election_position_id');
 
+        $record->update(['estado' => PrecountRecord::ESTADO_OBSERVADA]);
+
+        if ($this->estados->tieneValidada($mesaId, $cargoId, (int) $record->getKey())) {
+            return;
+        }
+
         $estadoMesa = MesaCargoStatus::where('mesa_cargo_status.mesa_id', '=', $mesaId)
             ->where('mesa_cargo_status.cargo_id', '=', $cargoId)
             ->first();
 
         $esVigente = !$estadoMesa instanceof MesaCargoStatus
             || (int) $estadoMesa->getAttribute('precount_record_id') === (int) $record->getKey();
-
-        if ($estadoMesa instanceof MesaCargoStatus && $estadoMesa->getAttribute('estado') === 'VALIDADA') {
-            return;
-        }
-
-        $record->update(['estado' => PrecountRecord::ESTADO_OBSERVADA]);
 
         if ($esVigente) {
             $this->estados->marcarMesa($mesaId, $cargoId, PrecountRecord::ESTADO_OBSERVADA, (int) $record->getKey(), false);

@@ -15,6 +15,12 @@ use App\Models\PrecountRecord;
  * Es el unico sitio que escribe el estado en mesa_cargo_status. Lo usan la
  * captura y la validacion de la API, la pantalla de revision del tablero y
  * el lector de IA, de modo que los tres se comportan igual.
+ *
+ * Regla de fondo: la version VALIDADA de una mesa y cargo es la vigente y
+ * la que cuenta en los agregados. Una version nueva que llega despues se
+ * registra con su propio estado y sus alertas, pero no mueve el estado de la
+ * mesa ni los agregados hasta que un coordinador la valide explicitamente;
+ * entonces pasa a ser la vigente y la anterior deja de contar.
  */
 final class ActaEstadoService
 {
@@ -49,35 +55,102 @@ final class ActaEstadoService
         MesaCargoStatus::create($cambios + ['mesa_id' => $mesaId, 'cargo_id' => $cargoId]);
     }
 
+    /** ¿La mesa y el cargo ya tienen una version VALIDADA distinta de $excluirRecordId? */
+    public function tieneValidada(int $mesaId, int $cargoId, ?int $excluirRecordId = null): bool
+    {
+        $consulta = PrecountRecord::where('precount_records.polling_table_id', '=', $mesaId)
+            ->where('precount_records.election_position_id', '=', $cargoId)
+            ->where('precount_records.estado', '=', PrecountRecord::ESTADO_VALIDADA);
+
+        if ($excluirRecordId !== null) {
+            $consulta->where('precount_records.id', '!=', $excluirRecordId);
+        }
+
+        return $consulta->exists();
+    }
+
+    /** ¿Es la version mas reciente de su mesa y cargo? Las anteriores no se pueden validar. */
+    public function esVersionVigente(PrecountRecord $record): bool
+    {
+        $maxima = PrecountRecord::where('precount_records.polling_table_id', '=', $record->getAttribute('polling_table_id'))
+            ->where('precount_records.election_position_id', '=', $record->getAttribute('election_position_id'))
+            ->max('precount_records.version');
+
+        return $maxima === null || (int) $record->getAttribute('version') >= (int) $maxima;
+    }
+
+    /**
+     * Estado de la mesa al registrar un acta nuevo: si la mesa ya tiene una
+     * version validada no se toca; si no, queda con el estado del acta.
+     */
+    public function registrarVersionNueva(PrecountRecord $record, string $estado): void
+    {
+        $mesaId = (int) $record->getAttribute('polling_table_id');
+        $cargoId = (int) $record->getAttribute('election_position_id');
+
+        if ($this->tieneValidada($mesaId, $cargoId, (int) $record->getKey())) {
+            return;
+        }
+
+        $this->marcarMesa($mesaId, $cargoId, $estado, (int) $record->getKey(), false);
+    }
+
     /**
      * Valida u observa un acta (accion de coordinacion). Devuelve el estado
      * resultante. $accion es 'VALIDAR' u 'OBSERVAR'.
+     *
+     * @throws ActaVersionObsoletaException si se intenta validar una version
+     *         que ya no es la mas reciente de su mesa y cargo
      */
     public function resolver(PrecountRecord $record, string $accion, ?string $comentario = null): string
     {
         $validar = $accion === 'VALIDAR';
         $estado = $validar ? PrecountRecord::ESTADO_VALIDADA : PrecountRecord::ESTADO_OBSERVADA;
 
+        if ($validar && !$this->esVersionVigente($record)) {
+            throw new ActaVersionObsoletaException(
+                'Esta version del acta ya fue reemplazada por una mas reciente: no se puede validar. Revisa la version vigente.'
+            );
+        }
+
         Database::connection()->transaction(function () use ($record, $comentario, $estado, $validar): void {
+            $mesaId = (int) $record->getAttribute('polling_table_id');
+            $cargoId = (int) $record->getAttribute('election_position_id');
+            $eraValidada = $record->getAttribute('estado') === PrecountRecord::ESTADO_VALIDADA;
+
             $cambios = ['estado' => $estado];
 
             if ($comentario !== null) {
                 $cambios['observaciones'] = $comentario;
             }
 
+            if ($validar) {
+                // Solo una version validada por mesa y cargo: si no, los
+                // agregados sumarian los votos dos veces.
+                $anteriores = PrecountRecord::where('precount_records.polling_table_id', '=', $mesaId)
+                    ->where('precount_records.election_position_id', '=', $cargoId)
+                    ->where('precount_records.estado', '=', PrecountRecord::ESTADO_VALIDADA)
+                    ->where('precount_records.id', '!=', $record->getKey())
+                    ->get();
+
+                foreach ($anteriores as $anterior) {
+                    $anterior->update([
+                        'estado' => PrecountRecord::ESTADO_OBSERVADA,
+                        'observaciones' => 'Reemplazada por la version ' . (int) $record->getAttribute('version') . ' al validarla.',
+                    ]);
+                }
+            }
+
             $record->update($cambios);
 
-            $this->marcarMesa(
-                (int) $record->getAttribute('polling_table_id'),
-                (int) $record->getAttribute('election_position_id'),
-                $estado,
-                (int) $record->getKey(),
-                $validar
-            );
+            // Observar una version mientras otra sigue validada no mueve la mesa.
+            if ($validar || !$this->tieneValidada($mesaId, $cargoId, (int) $record->getKey())) {
+                $this->marcarMesa($mesaId, $cargoId, $estado, (int) $record->getKey(), $validar);
+            }
 
-            // Los resultados en vivo solo cambian al validar: es el unico
-            // estado que entra en los agregados.
-            if ($validar) {
+            // Los resultados en vivo cambian al validar y tambien al sacar
+            // de la validacion un acta que ya contaba.
+            if ($validar || $eraValidada) {
                 $this->agregados->recalcular($record);
             }
         });

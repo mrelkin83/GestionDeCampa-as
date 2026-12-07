@@ -191,6 +191,20 @@ $this->section('content');
                     <div class="text-gray-400">Modelo: <?= $this->e($ia['modelo']) ?></div>
                 </dl>
             <?php endif; ?>
+            <?php if (count($datos['lecturas_ia']) > 1): ?>
+                <h3 class="mb-1 mt-4 text-xs font-semibold uppercase tracking-wide text-gray-500">Ultima lectura de cada foto</h3>
+                <ul class="space-y-1 text-xs text-gray-600">
+                    <?php foreach ($datos['lecturas_ia'] as $i => $lecturaFoto): ?>
+                        <li>
+                            Foto <?= $i + 1 ?>: <?= $this->e($lecturaFoto['estado']) ?>
+                            <?php if ($lecturaFoto['coincide'] !== null): ?>
+                                · <?= $lecturaFoto['coincide'] ? 'coincide' : 'no coincide (' . count($lecturaFoto['diferencias']) . ' diferencias)' ?>
+                            <?php endif; ?>
+                            <?php if (!empty($lecturaFoto['legibilidad'])): ?>· legibilidad <?= $this->e($lecturaFoto['legibilidad']) ?><?php endif; ?>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
         </div>
     </section>
 </div>
