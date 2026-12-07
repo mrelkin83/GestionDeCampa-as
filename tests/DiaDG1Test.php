@@ -216,6 +216,14 @@ $app->handle(Request::create('GET', $rutaImg, [], [], $cabTestigo));
 comprobar('la alerta no se duplica', count(PrecountValidation::where('precount_validations.precount_record_id', '=', $recId)
     ->where('precount_validations.tipo', '=', 'EVIDENCIA_ALTERADA')->get()) === 1);
 
+$listaTestigo = $app->handle(Request::create('GET', '/api/internal/preconteo/actas', ['election_position_id' => $alcaldia->getKey()], [], $cabTestigo));
+comprobar('listarActas al testigo: 200', $listaTestigo->status() === 200, $listaTestigo->content());
+comprobar('el testigo no ve EVIDENCIA_ALTERADA en listarActas', !str_contains($listaTestigo->content(), 'EVIDENCIA_ALTERADA'));
+$listaCoord = $app->handle(Request::create('GET', '/api/internal/preconteo/actas', ['election_position_id' => $alcaldia->getKey()], [], $cabCoord));
+comprobar('el coordinador si ve EVIDENCIA_ALTERADA en listarActas', str_contains($listaCoord->content(), 'EVIDENCIA_ALTERADA'));
+$publicas = $app->handle(Request::create('GET', '/api/preconteo/alertas', ['election_position_id' => $alcaldia->getKey()], [], $cabTestigo));
+comprobar('getAlertas no expone EVIDENCIA_ALTERADA', !str_contains($publicas->content(), 'EVIDENCIA_ALTERADA'), $publicas->content());
+
 echo "=== 5. Resolucion de alertas ===\n";
 
 $ruta = '/api/internal/preconteo/alertas/' . $alerta->getKey() . '/resolver';
