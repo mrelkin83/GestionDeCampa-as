@@ -26,6 +26,7 @@ use App\Services\ActaVersionObsoletaException;
 use App\Services\ActaImagenService;
 use App\Services\AgregadosService;
 use App\Services\Auditoria;
+use App\Services\Autenticidad\AutenticidadService;
 use App\Services\CargoTerritorioService;
 use App\Services\E14\LecturaActaService;
 
@@ -51,7 +52,8 @@ final class PrecountController extends Controller
         private readonly ActaImagenService $imagenes = new ActaImagenService(),
         private readonly ActaEstadoService $estados = new ActaEstadoService(),
         private readonly LecturaActaService $lecturas = new LecturaActaService(),
-        private readonly CargoTerritorioService $territorio = new CargoTerritorioService()
+        private readonly CargoTerritorioService $territorio = new CargoTerritorioService(),
+        private readonly AutenticidadService $autenticidad = new AutenticidadService()
     ) {
     }
 
@@ -508,6 +510,14 @@ final class PrecountController extends Controller
             Logger::error('No se pudo encolar la lectura de las actas', ['error' => $e->getMessage()]);
         }
 
+        // Autenticidad del E-14 (QR, huella de la foto, EXIF, lugar y cotejo con la
+        // publicacion): tambien en segundo plano y sin poder tumbar el envio.
+        try {
+            $this->autenticidad->encolar((int) $resultado['record_id'], $evidenciasParaLeer);
+        } catch (\Throwable $e) {
+            Logger::error('No se pudo encolar la autenticidad del acta', ['error' => $e->getMessage()]);
+        }
+
         return $this->created($resultado, 'Acta registrada exitosamente');
     }
 
@@ -660,7 +670,7 @@ final class PrecountController extends Controller
                 if (!$veIa && isset($fila['validations']) && is_array($fila['validations'])) {
                     $fila['validations'] = array_values(array_filter(
                         $fila['validations'],
-                        static fn (array $v): bool => !in_array($v['tipo'] ?? '', PrecountValidation::TIPOS_IA, true)
+                        static fn (array $v): bool => !in_array($v['tipo'] ?? '', PrecountValidation::TIPOS_RESERVADOS, true)
                     ));
                 }
 

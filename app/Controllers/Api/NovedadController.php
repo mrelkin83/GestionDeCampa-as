@@ -76,6 +76,29 @@ final class NovedadController extends Controller
         return $this->respuestaCreacion($resultado, 'Reclamación registrada');
     }
 
+    /** Adjunta fotos a una incidencia del propio testigo. */
+    public function adjuntarIncidencia(Request $request, string $id): Response
+    {
+        return $this->adjuntar($request, 'incidencia', (int) $id);
+    }
+
+    /** Adjunta fotos a una reclamacion del propio testigo. */
+    public function adjuntarReclamacion(Request $request, string $id): Response
+    {
+        return $this->adjuntar($request, 'reclamacion', (int) $id);
+    }
+
+    /** @param 'incidencia'|'reclamacion' $entidad */
+    private function adjuntar(Request $request, string $entidad, int $id): Response
+    {
+        $datos = $this->validate($request, ['imagenes' => 'required|array']);
+        $resultado = $this->novedades->adjuntarEvidencias($entidad, $id, $this->user($request), (array) $datos['imagenes']);
+
+        return $resultado['adjuntadas'] > 0
+            ? $this->created($resultado, 'Fotos adjuntadas')
+            : $this->success($resultado, 'No había fotos nuevas que adjuntar');
+    }
+
     /** Incidencias y reclamaciones del propio usuario, con su estado. */
     public function misNovedades(Request $request): Response
     {

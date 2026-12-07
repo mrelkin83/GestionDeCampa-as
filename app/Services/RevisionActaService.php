@@ -8,6 +8,7 @@ use App\Core\Database;
 use App\Models\PrecountEvidence;
 use App\Models\PrecountLecturaIa;
 use App\Models\PrecountRecord;
+use App\Services\Autenticidad\AutenticidadConsultaService;
 
 /**
  * Datos de la pantalla de revision de un acta: fotos, lo digitado por el
@@ -146,6 +147,7 @@ final class RevisionActaService
                 'error' => $l['error'],
             ], $porFoto),
             'comparacion' => $sinComparar,
+            'autenticidad' => (new AutenticidadConsultaService())->deActa($recordId),
             'alertas' => array_map(static fn (array $a): array => [
                 'id' => (int) $a['id'],
                 'tipo' => $a['tipo'],

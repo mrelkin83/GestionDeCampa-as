@@ -396,6 +396,11 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('permission:diad.actas.create');
         $router->post('/testigos/reclamaciones', [NovedadController::class, 'storeReclamacion'])
             ->middleware('permission:diad.actas.create');
+        // Fotos adicionales a una novedad ya registrada (solo su autor, maximo 5 en total).
+        $router->post('/testigos/incidencias/{id}/evidencias', [NovedadController::class, 'adjuntarIncidencia'])
+            ->middleware('permission:diad.actas.create');
+        $router->post('/testigos/reclamaciones/{id}/evidencias', [NovedadController::class, 'adjuntarReclamacion'])
+            ->middleware('permission:diad.actas.create');
         $router->get('/testigos/novedades', [NovedadController::class, 'misNovedades'])
             ->middleware('permission:diad.actas.create');
         $router->get('/testigos/{id}', [TestigoController::class, 'show'])

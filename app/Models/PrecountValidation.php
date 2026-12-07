@@ -40,10 +40,25 @@ final class PrecountValidation extends Model
      */
     public const TIPOS_IA = ['DISCREPANCIA_IA', 'DISCREPANCIA_IA_DUDOSA', 'MESA_NO_COINCIDE_FOTO', 'ENMENDADURA_DETECTADA', 'ACTA_ILEGIBLE', 'EVIDENCIA_ALTERADA'];
 
+    /**
+     * Alertas de autenticidad del E-14 (Fase G5): QR, foto reutilizada o editada,
+     * lugar de captura y cotejo con el E-14 publicado por la Registraduria. No son
+     * de IA, pero tampoco las ve el publico ni el testigo: avisarle a quien
+     * podria estar alterando un acta solo le ayuda a esconderlo.
+     */
+    public const TIPOS_AUTENTICIDAD = [
+        'QR_NO_DETECTADO', 'QR_INVALIDO', 'QR_DUPLICADO_OTRA_MESA', 'QR_CAMBIA_EN_MESA',
+        'FOTO_DUPLICADA', 'FOTO_EDITADA', 'FOTO_FUERA_DE_JORNADA', 'CAPTURA_LEJOS_DEL_PUESTO',
+        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION',
+    ];
+
+    /** Todo lo que solo ve quien valida actas: lectura de IA y autenticidad. */
+    public const TIPOS_RESERVADOS = [...self::TIPOS_IA, ...self::TIPOS_AUTENTICIDAD];
+
     /** Fragmento SQL "tipo NOT IN (...)" para consultas sin permiso de validar. */
     public static function sqlSinIa(string $columna = 'v.`tipo`'): string
     {
-        return $columna . " NOT IN ('" . implode("', '", self::TIPOS_IA) . "')";
+        return $columna . " NOT IN ('" . implode("', '", self::TIPOS_RESERVADOS) . "')";
     }
 
     public function record(): BelongsTo

@@ -26,6 +26,7 @@ $suites = [
     'Comunicaciones y webhooks' => __DIR__ . '/ComunicacionTest.php',
     'Preconteo del dia D' => __DIR__ . '/PreconteoTest.php',
     'Lectura de E-14 con IA' => __DIR__ . '/LecturaE14Test.php',
+    'Dia D G5: autenticidad del E-14 (QR, fotos, cotejo oficial)' => __DIR__ . '/AutenticidadE14Test.php',
     'Dia D G1: blanco, idempotencia, auditoria' => __DIR__ . '/DiaDG1Test.php',
     'Dia D G4: alertas en la interfaz, auditoria e importaciones' => __DIR__ . '/DiaDG4Test.php',
     'Dia D E: incidencias y reclamaciones ante jurados' => __DIR__ . '/DiaDETest.php',

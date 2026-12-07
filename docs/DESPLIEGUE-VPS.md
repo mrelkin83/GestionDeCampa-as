@@ -136,12 +136,12 @@ Ambas configuraciones envían la CSP como **`Content-Security-Policy-Report-Only
 
 ## 8. Trabajadores de cola (systemd)
 
-Colas que usa la aplicación: `mensajes` (envío de SMS/correo/WhatsApp), `importaciones` (importadores DIVIPOL y de testigos) e `ia` (lectura de E-14). No hay trabajos en la cola `default`: no necesita un trabajador para ella.
+Colas que usa la aplicación: `mensajes` (envío de SMS/correo/WhatsApp), `importaciones` (importadores DIVIPOL y de testigos) e `ia` (lectura de E-14) y `autenticidad` (QR, huella de la foto, EXIF y cotejo con el E-14 publicado; ver `docs/PLAN-TESTIGOS-PRECONTEO-IA.md`, Fase G5). No hay trabajos en la cola `default`: no necesita un trabajador para ella.
 
 ```bash
 cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones
+systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad
 systemctl enable --now plataforma-worker@ia-1 plataforma-worker@ia-2     # cola ia, 2 trabajadores
 ```
 

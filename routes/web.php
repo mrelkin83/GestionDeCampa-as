@@ -18,6 +18,7 @@ use App\Controllers\Api\PrecountController;
 use App\Controllers\Web\AjustesWebController;
 use App\Controllers\Web\AnalyticsWebController;
 use App\Controllers\Web\AuditoriaWebController;
+use App\Controllers\Web\AutenticidadWebController;
 use App\Controllers\Web\AuthWebController;
 use App\Controllers\Web\ComunicacionWebController;
 use App\Controllers\Web\CuentaWebController;
@@ -68,6 +69,10 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
     // (coordinador, admin_campana y analista) o diad.actas.validate.
     $router->get('/dia-d', [DashboardWebController::class, 'diaD'])
         ->middleware('permission:diad.tablero.view,diad.actas.validate');
+
+    // Autenticidad del E-14 (Fase G5): QR, foto reutilizada o editada y cotejo con la publicacion.
+    $router->get('/dia-d/autenticidad', [AutenticidadWebController::class, 'index'])
+        ->middleware('permission:diad.actas.validate');
 
     // Revision de actas: foto | digitado | IA. Validar es accion de coordinacion.
     $router->get('/dia-d/acta/{id}', [RevisionActaWebController::class, 'ver'])

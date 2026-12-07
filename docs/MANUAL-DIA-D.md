@@ -181,6 +181,27 @@ Rol requerido: `diad.incidencias.manage` (coordinador y administrador). El anali
 
 **Consultar la auditoría.** Quien tiene el permiso de auditoría (administrador de campaña) ve el ítem **Auditoría** en el menú (`/auditoria`): tabla de 50 registros por página con fecha, usuario, acción, entidad e id; filtros por rango de fechas, usuario, acción y entidad; y el detalle de cada registro se despliega al hacer clic. Es **solo lectura**: nadie puede modificar ni borrar lo registrado. Las importaciones masivas (DIVIPOL y testigos) dejan una entrada al iniciar y otra al terminar, con el archivo y los conteos de creados, actualizados y errores.
 
+### 2.5b Autenticidad del E-14 (anti-fraude)
+
+Cada E-14 trae un código QR en la esquina superior izquierda. Cuando llega un acta, un proceso en segundo plano (cola `autenticidad`) lee el QR de cada foto, calcula su huella, revisa el EXIF y el lugar de captura, y deja el resultado en el bloque **Autenticidad** de `/dia-d/acta/{id}`. El resumen y la lista filtrable están en **Día D > Autenticidad E-14** (`/dia-d/autenticidad`). Estas alertas **solo las ve quien valida actas**: ni el testigo ni la ruta pública las muestran.
+
+| Código | Gravedad | Significado | Acción |
+|---|---|---|---|
+| `QR_NO_DETECTADO` | Advertencia | Ninguna foto del acta tiene un QR legible | Suele ser una foto recortada o borrosa: pide otra con la esquina superior izquierda visible |
+| `QR_INVALIDO` | Crítica | Hay un QR pero no tiene el formato oficial (base64 de 32 bytes) | Posible formulario falso: compara con el E-14 publicado y llama al testigo |
+| `QR_DUPLICADO_OTRA_MESA` | Crítica | El QR (formulario) ya estaba en el acta de otra mesa u otra corporación | Acta copiada o reutilizada: el detalle dice cuál es la otra mesa; revisa las dos |
+| `QR_CAMBIA_EN_MESA` | Crítica | Otra foto o versión de la misma mesa y corporación trae un formulario distinto | Posible sustitución del formulario: pide las dos copias físicas |
+| `FOTO_DUPLICADA` | Crítica | La foto es idéntica (o casi, aunque reescalada) a la de otra mesa | Foto reutilizada: no valides hasta hablar con el testigo |
+| `FOTO_EDITADA` | Advertencia | El EXIF dice que la foto pasó por un editor (Photoshop, Snapseed, etc.) | Revisa la foto con cuidado; no prueba fraude por sí sola |
+| `FOTO_FUERA_DE_JORNADA` | Advertencia | La foto se tomó fuera del día de la elección (00:00 a 06:00 del día siguiente) | Pregunta al testigo; puede ser un reloj mal puesto |
+| `CAPTURA_LEJOS_DEL_PUESTO` | Advertencia | El GPS del envío está a más de 500 m del puesto | Puede ser que enviara después de salir; confirma con el testigo |
+| `E14_NO_COINCIDE_OFICIAL` | Crítica | El QR de la foto no es el del formulario que la Registraduría publicó para esa mesa | La foto no es del formulario oficial: reclamación |
+| `VOTOS_DIFIEREN_PUBLICACION` | Crítica | Los votos digitados no coinciden con el E-14 publicado (leído con IA) | Verifica contra el PDF oficial; si es real, hay alteración entre la mesa y la publicación: insumo para reclamación |
+
+Las alertas críticas pasan el acta a **OBSERVADA**. Se resuelven igual que las demás (nota obligatoria).
+
+**Qué NO prueba.** El QR es una firma de la Registraduría que **no se puede verificar** sin su clave: el sistema detecta formatos inválidos, reutilización y sustitución de formularios, no certifica criptográficamente que el QR sea auténtico. La **originalidad se confirma cotejando con el E-14 publicado** (sección 2.9). Las fotos que la PWA recomprime pierden el EXIF: `FOTO_EDITADA` y `FOTO_FUERA_DE_JORNADA` solo saltan con fotos que llegan con EXIF (por ejemplo, las subidas por coordinación).
+
 ### 2.6 Lectura automática con IA
 
 - Es un **segundo lector**: compara la foto con lo digitado. **No reemplaza la validación humana.**
@@ -213,13 +234,27 @@ Rol requerido: `juridico` (también `coordinador` y `administrador`). El abogado
 
 ---
 
+### 2.9 Importar y cotejar los E-14 publicados por la Registraduría
+
+La noche de las elecciones la Registraduría publica los E-14 en PDF (copia de divulgación). Con los PDF descargados en una carpeta (se conservan los nombres originales, p. ej. `E14_GOB_X_40_001_001_01_001_X_XXX.pdf`: corporación, departamento, municipio, zona, puesto y mesa, con códigos de la Registraduría), **la DIVIPOL ya debe estar importada**:
+
+```bash
+php scripts/cotejar-e14-oficial.php --directorio="RUTA/divulgacion/GOB"            # solo el QR: sin costo
+php scripts/cotejar-e14-oficial.php --directorio="RUTA/divulgacion/ALC" --corporacion=ALC --leer-ia --confirmar-costo
+```
+
+- Sin `--leer-ia` solo se lee el QR y se compara la **huella del formulario** con la de las fotos de los testigos (`E14_NO_COINCIDE_OFICIAL`). No tiene costo.
+- Con `--leer-ia --confirmar-costo` se leen además los votos del PDF oficial con el lector de IA (**cuesta una llamada por PDF**; `--leer-ia` solo no hace nada) y se comparan casilla a casilla con lo digitado (`VOTOS_DIFIEREN_PUBLICACION`). La lectura es de IA: confirma siempre contra el PDF.
+- Es idempotente: se puede repetir (por ejemplo, al llegar nuevos PDF). Un PDF ya leído no se vuelve a leer con IA. Las actas que lleguen **después** de importar el oficial también se cotejan solas.
+- Un PDF cuya imagen no se puede extraer se informa y se omite; los códigos que no existan en la base se cuentan como "mesa_no_encontrada".
+
 ## Parte 3: Administrador de la instalación
 
 ### 3.1 Checklist del día anterior
 
 - [ ] Backup completo (base de datos y carpeta de actas) **y prueba de restauración** (ver `DESPLIEGUE-VPS.md`).
 - [ ] Snapshot del VPS. Si se planificó, subir el plan de CPU y RAM para la jornada.
-- [ ] Workers activos con reinicio automático en las tres colas (`plataforma-worker@mensajes`, `plataforma-worker@importaciones` y `plataforma-worker@ia-1`...`ia-N`; equivalen a `scripts/worker.php --cola=mensajes|importaciones|ia`).
+- [ ] Workers activos con reinicio automático en las tres colas (`plataforma-worker@mensajes`, `plataforma-worker@importaciones`, `plataforma-worker@autenticidad` y `plataforma-worker@ia-1`...`ia-N`; equivalen a `scripts/worker.php --cola=mensajes|importaciones|autenticidad|ia`).
 - [ ] Si se usa la IA:
   - `ANTHROPIC_E14_HABILITADA=true`.
   - Clave cargada en `.env`.

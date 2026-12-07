@@ -1005,6 +1005,43 @@
         });
     }
 
+    /*
+     * Aviso inmediato de autenticidad (solo en el formulario del acta): el E-14
+     * trae un QR en la esquina superior izquierda. Si el navegador sabe leer QR
+     * (BarcodeDetector) y ninguna foto lo muestra, se avisa sin bloquear el envio.
+     */
+    var revisarQrActa = false;
+
+    /** true/false si se vio o no el QR en la foto original; null si el navegador no puede comprobarlo. */
+    function detectarQr(archivo) {
+        if (!revisarQrActa || !('BarcodeDetector' in window) || !window.createImageBitmap) {
+            return Promise.resolve(null);
+        }
+
+        return Promise.resolve().then(function () {
+            var detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+
+            return window.createImageBitmap(archivo).then(function (bitmap) {
+                var cerrar = function () {
+                    if (bitmap.close) {
+                        bitmap.close();
+                    }
+                };
+
+                return detector.detect(bitmap).then(function (codigos) {
+                    cerrar();
+
+                    return codigos.length > 0;
+                }, function (error) {
+                    cerrar();
+                    throw error;
+                });
+            });
+        }).catch(function () {
+            return null;
+        });
+    }
+
     /** Comprime y agrega las fotos elegidas, de una en una para no disparar la memoria. */
     function agregarArchivos(archivos) {
         var problemas = [];
@@ -1035,7 +1072,13 @@
                     return null;
                 }
 
-                return comprimirImagen(archivo).then(function (blob) {
+                var tieneQr = null;
+
+                return detectarQr(archivo).then(function (visto) {
+                    tieneQr = visto;
+
+                    return comprimirImagen(archivo);
+                }).then(function (blob) {
                     if (blob.size > Cola.MAX_BYTES_IMAGEN) {
                         problemas.push('"' + archivo.name + '" pesa mas de 10 MB aun comprimida y no se agrego.');
 
@@ -1043,7 +1086,7 @@
                     }
 
                     secuenciaFoto += 1;
-                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob) });
+                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob), qr: tieneQr });
                 }).catch(function () {
                     problemas.push('No se pudo leer "' + archivo.name + '".');
                 });
@@ -1053,6 +1096,12 @@
                 problemas.push('Maximo ' + Cola.MAX_IMAGENES + ' fotos por acta: se ignoraron ' + sobrantes + '.');
             }
 
+            if (revisarQrActa && fotos.length > 0 && fotos.every(function (foto) {
+                return foto.qr === false;
+            })) {
+                problemas.push('No se ve el codigo QR del acta: toma la foto completa y nitida, con la esquina superior izquierda visible. Puedes enviarla igual.');
+            }
+
             mensajeFotos(problemas.join(' '));
             pintarFotos();
         });
@@ -1060,6 +1109,8 @@
 
     /** Conecta la captura de fotos (miniaturas, quitar, camara y galeria) a un formulario. */
     function iniciarFotos(formulario) {
+    revisarQrActa = formulario.hasAttribute('data-form-acta');
+
     /* Fotos: miniaturas, quitar y entradas de camara y galeria. */
     pintarFotos();
 
@@ -1632,13 +1683,35 @@
         iniciarFotos(formulario);
 
         /* Lo que el testigo ya reporto: del servidor (con red) y lo pendiente de enviar (cola). */
-        function itemNovedad(titulo, detalle, etiqueta, color) {
+        function itemNovedad(titulo, detalle, etiqueta, color, accion) {
             return '<li class="border-b border-gray-100 px-4 py-3">'
                 + '<div class="flex items-start justify-between gap-3"><div>'
                 + '<p class="text-sm font-medium text-gray-900">' + escapar(titulo) + '</p>'
                 + '<p class="text-xs text-gray-500">' + escapar(detalle) + '</p></div>'
                 + '<span class="whitespace-nowrap rounded-full px-2 py-0.5 text-xs ' + color + '">' + escapar(etiqueta) + '</span>'
-                + '</div></li>';
+                + '</div>' + (accion || '') + '</li>';
+        }
+
+        /** Boton "Adjuntar foto" de una novedad ya enviada (hasta 5 fotos en total). */
+        function botonAdjuntar(ruta, id, fotos) {
+            var cantidad = Number(fotos) || 0;
+
+            if (cantidad >= Cola.MAX_IMAGENES) {
+                return '';
+            }
+
+            return '<button type="button" data-adjuntar-foto data-adjuntar-ruta="' + escapar(ruta) + '" data-adjuntar-id="' + Number(id) + '"'
+                + ' class="mt-2 rounded-lg border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50">'
+                + 'Adjuntar foto (' + cantidad + ' de ' + Cola.MAX_IMAGENES + ')</button>';
+        }
+
+        function avisoNovedades(texto) {
+            var nodo = document.querySelector('[data-novedades-estado]');
+
+            if (nodo) {
+                nodo.textContent = texto;
+                nodo.classList.toggle('hidden', !texto);
+            }
         }
 
         function fechaCorta(valor) {
@@ -1647,7 +1720,10 @@
             return isNaN(fecha.getTime()) ? '' : fecha.toLocaleString('es-CO');
         }
 
+        var ultimasActas = [];
+
         function pintarNovedades(actas) {
+            ultimasActas = actas || [];
             var lista = document.querySelector('[data-novedades-lista]');
             var estado = document.querySelector('[data-novedades-estado]');
 
@@ -1704,7 +1780,8 @@
                         'Incidencia - ' + i.tipo_etiqueta,
                         (i.mesa_numero ? 'Mesa ' + i.mesa_numero + ' - ' : '') + i.puesto + ' - ' + fechaCorta(i.created_at),
                         ESTADOS_INCIDENCIA[i.estado] || i.estado,
-                        i.estado === 'resuelta' ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800'
+                        i.estado === 'resuelta' ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800',
+                        botonAdjuntar('incidencias', i.id, i.fotos)
                     ) });
                 });
 
@@ -1713,7 +1790,8 @@
                         'Reclamacion - ' + r.causal_etiqueta,
                         'Mesa ' + r.mesa_numero + ' - ' + (RESPUESTAS_JURADO[r.respuesta_jurado] || '') + ' - ' + fechaCorta(r.created_at),
                         ESTADOS_RECLAMACION[r.estado] || r.estado,
-                        r.estado === 'cerrada' ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800'
+                        r.estado === 'cerrada' ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800',
+                        botonAdjuntar('reclamaciones', r.id, r.fotos)
                     ) });
                 });
 
@@ -1732,6 +1810,66 @@
         }
 
         repintarNovedades = pintarNovedades;
+
+        /* Adjuntar una foto a una novedad ya enviada: necesita red (no pasa por la cola). */
+        var destinoAdjunto = null;
+        var listaNovedades = document.querySelector('[data-novedades-lista]');
+        var entradaAdjunto = document.querySelector('[data-adjuntar-entrada]');
+
+        if (listaNovedades && entradaAdjunto) {
+            listaNovedades.addEventListener('click', function (evento) {
+                var boton = evento.target.closest('[data-adjuntar-foto]');
+
+                if (!boton) {
+                    return;
+                }
+
+                if (!navigator.onLine) {
+                    avisoNovedades('Necesitas conexion para adjuntar una foto.');
+
+                    return;
+                }
+
+                destinoAdjunto = {
+                    ruta: boton.getAttribute('data-adjuntar-ruta'),
+                    id: boton.getAttribute('data-adjuntar-id'),
+                    boton: boton
+                };
+                entradaAdjunto.click();
+            });
+
+            entradaAdjunto.addEventListener('change', function () {
+                var archivo = entradaAdjunto.files && entradaAdjunto.files[0];
+                var destino = destinoAdjunto;
+
+                entradaAdjunto.value = '';
+                destinoAdjunto = null;
+
+                if (!archivo || !destino) {
+                    return;
+                }
+
+                destino.boton.disabled = true;
+                avisoNovedades('Adjuntando la foto...');
+
+                comprimirImagen(archivo).then(blobADataUrl).then(function (url) {
+                    return api.pedir('POST', '/api/testigos/' + destino.ruta + '/' + destino.id + '/evidencias', { imagenes: [url] });
+                }).then(function (respuesta) {
+                    if (respuesta.ok) {
+                        avisoNovedades('');
+                        pintarNovedades(ultimasActas);
+
+                        return;
+                    }
+
+                    destino.boton.disabled = false;
+                    avisoNovedades((respuesta.datos && respuesta.datos.message) || 'No se pudo adjuntar la foto.');
+                }).catch(function () {
+                    destino.boton.disabled = false;
+                    avisoNovedades('No se pudo adjuntar la foto. Intentalo de nuevo con red.');
+                });
+            });
+        }
 
         /* Envio. */
         formulario.addEventListener('submit', function (evento) {

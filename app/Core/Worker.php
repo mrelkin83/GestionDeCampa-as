@@ -7,6 +7,8 @@ namespace App\Core;
 use App\Models\Mensaje;
 use App\Models\PrecountRecord;
 use App\Services\AgregadosService;
+use App\Services\Autenticidad\AutenticidadService;
+use App\Services\Autenticidad\CotejoOficialService;
 use App\Services\DivipolImportService;
 use App\Services\E14\LecturaActaService;
 use App\Services\MensajeriaService;
@@ -46,7 +48,8 @@ final class Worker
         private readonly AgregadosService $agregados = new AgregadosService(),
         private readonly LecturaActaService $lecturaActas = new LecturaActaService(),
         private readonly DivipolImportService $divipol = new DivipolImportService(),
-        private readonly TestigoImportService $testigosImport = new TestigoImportService()
+        private readonly TestigoImportService $testigosImport = new TestigoImportService(),
+        private readonly AutenticidadService $autenticidad = new AutenticidadService()
     ) {
     }
 
@@ -150,6 +153,8 @@ final class Worker
             'preconteo:leer-acta' => $this->leerActa($datos, $intento),
             'divipol:importar' => $this->importarDivipol($datos, $intento),
             'testigos:importar' => $this->importarTestigos($datos, $intento),
+            AutenticidadService::TRABAJO => $this->autenticidad->procesar((int) ($datos['evidence_id'] ?? 0)),
+            AutenticidadService::TRABAJO_COTEJO => $this->cotejarActa($datos),
             default => throw new \RuntimeException("Tipo de trabajo desconocido: {$tipo}"),
         };
     }
@@ -166,6 +171,24 @@ final class Worker
         }
 
         $this->mensajeria->entregar($mensaje);
+    }
+
+    /**
+     * Coteja un acta con el E-14 oficial publicado (cola `autenticidad`). El
+     * cotejo de votos no depende de las fotos, por eso es un trabajo aparte.
+     *
+     * @param array<string, mixed> $datos
+     */
+    private function cotejarActa(array $datos): void
+    {
+        $record = PrecountRecord::find((int) ($datos['record_id'] ?? 0));
+
+        if ($record === null) {
+            return;
+        }
+
+        (new CotejoOficialService())->cotejarActa($record);
+        $this->autenticidad->evaluarActa($record);
     }
 
     /** @param array<string, mixed> $datos */

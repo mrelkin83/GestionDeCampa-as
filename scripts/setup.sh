@@ -242,7 +242,7 @@ if [[ "${HAY_COMPOSER}" -eq 1 ]]; then
     fi
 else
     info "Composer no esta instalado. La aplicacion arranca igual; sin vendor/"
-    info "solo dejan de funcionar los reportes en PDF y Excel."
+    info "solo dejan de funcionar los reportes en PDF y Excel y la lectura del QR del E-14 (autenticidad)."
 fi
 
 # ---------------------------------------------------------------------
@@ -383,7 +383,7 @@ Siguientes pasos (guia completa: docs/DESPLIEGUE-VPS.md):
   2. PHP-FPM:      deploy/php-fpm/plataforma.conf y deploy/php-fpm/opcache.ini
   3. HTTPS:        certbot certonly --webroot -w /var/www/certbot -d SU.DOMINIO
   4. Trabajadores: cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
-                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@ia-1
+                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad plataforma-worker@ia-1
   5. Cron:         cp deploy/cron/plataforma /etc/cron.d/plataforma
   6. Logrotate:    cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
   7. Backups:      bash scripts/backup.sh   (compruebe una restauracion de prueba)

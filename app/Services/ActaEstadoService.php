@@ -69,6 +69,49 @@ final class ActaEstadoService
         return $consulta->exists();
     }
 
+    /**
+     * Pasa un acta a OBSERVADA por una alerta critica automatica (autenticidad
+     * del E-14, cotejo con la publicacion), salvo que ya este VALIDADA o
+     * REEMPLAZADA: un acta validada nunca cambia de estado sola, solo recibe la
+     * alerta. La mesa solo se toca si esta acta es la vigente y la mesa no tiene
+     * otra version VALIDADA. Misma regla que aplica la lectura de IA.
+     *
+     * @return bool true si el acta quedo (o ya estaba) OBSERVADA
+     */
+    public function observarPorAlerta(PrecountRecord $record): bool
+    {
+        $record = PrecountRecord::find((int) $record->getKey()) ?? $record;
+        $actual = $record->getAttribute('estado');
+
+        if (in_array($actual, [PrecountRecord::ESTADO_VALIDADA, PrecountRecord::ESTADO_REEMPLAZADA], true)) {
+            return false;
+        }
+
+        $mesaId = (int) $record->getAttribute('polling_table_id');
+        $cargoId = (int) $record->getAttribute('election_position_id');
+
+        if ($actual !== PrecountRecord::ESTADO_OBSERVADA) {
+            $record->update(['estado' => PrecountRecord::ESTADO_OBSERVADA]);
+        }
+
+        if ($this->tieneValidada($mesaId, $cargoId, (int) $record->getKey())) {
+            return true;
+        }
+
+        $estadoMesa = MesaCargoStatus::where('mesa_cargo_status.mesa_id', '=', $mesaId)
+            ->where('mesa_cargo_status.cargo_id', '=', $cargoId)
+            ->first();
+
+        $esVigente = !$estadoMesa instanceof MesaCargoStatus
+            || (int) $estadoMesa->getAttribute('precount_record_id') === (int) $record->getKey();
+
+        if ($esVigente) {
+            $this->marcarMesa($mesaId, $cargoId, PrecountRecord::ESTADO_OBSERVADA, (int) $record->getKey(), false);
+        }
+
+        return true;
+    }
+
     /** ¿Es la version mas reciente de su mesa y cargo? Las anteriores no se pueden validar. */
     public function esVersionVigente(PrecountRecord $record): bool
     {

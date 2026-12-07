@@ -466,6 +466,53 @@ Plan original: tabla `incidencias_mesa` con foto y GPS, pantalla en la PWA y ale
 
 ---
 
+## Fase G5 — autenticidad del E-14
+
+**Objetivo.** Detectar anomalías y verificar la autenticidad y originalidad del E-14 en el preconteo: que el formulario sea de esa mesa y corporación, que no se haya reutilizado ni sustituido, y que coincida con lo que la Registraduría publicó.
+
+### Hechos verificados (50 mesas reales de Arauca 2023, dos copias físicas por mesa)
+
+- El QR del E-14 es el **base64 de exactamente 32 bytes opacos** (cifrado/firma de la Registraduría): no se puede descifrar ni es un hash de los códigos impresos.
+- Los **16 primeros bytes son idénticos en las dos copias físicas** (delegados/divulgación y claveros/escrutinio) de la misma mesa y corporación (50 de 50); los 16 últimos cambian por copia. Por eso `huella_formulario` = hex de los 16 primeros bytes identifica el formulario de una mesa y corporación; `huella_copia` (los 16 últimos), la copia física.
+- Código de barras Code39 (arriba, con su número impreso): `7` + dígito de corporación (1 = gobernación, 3 = alcaldía; otros desconocidos) + 6 dígitos de serial + dígito de copia (1 = claveros, 2 = delegados) + `010102`. El serial **no** corresponde a la posición de la mesa en la DIVIPOL: no sirve para validar la mesa. **Pendiente:** la librería de QR no lee Code39 y no se implementó un lector; `codigo_barras` queda en `null` (la IA podría leer el número impreso más adelante).
+- Decodificación en PHP puro con `khanamiryan/qrcode-detector-decoder` (MIT, sobre GD): directo 6/50; recortando la esquina superior izquierda (35 % del ancho x 16 % del alto) y escalando x2, luego x3, luego recorte 40 % x 20 % x1, 49/50 (~1,4 s por imagen en la prueba de concepto). Para fotos de celular con perspectiva se añade la imagen completa reducida a 1.600 px en las cuatro orientaciones. Con `CodigosE14Service` sobre las 100 actas reales de prueba (`tests/fixtures/e14` y `e14-control`): **100/100 con QR válido**, ~1,2 s por imagen en promedio (95 con el recorte x2, 4 con el recorte 40 % x1 y 1 con la imagen completa girada 90 grados). De los 39 PDF de GOB/001/01/01, 38 se decodificaron; en uno el extractor de imágenes falla (`stream Flate corrupto`, limitación de `ActaPdfImagen`).
+
+### Flujo
+
+1. Al guardar las fotos de un acta (`PrecountController::storeActa`, fuera de la transacción y con `try/catch` como la lectura de IA), se encolan en la cola **`autenticidad`** un trabajo `autenticidad:procesar` por foto y uno `autenticidad:cotejar` por acta. La lectura de IA y la autenticidad son independientes.
+2. `AutenticidadService::procesar`: lee el QR (`CodigosE14Service`), calcula la huella perceptual (dHash), lee el EXIF (`exif_read_data`), calcula la distancia del GPS enviado con el acta al puesto (haversine) y guarda una fila en `acta_autenticidad` (UNIQUE por evidencia, idempotente). Después genera las alertas.
+3. `CotejoOficialService`: compara con la tabla `e14_oficiales` (los E-14 publicados importados con `scripts/cotejar-e14-oficial.php`), al importar y cuando llega un acta nueva.
+4. Las alertas críticas pasan el acta a OBSERVADA con `ActaEstadoService::observarPorAlerta` (misma regla que la lectura de IA: un acta VALIDADA no cambia de estado sola). **Una alerta por acta y tipo** (`AlertaActa`): repetir el análisis no las duplica ni reabre las resueltas.
+5. Las alertas de autenticidad (`PrecountValidation::TIPOS_AUTENTICIDAD`) no son de IA, pero se ocultan igual que estas al público y al testigo (`TIPOS_RESERVADOS`, usado por `sqlSinIa()`).
+6. En la PWA, al elegir la foto del acta, si el navegador tiene `BarcodeDetector` y ninguna foto muestra el QR, se avisa sin bloquear el envío. El EXIF se pierde cuando la PWA recomprime la foto; los chequeos de EXIF aplican a las fotos que llegan con él.
+
+### Alertas
+
+| Tipo | Gravedad | Regla |
+|---|---|---|
+| `QR_NO_DETECTADO` | WARNING | Todas las fotos analizadas, ninguna con QR |
+| `QR_INVALIDO` | CRITICAL | Hay QR, no es base64 de 32 bytes, y ninguna otra foto del acta tiene uno válido |
+| `QR_DUPLICADO_OTRA_MESA` | CRITICAL | La misma `huella_formulario` en un acta de otra mesa u otro cargo, o en el E-14 publicado de otra mesa |
+| `QR_CAMBIA_EN_MESA` | CRITICAL | Otra foto del mismo cargo y mesa con `huella_formulario` distinta |
+| `FOTO_DUPLICADA` | CRITICAL | SHA-256 idéntico, o huella perceptual a `autenticidad.hamming_max` bits o menos (8 de 256), en otra mesa |
+| `FOTO_EDITADA` | WARNING | EXIF `Software` contiene un editor de `autenticidad.editores` (configurable por `AUTENTICIDAD_EDITORES`) |
+| `FOTO_FUERA_DE_JORNADA` | WARNING | EXIF fuera de [día de la elección 00:00, día siguiente 06:00] |
+| `CAPTURA_LEJOS_DEL_PUESTO` | WARNING | GPS del envío a más de 500 m del puesto (`AUTENTICIDAD_DISTANCIA_MAX_M`) |
+| `E14_NO_COINCIDE_OFICIAL` | CRITICAL | La huella de la foto difiere de la del E-14 publicado para la mesa y corporación |
+| `VOTOS_DIFIEREN_PUBLICACION` | CRITICAL | Los votos digitados vigentes difieren casilla a casilla de los votos leídos con IA del E-14 publicado |
+
+### Desviaciones y decisiones
+
+- **dHash de 256 bits (16x16), no de 64.** Con 8x8 las actas reales son casi todo tabla blanca: 517 de 4.950 pares de actas distintas quedaban a 4 bits o menos (falsos positivos masivos). Con 16x16 la distancia mínima entre actas distintas fue 16; la misma foto reescalada queda a pocos bits. `acta_autenticidad.phash` es `CHAR(64)` y el umbral por defecto, 8 bits.
+- **Cobertura del cotejo:** solo gobernación (`GOB`) y alcaldía (`ALC`), que son las corporaciones con QR verificado; los demás cargos devuelven `no_aplica`.
+- **Dependencia nueva:** `khanamiryan/qrcode-detector-decoder` (excepción registrada en `docs/DISENO-MAESTRO.md`). Sin `vendor/` la aplicación arranca y esas fotos no cuentan como "sin QR".
+- **`ActaEstadoService::observarPorAlerta`** es público y replica `LecturaActaService::observar` (privado): quedó sin tocar el servicio de D3; conviene que `LecturaActaService` lo use cuando D3 termine.
+- **Adjuntar fotos a una novedad (pendiente de la Fase E):** `POST /api/testigos/incidencias/{id}/evidencias` y `/reclamaciones/{id}/evidencias`, solo el autor, máximo 5 en total, idempotente por SHA-256 de la foto, con auditoría; botón "Adjuntar foto" en "Mis novedades" de la PWA (requiere red).
+
+### Límite honesto
+
+**Sin la clave de la Registraduría no se puede certificar criptográficamente un QR.** Esta fase detecta formatos inválidos, reutilización de formularios y fotos, sustitución en la misma mesa, ediciones evidentes y fotos tomadas lejos del puesto o fuera de jornada. Un falsificador que copie un QR real de otra mesa se detecta; uno que reutilice el QR **de la propia mesa** en un formulario alterado solo se descubre **cotejando con el E-14 publicado** (huella y votos). La originalidad se confirma con ese cotejo, y la lectura de votos del oficial es de IA, por lo que toda discrepancia debe verificarse contra el PDF antes de reclamar.
+
 ## Fase C-electoral – Implementado / desviaciones
 
 Tres trabajos: la semilla de municipios DANE, la gestión de elecciones, cargos y candidatos, y dos perfiles nuevos del importador DIVIPOL.

@@ -39,6 +39,39 @@ $this->section('content');
     <?php endif; ?>
 </div>
 
+<?php $aut = $datos['autenticidad'] ?? ['fotos' => [], 'oficial' => null]; ?>
+<?php if ($aut['fotos'] !== [] || $aut['oficial'] !== null): ?>
+    <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4" data-autenticidad>
+        <h2 class="mb-2 text-sm font-semibold text-gray-900">Autenticidad</h2>
+        <ul class="space-y-1 text-sm text-gray-700">
+            <?php foreach ($aut['fotos'] as $i => $f): ?>
+                <li>
+                    <span class="font-medium">Foto <?= (int) $i + 1 ?>:</span>
+                    <?php if ($f['estado'] === 'fallida'): ?>
+                        no se pudo analizar<?= !empty($f['error']) ? ' (' . $this->e($f['error']) . ')' : '' ?>.
+                    <?php elseif ($f['estado'] === 'pendiente'): ?>
+                        análisis pendiente.
+                    <?php else: ?>
+                        QR <?= $f['qr_valido'] ? 'válido, formulario ' . $this->e((string) $f['huella_formulario']) . '…' : ($f['qr_texto'] !== null ? 'NO oficial' : 'no detectado') ?>
+                        · EXIF <?= $f['exif_fecha'] !== null || $f['exif_modelo'] !== null || $f['exif_software'] !== null
+                            ? $this->e(trim(($f['exif_fecha'] ?? '') . ' ' . ($f['exif_modelo'] ?? '') . ' ' . ($f['exif_software'] !== null ? '(' . $f['exif_software'] . ')' : '')))
+                            : 'no disponible' ?>
+                        · Distancia al puesto <?= $f['distancia_puesto_m'] !== null ? number_format((int) $f['distancia_puesto_m'], 0, ',', '.') . ' m' : 'sin dato' ?>
+                        · Cotejo <?= $this->e(['coincide' => 'coincide con la publicación', 'difiere' => 'DIFIERE de la publicación', 'sin_oficial' => 'sin dato oficial comparable'][(string) $f['cotejo_estado']] ?? 'sin E-14 oficial importado') ?>
+                    <?php endif; ?>
+                </li>
+            <?php endforeach; ?>
+        </ul>
+        <?php if ($aut['oficial'] !== null): ?>
+            <p class="mt-2 text-xs text-gray-500">
+                E-14 oficial importado (<?= $this->e($aut['oficial']['corporacion']) ?>, <?= $this->e($aut['oficial']['archivo']) ?>)
+                <?= $aut['oficial']['huella_formulario'] !== null ? '· formulario ' . $this->e((string) $aut['oficial']['huella_formulario']) . '…' : '' ?>
+                · votos <?= $aut['oficial']['votos_leidos'] ? 'leídos con IA' : 'sin leer' ?>.
+            </p>
+        <?php endif; ?>
+    </section>
+<?php endif; ?>
+
 <?php if ($datos['alertas'] !== []): ?>
     <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4" data-alertas data-csrf="<?= $this->e($csrf) ?>">
         <h2 class="mb-2 text-sm font-semibold text-gray-900">Alertas del acta</h2>

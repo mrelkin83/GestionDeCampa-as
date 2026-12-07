@@ -149,5 +149,6 @@ $campo = 'mt-1 block w-full rounded-lg border border-gray-300 px-3 py-3 text-bas
     <ul data-novedades-lista class="overflow-hidden rounded-xl border border-gray-200 bg-white">
         <li class="px-4 py-6 text-center text-sm text-gray-500">Cargando...</li>
     </ul>
+    <input type="file" accept="image/*" capture="environment" data-adjuntar-entrada class="hidden">
 </section>
 <?php $this->endSection(); ?>

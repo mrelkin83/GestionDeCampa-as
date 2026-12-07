@@ -310,6 +310,96 @@ final class NovedadService
         return ['registro' => $this->reclamacion($id), 'creada' => true, 'imagenes_rechazadas' => $rechazadas];
     }
 
+    /**
+     * Adjunta fotos a una incidencia o reclamacion que el usuario ya registro
+     * (las fotos que no pudo tomar al crearla). Solo su autor; maximo
+     * NovedadImagenService::MAX_IMAGENES en total. Una foto que ya estaba
+     * adjunta (mismo SHA-256) no se duplica, de modo que reenviar es inocuo.
+     *
+     * @param 'incidencia'|'reclamacion' $entidad
+     * @param list<mixed> $imagenes base64 o data URL
+     * @return array{adjuntadas: int, repetidas: int, rechazadas: int, excedidas: int, total: int}
+     */
+    public function adjuntarEvidencias(string $entidad, int $id, Model $usuario, array $imagenes): array
+    {
+        [$tabla, $columnaAutor] = $entidad === 'incidencia'
+            ? ['incidencias_mesa', 'reportado_por']
+            : ['reclamaciones_mesa', 'presentada_por'];
+        $db = Database::connection();
+        $fila = $db->selectOne("SELECT `{$columnaAutor}` AS autor FROM `{$tabla}` WHERE `id` = ?", [$id]);
+
+        if ($fila === null) {
+            throw new HttpException('La novedad no existe', 404);
+        }
+
+        $usuarioId = (int) $usuario->getKey();
+
+        // Solo el autor: ni coordinacion ni otro testigo agregan pruebas a lo que reporto otro.
+        if ((int) $fila['autor'] !== $usuarioId) {
+            throw new HttpException('Solo quien registró la novedad puede adjuntarle fotos', 403);
+        }
+
+        $imagenes = array_values(array_filter($imagenes, 'is_string'));
+
+        if ($imagenes === []) {
+            throw new ValidationException(['imagenes' => ['Envíe al menos una foto.']]);
+        }
+
+        $actuales = (int) ($db->selectOne(
+            'SELECT COUNT(*) AS n FROM `novedad_evidencias` WHERE `entidad` = ? AND `entidad_id` = ?',
+            [$entidad, $id]
+        )['n'] ?? 0);
+
+        if ($actuales >= NovedadImagenService::MAX_IMAGENES) {
+            throw new ValidationException(['imagenes' => ['La novedad ya tiene el máximo de ' . NovedadImagenService::MAX_IMAGENES . ' fotos.']]);
+        }
+
+        $existentes = array_column($db->select(
+            'SELECT `sha256` FROM `novedad_evidencias` WHERE `entidad` = ? AND `entidad_id` = ?',
+            [$entidad, $id]
+        ), 'sha256');
+        $validador = new ActaImagenService();
+        $adjuntadas = $repetidas = $rechazadas = $excedidas = 0;
+
+        foreach ($imagenes as $imagen) {
+            $crudo = $validador->decodificar($imagen);
+
+            if ($crudo !== null && in_array(hash('sha256', $crudo), $existentes, true)) {
+                ++$repetidas;
+
+                continue;
+            }
+
+            if ($actuales + $adjuntadas >= NovedadImagenService::MAX_IMAGENES) {
+                ++$excedidas;
+
+                continue;
+            }
+
+            $guardada = $this->imagenes->guardar($entidad, $id, $imagen, $usuarioId);
+
+            if ($guardada === null) {
+                ++$rechazadas;
+
+                continue;
+            }
+
+            $existentes[] = $guardada['sha256'];
+            ++$adjuntadas;
+        }
+
+        if ($adjuntadas > 0) {
+            Auditoria::registrar($entidad . '.adjuntar', $entidad, $id, [
+                'fotos_nuevas' => $adjuntadas, 'total' => $actuales + $adjuntadas,
+            ], $usuario);
+        }
+
+        return [
+            'adjuntadas' => $adjuntadas, 'repetidas' => $repetidas, 'rechazadas' => $rechazadas,
+            'excedidas' => $excedidas, 'total' => $actuales + $adjuntadas,
+        ];
+    }
+
     // =================================================================
     // Consulta
     // =================================================================
