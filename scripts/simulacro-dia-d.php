@@ -205,6 +205,10 @@ try {
 
     // ---------------- Limpiar ----------------
     if ($tiene('limpiar')) {
+        if (EjecutorSimulacro::iaRestaurarPendiente()) {
+            decir('Ajustes de IA restaurados desde una corrida interrumpida.');
+        }
+
         $borrado = $sim->limpiar();
         decir('Borrado: ' . json_encode($borrado));
         $res = $sim->residuos();

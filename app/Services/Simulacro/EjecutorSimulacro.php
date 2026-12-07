@@ -425,8 +425,18 @@ final class EjecutorSimulacro
         $previo = ['ajustes' => [], 'config' => null, 'tabla' => true];
 
         try {
-            foreach ($db->select('SELECT `clave`, `valor` FROM `ajustes` WHERE `clave` IN (?, ?)', self::CLAVES_IA) as $f) {
-                $previo['ajustes'][$f['clave']] = $f['valor'];
+            // Si una corrida anterior se corto sin restaurar, el valor actual
+            // esta contaminado: el original verdadero quedo en el diario.
+            $diario = self::leerDiarioIa();
+
+            if ($diario !== null) {
+                $previo['ajustes'] = $diario;
+            } else {
+                foreach ($db->select('SELECT `clave`, `valor` FROM `ajustes` WHERE `clave` IN (?, ?)', self::CLAVES_IA) as $f) {
+                    $previo['ajustes'][$f['clave']] = $f['valor'];
+                }
+
+                self::escribirDiarioIa($previo['ajustes']);
             }
 
             foreach (['ia.e14_habilitada' => '1', 'ia.tope_diario_usd' => '0'] as $clave => $valor) {
@@ -450,7 +460,7 @@ final class EjecutorSimulacro
     }
 
     /** @param array<string, mixed> $previo */
-    public function iaRestaurar(array $previo): void
+    public static function iaRestaurar(array $previo): void
     {
         $db = Database::connection();
 
@@ -462,10 +472,62 @@ final class EjecutorSimulacro
                     $db->affectingStatement('DELETE FROM `ajustes` WHERE `clave` = ?', [$clave]);
                 }
             }
+
+            @unlink(self::rutaDiarioIa());
         }
 
-        Config::set('services.anthropic.e14_habilitada', $previo['config'][0]);
-        Config::set('services.anthropic.e14_presupuesto_usd_dia', $previo['config'][1]);
+        if (is_array($previo['config'] ?? null)) {
+            Config::set('services.anthropic.e14_habilitada', $previo['config'][0]);
+            Config::set('services.anthropic.e14_presupuesto_usd_dia', $previo['config'][1]);
+        }
+    }
+
+    /**
+     * Restaura los ajustes de IA de una corrida que se corto (sin finally).
+     * Lo llama --limpiar. Devuelve true si habia algo pendiente.
+     */
+    public static function iaRestaurarPendiente(): bool
+    {
+        $diario = self::leerDiarioIa();
+
+        if ($diario === null) {
+            return false;
+        }
+
+        self::iaRestaurar(['ajustes' => $diario, 'config' => null, 'tabla' => true]);
+
+        return true;
+    }
+
+    private static function rutaDiarioIa(): string
+    {
+        return dirname(__DIR__, 3) . '/storage/simulacro/ia-previo.json';
+    }
+
+    /** @return array<string, string>|null */
+    private static function leerDiarioIa(): ?array
+    {
+        $ruta = self::rutaDiarioIa();
+
+        if (!is_file($ruta)) {
+            return null;
+        }
+
+        $datos = json_decode((string) file_get_contents($ruta), true);
+
+        return is_array($datos) ? $datos : null;
+    }
+
+    /** @param array<string, string> $ajustes */
+    private static function escribirDiarioIa(array $ajustes): void
+    {
+        $ruta = self::rutaDiarioIa();
+
+        if (!is_dir(dirname($ruta))) {
+            mkdir(dirname($ruta), 0775, true);
+        }
+
+        file_put_contents($ruta, json_encode($ajustes, JSON_FORCE_OBJECT));
     }
 
     /**
