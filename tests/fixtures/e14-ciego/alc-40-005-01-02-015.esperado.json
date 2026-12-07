@@ -1,0 +1,64 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Tame",
+    "zona": "01",
+    "puesto": "ESCUELA SAN ANTONIO",
+    "mesa": "015",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Tame"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "GUSTAVO ESTEBAN DIAZ PINZON"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "FARLEY NADIR SANCHEZ PINTO"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JOSE ALI DOMINGUEZ MARTINEZ"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "WILLIAM CARDENAS GUTIERREZ"
+      },
+      {
+        "candidate_id": 5,
+        "numero_tarjeton": "05",
+        "partido": null,
+        "nombre": "MIGUEL ANGEL BASTOS MORALES"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 173,
+    "votos_urna": 173,
+    "votos_incinerados": 0,
+    "votos_blanco": 9,
+    "votos_nulos": 8,
+    "votos_no_marcados": 0
+  },
+  "resultados": {
+    "1": 22,
+    "2": 11,
+    "3": 39,
+    "4": 26,
+    "5": 58
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

@@ -1,0 +1,99 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Arauca",
+    "zona": "03",
+    "puesto": "COLEGIO SANTANDER PRIMARIA",
+    "mesa": "009",
+    "cargo": {
+      "id": 1,
+      "tipo": "gobernacion",
+      "nombre": "Gobernación de Arauca"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "MANUEL CALDERON SANCHEZ"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "MANUEL ALEXANDER PEREZ RUEDA"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JULIETH PAOLA JIMENEZ CARRERO"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "CLARA INES GODOY MERCHAN"
+      },
+      {
+        "candidate_id": 5,
+        "numero_tarjeton": "05",
+        "partido": null,
+        "nombre": "MIGUEL HERNAN HERNANDEZ SANCHEZ"
+      },
+      {
+        "candidate_id": 6,
+        "numero_tarjeton": "06",
+        "partido": null,
+        "nombre": "RENSON JESUS MARTINEZ PRADA"
+      },
+      {
+        "candidate_id": 7,
+        "numero_tarjeton": "07",
+        "partido": null,
+        "nombre": "ALBEIRO VANEGAS OSORIO"
+      },
+      {
+        "candidate_id": 8,
+        "numero_tarjeton": "08",
+        "partido": null,
+        "nombre": "NIXON BAREÑO MARTINEZ"
+      },
+      {
+        "candidate_id": 9,
+        "numero_tarjeton": "09",
+        "partido": null,
+        "nombre": "JUAN PABLO JIMENEZ CAMACHO"
+      },
+      {
+        "candidate_id": 10,
+        "numero_tarjeton": "10",
+        "partido": null,
+        "nombre": "IVAN DARIO GOMEZ GARCIA"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 151,
+    "votos_urna": 151,
+    "votos_incinerados": 0,
+    "votos_blanco": null,
+    "votos_nulos": null,
+    "votos_no_marcados": null
+  },
+  "resultados": {
+    "1": 5,
+    "2": 77,
+    "3": 2,
+    "4": 14,
+    "5": 2,
+    "6": 30,
+    "7": 0,
+    "8": 0,
+    "9": 0,
+    "10": null
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

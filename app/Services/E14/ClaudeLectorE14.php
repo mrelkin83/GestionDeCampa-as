@@ -39,6 +39,18 @@ final class ClaudeLectorE14 implements LectorE14
     /** Pixeles maximos (ancho x alto) que se aceptan antes de decodificar con GD (~40 MP). */
     public const PIXELES_MAXIMOS = 40_000_000;
 
+    /** Lado largo que la API realmente procesa (mayor se reduce a ~1568 px): tamano de la vista completa y tope de cada franja. */
+    public const LADO_API = 1568;
+
+    /** Alto objetivo (sin solapamiento) de cada franja del mosaico: un acta de ~2600 px da 3 franjas. */
+    public const FRANJA_PASO = 1000;
+
+    /** Solapamiento entre franjas contiguas, como fraccion del paso (para no partir una fila de casillas). */
+    public const FRANJA_SOLAPE = 0.08;
+
+    /** Maximo de franjas del mosaico (acota el costo en imagenes muy altas). */
+    public const FRANJAS_MAXIMAS = 5;
+
     public const MAX_TOKENS = 16000;
 
     public const BETA_FALLBACK = 'server-side-fallback-2026-07-01';
@@ -77,12 +89,13 @@ final class ClaudeLectorE14 implements LectorE14
     {
         $inicio = hrtime(true);
         $this->efectiva = null;
-        $jpeg = self::preprocesar(
+        $imagenes = self::preprocesarMosaico(
             $imagenBinaria,
             (int) $this->opcion('e14_lado_maximo', self::LADO_MAXIMO),
-            (int) $this->opcion('e14_calidad_jpeg', self::CALIDAD_JPEG)
+            (int) $this->opcion('e14_calidad_jpeg', self::CALIDAD_JPEG),
+            (bool) $this->opcion('e14_mosaico', true)
         );
-        $parametros = $this->construirParametros($jpeg, $contexto);
+        $parametros = $this->construirParametros($imagenes, $contexto);
 
         // Fuera del try: una clave que falta es un error definitivo, no de red.
         $cliente = $this->cliente();
@@ -153,11 +166,33 @@ final class ClaudeLectorE14 implements LectorE14
      * Arma los parametros de messages.create (nombres del SDK, en camelCase).
      * Es publico para poder verificar el request sin llamar a la red.
      *
+     * Con una sola imagen va igual que siempre. Con mosaico ($imagenes de 2 o
+     * mas: la vista completa primero y las franjas de arriba abajo) cada
+     * imagen va precedida de un texto que la identifica.
+     *
+     * @param string|list<string> $imagenes JPEG unico o lista [completa, franja 1..n]
      * @param array<string, mixed> $contexto
      * @return array<string, mixed>
      */
-    public function construirParametros(string $jpeg, array $contexto): array
+    public function construirParametros(string|array $imagenes, array $contexto): array
     {
+        $imagenes = is_string($imagenes) ? [$imagenes] : array_values($imagenes);
+        $contenido = [];
+
+        foreach ($imagenes as $i => $jpeg) {
+            if (count($imagenes) > 1) {
+                $contenido[] = ['type' => 'text', 'text' => self::etiquetaImagen($i, count($imagenes) - 1)];
+            }
+
+            $contenido[] = [
+                'type' => 'image',
+                // El SDK usa camelCase en PHP y lo serializa como media_type.
+                'source' => ['type' => 'base64', 'mediaType' => self::mimeReal($jpeg), 'data' => base64_encode($jpeg)],
+            ];
+        }
+
+        $contenido[] = ['type' => 'text', 'text' => self::textoContexto($contexto)];
+
         $candidatos = (array) ($contexto['candidatos'] ?? []);
         $ids = array_values(array_map(static fn (array $c): int => (int) $c['candidate_id'], $candidatos));
 
@@ -168,14 +203,7 @@ final class ClaudeLectorE14 implements LectorE14
             'system' => self::prompt(),
             'messages' => [[
                 'role' => 'user',
-                'content' => [
-                    [
-                        'type' => 'image',
-                        // El SDK usa camelCase en PHP y lo serializa como media_type.
-                        'source' => ['type' => 'base64', 'mediaType' => self::mimeReal($jpeg), 'data' => base64_encode($jpeg)],
-                    ],
-                    ['type' => 'text', 'text' => self::textoContexto($contexto)],
-                ],
+                'content' => $contenido,
             ]],
         ];
 
@@ -192,6 +220,27 @@ final class ClaudeLectorE14 implements LectorE14
         }
 
         return $parametros;
+    }
+
+    /**
+     * Texto previo a cada imagen del mosaico. $indice 0 = vista completa;
+     * 1..$franjas = franjas de arriba a abajo.
+     */
+    public static function etiquetaImagen(int $indice, int $franjas): string
+    {
+        if ($indice === 0) {
+            return 'Imagen 1: acta completa reducida (encabezado y estructura).';
+        }
+
+        $posicion = match (true) {
+            $franjas === 1 => 'unica',
+            $indice === 1 => 'superior',
+            $indice === $franjas => 'inferior',
+            $franjas === 3 => 'central',
+            default => 'intermedia ' . $indice . ' de ' . $franjas,
+        };
+
+        return 'Imagen ' . ($indice + 1) . ': franja ' . $posicion . ' a resolucion completa.';
     }
 
     /** Tipo real de los bytes enviados (despues del preprocesado siempre es JPEG). */
@@ -316,7 +365,95 @@ final class ClaudeLectorE14 implements LectorE14
     {
         $ladoMaximo = max(800, min(8000, $ladoMaximo ?? self::LADO_MAXIMO));
         $calidad = max(60, min(100, $calidad ?? self::CALIDAD_JPEG));
+        [$imagen, $grises] = self::abrir($binario);
 
+        try {
+            return self::codificar($imagen, 0, imagesy($imagen), $ladoMaximo, $calidad, $grises);
+        } finally {
+            imagedestroy($imagen);
+        }
+    }
+
+    /**
+     * Mosaico para leer digitos pequenos: la API reduce cualquier imagen a
+     * ~1568 px de lado largo, asi que un acta alta (~880x2620) llega con los
+     * digitos diminutos. Devuelve [vista completa reducida a LADO_API, franja
+     * 1, ..., franja n] (franjas horizontales de ancho completo, de arriba a
+     * abajo, con solapamiento y cada una con lado largo <= LADO_API).
+     *
+     * Sin mosaico ($mosaico=false) o con una imagen que ya cabe en LADO_API de
+     * alto, devuelve solo [preprocesar(...)], igual que antes.
+     *
+     * @return list<string>
+     */
+    public static function preprocesarMosaico(string $binario, ?int $ladoMaximo = null, ?int $calidad = null, bool $mosaico = true): array
+    {
+        $ladoMaximo = max(800, min(8000, $ladoMaximo ?? self::LADO_MAXIMO));
+        $calidad = max(60, min(100, $calidad ?? self::CALIDAD_JPEG));
+        [$imagen, $grises] = self::abrir($binario);
+
+        try {
+            $alto = imagesy($imagen);
+            $franjas = $mosaico ? self::franjas($alto, imagesx($imagen)) : [];
+
+            if ($franjas === []) {
+                return [self::codificar($imagen, 0, $alto, $ladoMaximo, $calidad, $grises)];
+            }
+
+            $salida = [self::codificar($imagen, 0, $alto, self::LADO_API, $calidad, $grises)];
+
+            foreach ($franjas as [$desde, $hasta]) {
+                $salida[] = self::codificar($imagen, $desde, $hasta - $desde, self::LADO_API, $calidad, $grises);
+            }
+
+            return $salida;
+        } finally {
+            imagedestroy($imagen);
+        }
+    }
+
+    /**
+     * Franjas [y_desde, y_hasta) de una imagen de $alto px: ninguna si cabe en
+     * LADO_API o si no es vertical (alto <= ancho): sin ganancia posible con
+     * franjas horizontales de ancho completo; si no, n franjas de ~FRANJA_PASO px con
+     * solapamiento FRANJA_SOLAPE del paso entre contiguas.
+     *
+     * @return list<array{int, int}>
+     */
+    public static function franjas(int $alto, int $ancho = 0): array
+    {
+        if ($alto <= self::LADO_API || $alto <= $ancho) {
+            return [];
+        }
+
+        $n = max(2, (int) ceil($alto / self::FRANJA_PASO));
+
+        // Con solapamiento, cada franja debe seguir cabiendo en LADO_API.
+        while ($n < self::FRANJAS_MAXIMAS && ($alto / $n) * (1 + 2 * self::FRANJA_SOLAPE) > self::LADO_API) {
+            ++$n;
+        }
+
+        $n = min($n, self::FRANJAS_MAXIMAS);
+        $paso = $alto / $n;
+        $solape = (int) round($paso * self::FRANJA_SOLAPE);
+        $franjas = [];
+
+        for ($i = 0; $i < $n; ++$i) {
+            $desde = $i === 0 ? 0 : (int) round($i * $paso) - $solape;
+            $hasta = $i === $n - 1 ? $alto : (int) round(($i + 1) * $paso) + $solape;
+            $franjas[] = [max(0, $desde), min($alto, $hasta)];
+        }
+
+        return $franjas;
+    }
+
+    /**
+     * Decodifica la foto (con validaciones de tamano) y corrige la orientacion.
+     *
+     * @return array{\GdImage, bool} imagen en color verdadero y si es de grises
+     */
+    private static function abrir(string $binario): array
+    {
         if (!function_exists('imagecreatefromstring')) {
             throw new LectorE14Exception('La extension GD no esta disponible.', false);
         }
@@ -349,8 +486,17 @@ final class ClaudeLectorE14 implements LectorE14
             imagepalettetotruecolor($imagen);
         }
 
+        return [$imagen, $grises];
+    }
+
+    /**
+     * JPEG de las filas [$y, $y + $alto) de la imagen (ancho completo), con
+     * lado largo <= $ladoMaximo y menos de BYTES_MAXIMOS (baja calidad y
+     * escala si hace falta).
+     */
+    private static function codificar(\GdImage $imagen, int $y, int $alto, int $ladoMaximo, int $calidad, bool $grises): string
+    {
         $ancho = imagesx($imagen);
-        $alto = imagesy($imagen);
         $escala = min(1.0, $ladoMaximo / max($ancho, $alto));
 
         for ($intento = 0; $intento < 6; ++$intento) {
@@ -360,7 +506,7 @@ final class ClaudeLectorE14 implements LectorE14
             // Se compone sobre fondo blanco: un PNG con transparencia pasaria a negro.
             $lienzo = imagecreatetruecolor($nuevoAncho, $nuevoAlto);
             imagefill($lienzo, 0, 0, (int) imagecolorallocate($lienzo, 255, 255, 255));
-            imagecopyresampled($lienzo, $imagen, 0, 0, 0, 0, $nuevoAncho, $nuevoAlto, $ancho, $alto);
+            imagecopyresampled($lienzo, $imagen, 0, 0, 0, $y, $nuevoAncho, $nuevoAlto, $ancho, $alto);
 
             if ($grises) {
                 imagefilter($lienzo, IMG_FILTER_GRAYSCALE);
@@ -372,16 +518,12 @@ final class ClaudeLectorE14 implements LectorE14
             imagedestroy($lienzo);
 
             if (strlen($jpeg) <= self::BYTES_MAXIMOS) {
-                imagedestroy($imagen);
-
                 return $jpeg;
             }
 
             $calidad = max(60, $calidad - 10);
             $escala *= 0.8;
         }
-
-        imagedestroy($imagen);
 
         throw new LectorE14Exception('La imagen no se pudo reducir por debajo de 5 MB.', false);
     }

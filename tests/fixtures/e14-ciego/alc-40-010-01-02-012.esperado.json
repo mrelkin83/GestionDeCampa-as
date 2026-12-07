@@ -1,0 +1,50 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Arauquita",
+    "zona": "01",
+    "puesto": "IE LICEO DEL LLANO SEDE SIMON BOLIVAR",
+    "mesa": "012",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Arauquita"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "PEDRO NEL OSPINA"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "LUIS FERNANDO PANQUEVA TORRES"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JUAN CARLOS AGUDELO HERRERA"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 167,
+    "votos_urna": 167,
+    "votos_incinerados": 0,
+    "votos_blanco": 8,
+    "votos_nulos": 3,
+    "votos_no_marcados": 0
+  },
+  "resultados": {
+    "1": 46,
+    "2": 66,
+    "3": 44
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

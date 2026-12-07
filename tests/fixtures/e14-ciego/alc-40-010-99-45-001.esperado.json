@@ -1,0 +1,50 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Arauquita",
+    "zona": "99",
+    "puesto": "PANAMA DE ARAUCA",
+    "mesa": "001",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Arauquita"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "PEDRO NEL OSPINA"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "LUIS FERNANDO PANQUEVA TORRES"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JUAN CARLOS AGUDELO HERRERA"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 201,
+    "votos_urna": 201,
+    "votos_incinerados": 0,
+    "votos_blanco": 13,
+    "votos_nulos": 2,
+    "votos_no_marcados": 34
+  },
+  "resultados": {
+    "1": 78,
+    "2": 52,
+    "3": 22
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

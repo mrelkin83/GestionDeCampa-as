@@ -1,0 +1,57 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Saravena",
+    "zona": "01",
+    "puesto": "CENTRO CULT Y DEPORTIVO SIMON",
+    "mesa": "003",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Saravena"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "YEIMER JEFFERSON DIAZ GUARIN"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "LEWIS JEFFERSON CALDERON SANCHEZ"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "VICTOR JULIO CAPACHO MANTILLA"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "JUAN IGNACIO CIFUENTES SANTOS"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 169,
+    "votos_urna": 169,
+    "votos_incinerados": 0,
+    "votos_blanco": 4,
+    "votos_nulos": 10,
+    "votos_no_marcados": 19
+  },
+  "resultados": {
+    "1": 41,
+    "2": 21,
+    "3": 14,
+    "4": 60
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

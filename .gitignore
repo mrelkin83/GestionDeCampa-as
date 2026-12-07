@@ -206,3 +206,4 @@ tests/fixtures/e14/*.png
 # Datos electorales reales (E-14 Arauca 2023) - no versionar
 /datos/
 tests/fixtures/e14-control/*.png
+tests/fixtures/e14-ciego/*.png

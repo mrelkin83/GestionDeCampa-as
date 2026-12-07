@@ -83,9 +83,13 @@ final class PipelineLecturaE14
         $comparacion = $this->comparador->comparar($digitado, $datos, $contexto);
         $relectura = null;
 
+        // Se relee cuando hay discrepancias y la lectura es sospechosa: no cuadra
+        // (suma o cota) o alguna discrepancia salio DUDOSA.
+        $tiposAlerta = array_column($comparacion['alertas'], 'tipo');
+        $estadoAntes = (string) ($comparacion['consistencia']['estado'] ?? '');
         $necesitaRelectura = $releer !== null
             && $comparacion['diferencias'] !== []
-            && ($comparacion['consistencia']['estado'] ?? null) === ConsistenciaLecturaE14::NO_CUADRA;
+            && ($estadoAntes === ConsistenciaLecturaE14::NO_CUADRA || in_array('DISCREPANCIA_IA_DUDOSA', $tiposAlerta, true));
 
         if ($necesitaRelectura) {
             $segunda = null;
@@ -108,7 +112,7 @@ final class PipelineLecturaE14
                 $relectura = [
                     'realizada' => true,
                     'esfuerzo' => 'high',
-                    'estado_antes' => ConsistenciaLecturaE14::NO_CUADRA,
+                    'estado_antes' => $estadoAntes,
                     'estado_despues' => $comparacion['consistencia']['estado'],
                     'casillas_en_conflicto' => $combinada['conflictos'],
                     'tokens_entrada' => $segunda->tokensEntrada,
@@ -144,7 +148,7 @@ final class PipelineLecturaE14
                 : (string) $d['campo'];
         }
 
-        return 'Una lectura anterior de esta foto no cuadro aritmeticamente. Re-examina con especial cuidado estas casillas: '
+        return 'Una lectura anterior de esta foto no cuadro aritmeticamente o dejo dudas. Re-examina con especial cuidado estas casillas: '
             . implode(', ', $casillas)
             . '. Revisa tambien suma_total y votos_urna. Transcribe lo que ves; no asumas ningun valor.';
     }

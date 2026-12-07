@@ -10,9 +10,9 @@ namespace App\Services\E14;
  * Regla de fondo: solo se comparan las casillas que la IA leyo con
  * certeza. Un null de la IA (o una casilla que declaro dudosa) nunca genera
  * una diferencia (no hay nada con que discrepar), pero si sube la proporcion
- * de casillas sin leer. Si la lectura no cuadra aritmeticamente, sus
- * discrepancias salen como DISCREPANCIA_IA_DUDOSA (WARNING) y no como
- * DISCREPANCIA_IA (CRITICAL); ver ConsistenciaLecturaE14.
+ * de casillas sin leer. Cada discrepancia sale como DISCREPANCIA_IA_DUDOSA
+ * (WARNING) o DISCREPANCIA_IA (CRITICAL) segun lo confiable que sea la
+ * lectura de la IA en esa casilla; ver clasificar() y ConsistenciaLecturaE14.
  *
  * Es una clase pura (sin base de datos) para poder probarla aislada.
  */
@@ -113,28 +113,31 @@ class ComparadorE14
         $dudosa = false;
 
         if ($diferencias !== []) {
-            // Una lectura que no cuadra aritmeticamente es poco confiable: sus
-            // discrepancias con lo digitado son solo "dudosas" (WARNING), salvo
-            // que lo digitado tampoco cuadre contra el total leido: ahi alguien
-            // si se equivoco y hay que mirarlo (CRITICAL).
-            $dudosa = $consistencia['estado'] === ConsistenciaLecturaE14::NO_CUADRA
-                && ConsistenciaLecturaE14::cuadraDigitado($digitado, $lectura, array_keys($candidatos)) !== false;
+            $clasificadas = $this->clasificar($diferencias, $digitado, $lectura, $consistencia, array_keys($candidatos));
+            $criticas = $clasificadas['criticas'];
+            $dudosasDif = $clasificadas['dudosas'];
 
-            $alertas[] = $dudosa
-                ? [
+            if ($dudosasDif !== []) {
+                $alertas[] = [
                     'tipo' => 'DISCREPANCIA_IA_DUDOSA',
                     'severidad' => 'WARNING',
-                    'mensaje' => 'La lectura de la IA difiere de lo digitado en ' . count($diferencias)
-                        . ' casilla(s): ' . $this->resumen($diferencias)
-                        . '. La lectura IA no cuadra aritmeticamente (' . ConsistenciaLecturaE14::describir($consistencia)
-                        . '): se trata como lectura dudosa, no como error del testigo.',
-                ]
-                : [
+                    'mensaje' => 'La lectura de la IA difiere de lo digitado en ' . count($dudosasDif)
+                        . ' casilla(s): ' . $this->resumen($dudosasDif)
+                        . '. Se trata como lectura dudosa, no como error del testigo: '
+                        . implode('; ', array_values(array_unique($clasificadas['motivos']))) . '.',
+                ];
+            }
+
+            if ($criticas !== []) {
+                $alertas[] = [
                     'tipo' => 'DISCREPANCIA_IA',
                     'severidad' => 'CRITICAL',
-                    'mensaje' => 'La lectura de la IA no coincide con lo digitado en ' . count($diferencias)
-                        . ' casilla(s): ' . $this->resumen($diferencias),
+                    'mensaje' => 'La lectura de la IA no coincide con lo digitado en ' . count($criticas)
+                        . ' casilla(s): ' . $this->resumen($criticas),
                 ];
+            }
+
+            $dudosa = $dudosasDif !== [] && $criticas === [];
         }
 
         // 3. El encabezado debe corresponder a la mesa del acta. Un numero de
@@ -186,6 +189,120 @@ class ComparadorE14
             'consistencia' => $consistencia,
             'dudosa' => $dudosa,
         ];
+    }
+
+    /**
+     * Separa las discrepancias en CRITICAS (la IA es confiable y contradice al
+     * testigo) y DUDOSAS (la lectura de la IA es la sospechosa).
+     *
+     * Casillas de la suma (candidatos, blanco, nulos, no marcados). El digitado
+     * manda primero: si lo digitado TAMPOCO cuadra contra el total leido por
+     * la IA, alguien se equivoco de verdad: CRITICA. Si no, segun la lectura:
+     *  - no cuadra (suma completa distinta del total/urna, o la cota: lo ya
+     *    leido supera el total): DUDOSA. La lectura es imposible; esta
+     *    cubierto el caso "al poner lo digitado deja de superar la cota".
+     *  - cuadra (sin casillas null): CRITICA.
+     *  - indeterminada (hay null, la cota no se viola):
+     *      * si ya cuadra tomando los null como 0 (casilla vacia = 0), o su
+     *        transcripcion literal (con las dudosas tal cual): es una lectura
+     *        plausible y completa: CRITICA;
+     *      * si no, se sustituye en la lectura el valor de la IA por lo
+     *        digitado; si con eso (null = 0) la lectura PASA a cuadrar, el
+     *        digito de la IA era el error: DUDOSA. Se prueba por casilla y,
+     *        para los que queden, con todas las sustituciones juntas;
+     *      * si la sustitucion no la arregla: CRITICA (la IA es compatible con
+     *        el total y aun asi contradice al testigo).
+     *
+     * sufragantes_e11 no entra en la suma: es DUDOSA salvo que la IA lea
+     * e11 = votos_urna (o urna + incinerados) y el testigo digito otra cosa.
+     *
+     * @param list<array<string, mixed>> $diferencias
+     * @param array<string, mixed> $digitado
+     * @param array<string, mixed> $lectura
+     * @param array<string, mixed> $consistencia
+     * @param list<int> $candidateIds
+     * @return array{criticas: list<array<string, mixed>>, dudosas: list<array<string, mixed>>, motivos: list<string>}
+     */
+    private function clasificar(array $diferencias, array $digitado, array $lectura, array $consistencia, array $candidateIds): array
+    {
+        $criticas = [];
+        $dudosas = [];
+        $motivos = [];
+        $estado = (string) $consistencia['estado'];
+        $digitadoCuadra = ConsistenciaLecturaE14::cuadraDigitado($digitado, $lectura, $candidateIds);
+        $c = ConsistenciaLecturaE14::casillas($lectura);
+        $pendientes = [];
+
+        foreach ($diferencias as $d) {
+            if ($d['campo'] === 'sufragantes_e11') {
+                $urna = $c['votos_urna'] ?? null;
+                $incinerados = (int) ($c['votos_incinerados'] ?? 0);
+                $e11 = (int) $d['ia'];
+                $confiable = $urna !== null && ($e11 === $urna || ($incinerados > 0 && $e11 === $urna + $incinerados));
+
+                if ($confiable) {
+                    $criticas[] = $d;
+                } else {
+                    $dudosas[] = $d;
+                    $motivos[] = 'los sufragantes E-11 leidos no concuerdan con los votos en urna leidos';
+                }
+
+                continue;
+            }
+
+            if ($digitadoCuadra === false) {
+                $criticas[] = $d;
+            } elseif ($estado === ConsistenciaLecturaE14::NO_CUADRA) {
+                $dudosas[] = $d;
+                $motivos[] = 'la lectura IA no cuadra aritmeticamente (' . ConsistenciaLecturaE14::describir($consistencia) . ')';
+            } elseif ($estado === ConsistenciaLecturaE14::CUADRA) {
+                $criticas[] = $d;
+            } else {
+                $pendientes[] = $d;
+            }
+        }
+
+        if ($pendientes !== []) {
+            // Cuadra si los null valen 0, o si cuadra la transcripcion literal
+            // (las dudosas con el numero que la IA escribio, los null en 0).
+            $cuadra = static fn (array $l): bool => ConsistenciaLecturaE14::cuadraConNulosEnCero($l, $candidateIds)
+                || ConsistenciaLecturaE14::cuadraConNulosEnCero($l, $candidateIds, true);
+            $nulosEnCero = $cuadra($lectura);
+            $porCasilla = static fn (array $d): string => $d['campo'] === 'candidato' ? 'candidato:' . (int) $d['candidate_id'] : (string) $d['campo'];
+            $arregla = static function (array $lista) use ($lectura, $cuadra, $porCasilla): bool {
+                $sustituida = $lectura;
+
+                foreach ($lista as $d) {
+                    $sustituida = ConsistenciaLecturaE14::sustituir($sustituida, $porCasilla($d), (int) $d['digitado']);
+                }
+
+                return $cuadra($sustituida);
+            };
+
+            if ($nulosEnCero) {
+                $criticas = array_merge($criticas, $pendientes);
+            } else {
+                $sinArreglar = [];
+
+                foreach ($pendientes as $d) {
+                    if ($arregla([$d])) {
+                        $dudosas[] = $d;
+                        $motivos[] = 'con lo digitado en esa casilla la lectura IA cuadraria (el digito leido era el error)';
+                    } else {
+                        $sinArreglar[] = $d;
+                    }
+                }
+
+                if (count($sinArreglar) > 1 && $arregla($sinArreglar)) {
+                    $dudosas = array_merge($dudosas, $sinArreglar);
+                    $motivos[] = 'con lo digitado en esas casillas la lectura IA cuadraria (los digitos leidos eran el error)';
+                } else {
+                    $criticas = array_merge($criticas, $sinArreglar);
+                }
+            }
+        }
+
+        return ['criticas' => $criticas, 'dudosas' => $dudosas, 'motivos' => $motivos];
     }
 
     /**

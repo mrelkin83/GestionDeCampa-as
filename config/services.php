@@ -53,6 +53,9 @@ return [
         // (segunda llamada con esfuerzo alto cuando la lectura no cuadra).
         'e14_lado_maximo' => (int) Env::get('ANTHROPIC_E14_LADO_MAXIMO', 2600),
         'e14_calidad_jpeg' => (int) Env::get('ANTHROPIC_E14_CALIDAD_JPEG', 92),
+        // Mosaico: ademas de la vista completa, franjas horizontales a resolucion nativa
+        // (la API reduce a ~1568 px y los digitos de un acta alta llegan diminutos).
+        'e14_mosaico' => filter_var(Env::get('ANTHROPIC_E14_MOSAICO', true), FILTER_VALIDATE_BOOLEAN),
         'e14_relectura' => filter_var(Env::get('ANTHROPIC_E14_RELECTURA', true), FILTER_VALIDATE_BOOLEAN),
         'e14_habilitada' => filter_var(Env::get('ANTHROPIC_E14_HABILITADA', false), FILTER_VALIDATE_BOOLEAN),
         // Tope diario de gasto en USD. 0 o vacio = sin tope.

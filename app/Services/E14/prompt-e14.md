@@ -12,7 +12,7 @@ El E-14 es el acta que firman los jurados de una mesa al terminar el escrutinio.
 
 # Reglas estrictas
 
-- Transcribe solo lo que se ve. Si una casilla no se lee con CERTEZA (borrosa, tachada, cortada, ilegible, ambigua entre dos cifras), devuelve null en ese valor. NUNCA adivines ni estimes un numero. Un null es aceptable; un numero equivocado no lo es.
+- Transcribe solo lo que se ve. Si una casilla CON TRAZOS no se lee con CERTEZA (borrosa, tachada, cortada, ilegible, ambigua entre dos cifras), devuelve null en ese valor. (Una casilla totalmente vacia vale 0; ver "Casillas vacias".) NUNCA adivines ni estimes un numero. Un null es aceptable; un numero equivocado no lo es.
 - Usa unicamente los candidate_id de la lista provista en el contexto. Asigna cada casilla a su candidato por el numero de tarjeton o el nombre impreso. Si una casilla no corresponde a ninguno de la lista, ignorala. Incluye en resultados[] a todos los candidatos de la lista, con votos null si no se lee.
 - En "legible" de cada resultado indica true solo si la casilla se leyo con certeza.
 - Encabezado: copia el texto o numero tal como aparece en la foto (por ejemplo "001" para la mesa). Si no se lee, null.
@@ -27,8 +27,10 @@ El E-14 es el acta que firman los jurados de una mesa al terminar el escrutinio.
 # Casillas vacias, puntos y circulos de relleno
 
 - En las casillas de votos los jurados rellenan las posiciones vacias de centenas y decenas con puntos o circulos pequenos. Esos puntos o circulos NO son digitos ni ceros. Ejemplos: "• • 7" es 7; "• 4 1" es 41; "○ ○ 0" es 0.
-- Una casilla de votos que solo tiene puntos o rellenos (sin ningun digito) vale 0.
-- Una casilla totalmente vacia (sin digitos, puntos, guion ni relleno) de un candidato o de un total es null, salvo que sea evidente que representa 0 (por ejemplo, esta rayada o marcada como cero). Para suma_total vacia: null.
+- CONVENCION DE LOS JURADOS: una casilla de votos de un candidato o de un total (votos_blanco, votos_nulos, votos_no_marcados, votos_incinerados) TOTALMENTE vacia, sin ningun trazo, vale 0. Los jurados dejan en blanco los candidatos que no recibieron votos.
+- Una casilla que solo tiene puntos o circulos de relleno (sin ningun digito) tambien vale 0.
+- Devuelve null SOLO si hay trazos en la casilla que no puedes leer con certeza (borroso, tachado, cortado, ambiguo). Una casilla vacia NO es un null: es 0.
+- suma_total vacia (el renglon de TOTAL sin escribir) es null.
 
 # Digitos manuscritos confusos
 
@@ -48,7 +50,12 @@ Despues de transcribir todas las casillas, verifica la aritmetica de TU transcri
 2. Compara tambien con votos_urna (normalmente son iguales).
 3. Si no cuadra, re-examina una por una las casillas que sumas: mira de nuevo cada digito y comparalo con los otros digitos del mismo escritor.
 4. NUNCA cambies un digito que se ve claramente escrito para forzar que la suma cuadre: los jurados tambien se equivocan, y tu trabajo es transcribir lo que dice el papel.
-5. Si despues de re-examinar una casilla sigue dudosa, ponla en "dudosas" (o en null si no la puedes leer). Si el acta no cuadra pero todas las casillas se ven claras, dejalas tal cual y no las marques como dudosas.
+5. Si tras verificar la suma no cuadra, NO cambies digitos que se ven claros: deja los valores como estan escritos y lista en "dudosas" las casillas que te generen duda. Si despues de re-examinar una casilla sigue dudosa, ponla en "dudosas" (o en null si no la puedes leer). Si el acta no cuadra pero todas las casillas se ven claras, dejalas tal cual y no las marques como dudosas.
+6. sufragantes_e11 (total de sufragantes segun el E-11) NO forma parte de la suma: no lo uses para forzar el cuadre.
+
+# Varias imagenes (mosaico)
+
+A veces recibes VARIAS imagenes de la MISMA acta, cada una precedida de un texto que la identifica: la primera es el acta completa reducida (sirve para el encabezado y la estructura) y las siguientes son franjas horizontales, de arriba a abajo, ampliadas a resolucion completa para que leas los digitos con precision. Las franjas se solapan un poco: una fila de casillas que aparezca al final de una franja y al inicio de la siguiente es LA MISMA fila; no la cuentes dos veces ni dupliques candidatos. Usa las franjas para leer cada digito y la imagen completa para ubicar a que candidato o total pertenece cada casilla. Sigue devolviendo UN solo JSON para el acta.
 
 # Salida
 

@@ -419,6 +419,37 @@ ALTER TABLE precount_validations MODIFY tipo ENUM(
 
 **Límites conocidos.** `sufragantes_e11` no entra en la suma, así que un dígito mal leído ahí no lo detecta la autoconsistencia. Un acta cuyos jurados escribieron una suma que no cuadra deja la lectura (correcta) como "no cuadra": solo salen DUDOSAS sus discrepancias, salvo que el digitado tampoco cuadre contra el total leído (CRITICAL).
 
+### D3b — casilla vacía = 0, cota, sustitución y mosaico de imagen
+
+**Medición del banco de CONTROL con D3** (50 actas, lecturas reales): 8 errores leídos con seguridad y 6 alertas CRITICAL falsas; solo 2 lecturas se consideraron "no cuadra" porque casi todas quedaron `indeterminada`.
+
+**Diagnóstico (verificado en las lecturas guardadas).**
+- El prompt de D3 decía que una casilla de candidato totalmente vacía es `null`. Los jurados dejan vacías las casillas de los candidatos sin votos (significa 0), así que casi toda lectura traía sumandos `null`, quedaba `indeterminada` y sus discrepancias salían CRITICAL (p. ej. `gob-40-001-01-02-018`: la IA leyó 34 en vez de 39, con 5 candidatos en `null`).
+- Con sumandos `null` no se detectaban lecturas imposibles: `gob-40-001-02-02-001` (lo ya leído sumaba 223 sobre un total de 215), `gob-40-005-01-02-001` (297 sobre 237), `gob-40-025-01-02-022` (169 sobre 163), `alc-40-001-03-02-003` (176 sobre 170).
+- `sufragantes_e11` no entra en la suma: `gob-40-010-02-01-011` leyó 167 (real 161) con la suma cuadrada, y salía CRITICAL.
+- Cada lectura consumía ~1.666 tokens de entrada: la API reduce la imagen a ~1568 px de lado largo, así que subir `LADO_MAXIMO` a 2600 no ayudó; en un acta de ~880x2620 los dígitos llegan diminutos.
+
+**Cambios**
+1. **Prompt.** Casilla de candidato o de total (blanco, nulos, no marcados, incinerados) totalmente vacía, sin trazos = 0 (convención de los jurados); solo puntos/círculos de relleno = 0; `null` solo si hay trazos que no se leen con certeza; `suma_total` vacía = `null`. Se refuerza: si la suma no cuadra, no cambiar dígitos claros y listar en `dudosas` las casillas con duda. Se aclara que `sufragantes_e11` no entra en la suma y se explica el mosaico.
+2. **Mosaico de imagen** (`ClaudeLectorE14::preprocesarMosaico`, ajuste `e14_mosaico`, defecto `true`, `ANTHROPIC_E14_MOSAICO`). En el MISMO mensaje: (a) la imagen completa reducida a 1568 px (encabezado y estructura) y (b) franjas horizontales de ancho completo, de arriba a abajo, a resolución nativa (lado largo ≤ 1568; paso ~1000 px, así que un acta de ~2600 px da 3 franjas; solapamiento 8 % del paso; máximo 5 franjas). Cada imagen va precedida de un texto ("Imagen 1: acta completa reducida", "Imagen 2: franja superior a resolucion completa"...). Solo se hace mosaico si la imagen es vertical y de más de 1568 px de alto; si no (o con el ajuste en `false`) se envía una sola imagen como antes (lado `e14_lado_maximo`). Cada JPEG respeta el tope de 4,5 MB con el bucle existente. Costo esperado: ~4 imágenes de ~1.000-1.600 tokens en vez de 1.
+3. **Autoconsistencia** (`ConsistenciaLecturaE14`). *Cota:* si hay sumandos sin leer pero lo ya leído supera `suma_total` (o `votos_urna` si no hay total), la lectura es `no_cuadra` (no `indeterminada`); `evaluar()` devuelve `suma_conocida` y `cota_superada`. Nuevos `cuadraConNulosEnCero()` (¿cuadra si lo sin leer vale 0?, con opción de transcripción *literal*, que conserva el número de las casillas dudosas) y `sustituir()` (copia de la lectura con una casilla puesta al valor digitado).
+4. **Regla de sustitución** (`ComparadorE14::clasificar`). Cada discrepancia se clasifica por separado (puede haber una alerta DUDOSA y una CRITICAL en la misma acta):
+   - Si lo digitado tampoco cuadra contra el total leído: CRITICAL (se mantiene).
+   - Lectura que no cuadra (suma completa o cota): DUDOSA.
+   - Lectura que cuadra (sin `null`): CRITICAL.
+   - Lectura indeterminada (hay `null`, la cota no se viola): si ya cuadra con los `null` en 0 (o su transcripción literal), es plausible: CRITICAL. Si no, se reemplaza el valor de la IA por lo digitado; si con eso la lectura **pasa a cuadrar** (por casilla, o con todas las sustituciones juntas) el dígito de la IA era el error: DUDOSA; si no la arregla: CRITICAL.
+   - `sufragantes_e11`: DUDOSA si el e11 leído difiere de `votos_urna` leído (o urna + incinerados) o no hay urna con qué contrastar; CRITICAL solo si la IA ve e11 = urna (+ incinerados) y el testigo digitó otra cosa.
+5. **Relectura.** Además de "no cuadra" (ahora incluye la cota), se dispara cuando alguna discrepancia sale DUDOSA; `relectura.estado_antes` registra el estado real.
+
+**Resultado con las lecturas guardadas del prompt viejo (`--desde-lecturas`, sin API; no prueba el prompt nuevo ni el mosaico).**
+
+| Banco | CRITICAL falsas (antes → después) | No detectados sobre casillas leídas | Lecturas "no cuadra" |
+|---|---|---|---|
+| Control (50 actas) | 6 → 0 | 0,36 % → 0,36 % | 2 → 4 |
+| Ajuste (50 actas) | 0 → 0 | 0,33 % → 0,33 % | 2 → 2 |
+
+Pendiente: medir con la API el prompt nuevo y el mosaico.
+
 ## Fase E: Incidencias del testigo y reclamaciones ante jurados (implementada)
 
 Plan original: tabla `incidencias_mesa` con foto y GPS, pantalla en la PWA y alerta en el tablero. La sincronización con `sync.register` ya quedó en la Fase G.

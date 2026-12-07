@@ -1713,6 +1713,198 @@ $ejecutar(['--simulado', '--directorio=' . $dirEval, '--guardar-lecturas=' . $di
 comprobar('--guardar-lecturas escribe <foto>.lectura.json con el resultado crudo', is_file($dirGuardar . '/acta-buena.lectura.json')
     && is_array(json_decode((string) file_get_contents($dirGuardar . '/acta-buena.lectura.json'), true)['resultado'] ?? null));
 
+echo "=== 37. D3b: casilla vacia = 0, cota, sustitucion, e11 y mosaico ===\n";
+
+// ---- Prompt: convencion de casillas vacias y mosaico ----
+$promptD3b = ClaudeLectorE14::prompt();
+comprobar('prompt: casilla totalmente vacia vale 0 y null solo con trazos ilegibles', str_contains($promptD3b, 'TOTALMENTE vacia, sin ningun trazo, vale 0')
+    && str_contains($promptD3b, 'Devuelve null SOLO si hay trazos') && str_contains($promptD3b, 'suma_total vacia'));
+comprobar('prompt: no cambiar digitos claros y listar dudosas si no cuadra', str_contains($promptD3b, 'NO cambies digitos que se ven claros') && str_contains($promptD3b, 'lista en "dudosas"'));
+comprobar('prompt: explica el mosaico y que el solapamiento es la misma fila', str_contains($promptD3b, 'franjas horizontales') && str_contains($promptD3b, 'LA MISMA fila'));
+
+// Casilla vacia leida como 0 (Fake): la lectura cuadra, coincide y no hay alertas.
+$ctx10 = ['candidatos' => array_map(static fn (int $i): array => ['candidate_id' => 900 + $i, 'nombre' => 'C' . $i], range(1, 6)), 'mesa' => '001'];
+$ids10 = array_column($ctx10['candidatos'], 'candidate_id');
+
+/** Lectura sintetica de 6 candidatos: $votos = [v1..v6] (null = sin leer), $dudosas = indices 1..6 dudosos. */
+$lect6 = static function (array $votos, int $blanco, int $nulos, int $noMarcados, ?int $total, array $dudosas = [], ?int $urna = null, int $e11 = 0, int $inc = 0) use ($ids10): array {
+    $filas = [];
+
+    foreach ($votos as $i => $v) {
+        $filas[] = ['candidate_id' => $ids10[$i], 'votos' => $v, 'legible' => $v !== null];
+    }
+
+    return [
+        'encabezado' => ['mesa' => '001'],
+        'totales' => ['sufragantes_e11' => $e11, 'votos_urna' => $urna ?? $total, 'votos_incinerados' => $inc, 'votos_blanco' => $blanco, 'votos_nulos' => $nulos, 'votos_no_marcados' => $noMarcados, 'suma_total' => $total],
+        'resultados' => $filas,
+        'enmendaduras' => ['presentes' => false, 'detalle' => null],
+        'dudosas' => array_map(static fn (int $i): string => 'candidato:' . $ids10[$i], $dudosas),
+        'legibilidad' => 'buena',
+    ];
+};
+$dig6 = static function (array $votos, int $blanco, int $nulos, int $noMarcados, int $e11 = 0) use ($ids10): array {
+    $v = [];
+
+    foreach ($votos as $i => $n) {
+        $v[$ids10[$i]] = $n;
+    }
+
+    return ['total_sufragantes' => $e11, 'votos_nulos' => $nulos, 'votos_no_marcados' => $noMarcados, 'votos_blanco' => $blanco, 'blanco_reportado' => true, 'votos' => $v];
+};
+$tipos6 = static fn (array $r): array => array_column($r['alertas'], 'tipo');
+
+$vacias = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 40, 4 => 0, 5 => 0], 2, 3, 5, 200, [], 200, 200);
+$rVacias = $cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 40, 4 => 0, 5 => 0], 2, 3, 5, 200), $vacias, $ctx10);
+comprobar('casillas vacias leidas como 0: la lectura cuadra y coincide sin alertas', $rVacias['consistencia']['estado'] === 'cuadra' && $rVacias['coincide'] === true && $rVacias['alertas'] === [], json_encode($rVacias['alertas']));
+
+$vaciasFake = servicio(new FakeLectorE14($vacias));
+comprobar('el Fake devuelve la lectura con ceros tal cual (sin sumandos null)', count(array_filter($vacias['resultados'], static fn (array $f): bool => $f['votos'] === null)) === 0 && $vaciasFake !== null);
+
+// ---- a) Cota ----
+$cota = ConsistenciaLecturaE14::evaluar($lect6([0 => 70, 1 => null, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, 100), $ids10);
+comprobar('cota: con un null pero lo ya leido (110) supera el total (100) => no_cuadra', $cota['estado'] === 'no_cuadra' && $cota['cota_superada'] === true && $cota['suma_conocida'] === 110 && $cota['suma_ia'] === null, json_encode($cota));
+$sinCota = ConsistenciaLecturaE14::evaluar($lect6([0 => 50, 1 => null, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, 100), $ids10);
+comprobar('sin superar la cota con un null: indeterminada', $sinCota['estado'] === 'indeterminada' && $sinCota['cota_superada'] === false, json_encode($sinCota));
+$cotaUrna = ConsistenciaLecturaE14::evaluar($lect6([0 => 70, 1 => null, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, null, [], 100), $ids10);
+comprobar('cota contra votos_urna cuando no hay suma_total', $cotaUrna['estado'] === 'no_cuadra' && $cotaUrna['cota_superada'] === true);
+$rCota = $cmp->comparar($dig6([0 => 60, 1 => 0, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0), $lect6([0 => 70, 1 => null, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, 100), $ctx10);
+comprobar('cota superada + discrepancia (digitado cuadra): DUDOSA y no CRITICAL', $tipos6($rCota) === ['DISCREPANCIA_IA_DUDOSA'] && $rCota['dudosa'] === true, json_encode($tipos6($rCota)));
+
+// d) La relectura tambien se dispara con "no cuadra" por cota.
+$llamadasRel = 0;
+$releer = static function (array $ctxRel) use (&$llamadasRel, $lect6): LecturaE14 {
+    ++$llamadasRel;
+
+    return LecturaE14::completada($lect6([0 => 60, 1 => 0, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, 100), 10, 10, 0.01, 1);
+};
+$anCota = (new PipelineLecturaE14())->analizar(
+    $dig6([0 => 60, 1 => 0, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0),
+    PipelineLecturaE14::normalizar($lect6([0 => 70, 1 => null, 2 => 40, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, 100), $ctx10),
+    $ctx10,
+    $releer
+);
+comprobar('cota superada: se dispara la relectura (estado_antes no_cuadra)', $llamadasRel === 1 && ($anCota['relectura']['realizada'] ?? null) === true && ($anCota['relectura']['estado_antes'] ?? null) === 'no_cuadra', json_encode($anCota['relectura']));
+
+// ---- b) Sustitucion (ejemplos reales como casos sinteticos) ----
+// gob-40-001-01-02-018: la IA leyo 34 en vez de 39; c3, c5 sin leer; con lo digitado cuadra (null = 0).
+$ia018 = $lect6([0 => 5, 1 => 102, 2 => null, 3 => 36, 4 => null, 5 => 34], 8, 3, 4, 197, [], 197, 197);
+$dig018 = $dig6([0 => 5, 1 => 102, 2 => 0, 3 => 36, 4 => 0, 5 => 39], 8, 3, 4, 197);
+$r018 = $cmp->comparar($dig018, $ia018, $ctx10);
+comprobar('sustitucion (018): con nulls y lo digitado la lectura cuadraria => DUDOSA', $tipos6($r018) === ['DISCREPANCIA_IA_DUDOSA'] && $r018['consistencia']['estado'] === 'indeterminada', json_encode([$tipos6($r018), $r018['consistencia']['estado']]));
+$dig018mal = $dig6([0 => 5, 1 => 102, 2 => 0, 3 => 36, 4 => 0, 5 => 40], 8, 3, 4, 197);
+comprobar('lo digitado tampoco cuadra contra el total leido => CRITICAL (se mantiene)', $tipos6($cmp->comparar($dig018mal, $ia018, $ctx10)) === ['DISCREPANCIA_IA']);
+// La IA cuadra con nulls = 0 y contradice a un testigo cuyo digitado tambien cuadra (digitos intercambiados): CRITICAL.
+$iaSwap = $lect6([0 => 102, 1 => 5, 2 => null, 3 => 36, 4 => null, 5 => 39], 8, 3, 4, 197, [], 197, 197);
+$rSwap = $cmp->comparar($dig018, $iaSwap, $ctx10);
+comprobar('IA plausible (cuadra con nulls = 0) que contradice al testigo: CRITICAL', $tipos6($rSwap) === ['DISCREPANCIA_IA'], json_encode($tipos6($rSwap)));
+// Sustitucion que no arregla: IA con nulls, cota sin violar, lo digitado no la hace cuadrar => CRITICAL.
+$iaNoArregla = $lect6([0 => 150, 1 => 100, 2 => null, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0, 400);
+$rNoArr = $cmp->comparar($dig6([0 => 200, 1 => 100, 2 => 100, 3 => 0, 4 => 0, 5 => 0], 0, 0, 0), $iaNoArregla, $ctx10);
+comprobar('la sustitucion no la arregla y la cota no se viola: CRITICAL', $tipos6($rNoArr) === ['DISCREPANCIA_IA'], json_encode([$tipos6($rNoArr), $rNoArr['consistencia']]));
+
+// gob-40-001-02-02-001: dos digitos mal leidos (27 por 21 y 3 por 1) con dudosas; solo cuadra sustituyendo ambos (transcripcion literal).
+$ia001 = $lect6([0 => 17, 1 => 150, 2 => 5, 3 => 27, 4 => 0, 5 => 3], 6, 3, 11, 215, [2], 215, 215);
+$ia001['resultados'][2]['legible'] = false;
+$ia001['resultados'][4]['votos'] = 1;
+$ia001['resultados'][4]['legible'] = false;
+$ia001['dudosas'] = ['candidato:' . $ids10[2], 'candidato:' . $ids10[4], 'votos_no_marcados'];
+$dig001 = $dig6([0 => 17, 1 => 150, 2 => 5, 3 => 21, 4 => 1, 5 => 1], 6, 3, 11, 215);
+$digSuma001 = array_sum($dig001['votos']) + 6 + 3 + 11;
+$r001 = $cmp->comparar($dig001, $ia001, $ctx10);
+comprobar('sustitucion conjunta con dudosas en transcripcion literal (001): DUDOSA', $digSuma001 === 215 && in_array('DISCREPANCIA_IA_DUDOSA', $tipos6($r001), true) && !in_array('DISCREPANCIA_IA', $tipos6($r001), true), json_encode([$digSuma001, $tipos6($r001), $r001['diferencias']]));
+
+// gob-40-005-01-02-001: un digito certero (70 en vez de 10) y dudosas cuya transcripcion literal cuadra al sustituir.
+$ia005 = $lect6([0 => 70, 1 => 138, 2 => 80, 3 => null, 4 => null, 5 => null], 3, 0, 0, 231, [1, 2]);
+$ia005['resultados'][1]['legible'] = false;
+$ia005['resultados'][2]['legible'] = false;
+$r005 = $cmp->comparar($dig6([0 => 10, 1 => 138, 2 => 80, 3 => 0, 4 => 0, 5 => 0], 3, 0, 0), $ia005, $ctx10);
+comprobar('sustitucion con la transcripcion literal de las dudosas (005): DUDOSA', in_array('DISCREPANCIA_IA_DUDOSA', $tipos6($r005), true) && !in_array('DISCREPANCIA_IA', $tipos6($r005), true) && count($r005['diferencias']) === 1, json_encode([$tipos6($r005), $r005['diferencias']]));
+
+// gob-40-005-99-46-006: suma completa que no cuadra (140 vs 142, cuadra con cand3 = 5): DUDOSA.
+$ia006 = $lect6([0 => 40, 1 => 50, 2 => 3, 3 => 20, 4 => 10, 5 => 5], 6, 3, 3, 142);
+$r006 = $cmp->comparar($dig6([0 => 40, 1 => 50, 2 => 5, 3 => 20, 4 => 10, 5 => 5], 6, 3, 3), $ia006, $ctx10);
+comprobar('lectura completa que no cuadra (140 vs 142) y cuadra con lo digitado (006): DUDOSA', $r006['consistencia']['suma_ia'] === 140 && $tipos6($r006) === ['DISCREPANCIA_IA_DUDOSA'], json_encode([$r006['consistencia']['suma_ia'], $tipos6($r006)]));
+
+// Una discrepancia critica y otra dudosa salen como dos alertas separadas.
+$iaMixta = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 40, 4 => 0, 5 => 0], 2, 3, 5, 200, [], 200, 190);
+$rMixta = $cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 40, 4 => 0, 5 => 0], 2, 3, 5, 200), $iaMixta, $ctx10);
+comprobar('e11 distinto de la urna leida: DUDOSA, no CRITICAL', $tipos6($rMixta) === ['DISCREPANCIA_IA_DUDOSA'], json_encode($tipos6($rMixta)));
+
+// ---- c) sufragantes_e11 ----
+$ia011 = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171, [], 171, 167);
+$rE11 = $cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171), $ia011, $ctx10);
+comprobar('e11 leido 167 con urna 171 (011): DUDOSA aunque la suma cuadre', $rE11['consistencia']['estado'] === 'cuadra' && $tipos6($rE11) === ['DISCREPANCIA_IA_DUDOSA'], json_encode([$rE11['consistencia']['estado'], $tipos6($rE11)]));
+$ia011ok = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171, [], 171, 171);
+comprobar('e11 = urna leida y el testigo digito otra cosa: CRITICAL', $tipos6($cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 161), $ia011ok, $ctx10)) === ['DISCREPANCIA_IA']);
+$ia011inc = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171, [], 171, 176, 5);
+comprobar('e11 = urna + incinerados y el testigo digito otra cosa: CRITICAL', $tipos6($cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171), $ia011inc, $ctx10)) === ['DISCREPANCIA_IA']);
+$ia011sinUrna = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171, [], 171, 167);
+$ia011sinUrna['totales']['votos_urna'] = null;
+comprobar('e11 sin urna leida con que contrastar: DUDOSA', $tipos6($cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171), $ia011sinUrna, $ctx10)) === ['DISCREPANCIA_IA_DUDOSA']);
+
+// ---- Mosaico ----
+echo "--- mosaico ---\n";
+$altaBytes = imagepngString(880, 2620);
+$mosaico = ClaudeLectorE14::preprocesarMosaico($altaBytes, 2600, 92, true);
+$dimsM = array_map(static fn (string $j): array => (array) getimagesizefromstring($j), $mosaico);
+comprobar('acta de 880x2620: 1 vista completa + 3 franjas', count($mosaico) === 4, (string) count($mosaico));
+comprobar('la vista completa tiene lado largo <= 1568 (no 2600)', max($dimsM[0][0], $dimsM[0][1]) === 1568 && $dimsM[0][0] < $dimsM[0][1], json_encode($dimsM[0]));
+comprobar('cada franja es JPEG de ancho completo (880) y lado largo <= 1568', array_reduce(array_slice($dimsM, 1), static fn (bool $ok, array $d): bool => $ok && $d['mime'] === 'image/jpeg' && $d[0] === 880 && max($d[0], $d[1]) <= 1568, true), json_encode(array_slice($dimsM, 1)));
+comprobar('cada JPEG pesa menos de 4,5 MB', array_reduce($mosaico, static fn (bool $ok, string $j): bool => $ok && strlen($j) <= ClaudeLectorE14::BYTES_MAXIMOS, true));
+
+$fr = ClaudeLectorE14::franjas(2620, 880);
+comprobar('franjas(2620): 3, de arriba a abajo, cubren todo el alto', count($fr) === 3 && $fr[0][0] === 0 && $fr[2][1] === 2620, json_encode($fr));
+$solapes = [$fr[0][1] - $fr[1][0], $fr[1][1] - $fr[2][0]];
+comprobar('solapamiento ~8 % del paso (70 px) entre franjas contiguas', $solapes[0] >= 100 && $solapes[0] <= 180 && $solapes[1] >= 100 && $solapes[1] <= 180 && $fr[0][1] > $fr[1][0] && $fr[1][1] > $fr[2][0], json_encode($solapes));
+comprobar('las franjas van en orden creciente y ninguna pasa de 1568 px de alto', $fr[0][0] < $fr[1][0] && $fr[1][0] < $fr[2][0] && max(array_map(static fn (array $f): int => $f[1] - $f[0], $fr)) <= 1568);
+comprobar('imagen que cabe en 1568 de alto: sin franjas', ClaudeLectorE14::franjas(1500, 880) === [] && ClaudeLectorE14::franjas(1568, 880) === []);
+comprobar('imagen horizontal: sin franjas (no hay ganancia)', ClaudeLectorE14::franjas(2000, 3000) === []);
+comprobar('imagen muy alta: maximo de franjas y ninguna pasa de lado largo 1568 tras codificar', count(ClaudeLectorE14::franjas(9000, 880)) === ClaudeLectorE14::FRANJAS_MAXIMAS);
+
+$chicaM = ClaudeLectorE14::preprocesarMosaico(imagepngString(800, 1200), 2600, 92, true);
+comprobar('imagen pequena (800x1200): sin mosaico, una sola imagen', count($chicaM) === 1 && (getimagesizefromstring($chicaM[0]) ?: [0 => 0])[1] === 1200);
+$sinMosaico = ClaudeLectorE14::preprocesarMosaico($altaBytes, 2600, 92, false);
+$dimSin = (array) getimagesizefromstring($sinMosaico[0]);
+comprobar('mosaico desactivado: una sola imagen como antes (lado largo 2600)', count($sinMosaico) === 1 && max($dimSin[0], $dimSin[1]) === 2600, json_encode($dimSin));
+
+// Peticion: orden, textos previos y numero de imagenes.
+$lectorM = new ClaudeLectorE14(['modelo_e14' => 'm', 'e14_mosaico' => true]);
+$pM = $lectorM->construirParametros($mosaico, ['candidatos' => []]);
+$cM = $pM['messages'][0]['content'];
+$tiposBloques = array_map(static fn (array $b): string => $b['type'], $cM);
+comprobar('peticion con mosaico: texto+imagen x4 y el contexto al final', $tiposBloques === ['text', 'image', 'text', 'image', 'text', 'image', 'text', 'image', 'text'], json_encode($tiposBloques));
+comprobar('los textos previos identifican cada imagen en orden', str_contains($cM[0]['text'], 'Imagen 1: acta completa reducida')
+    && str_contains($cM[2]['text'], 'Imagen 2: franja superior') && str_contains($cM[4]['text'], 'Imagen 3: franja central') && str_contains($cM[6]['text'], 'Imagen 4: franja inferior'), json_encode([$cM[0]['text'], $cM[2]['text'], $cM[4]['text'], $cM[6]['text']]));
+$pU = $lectorM->construirParametros($mosaico[0], ['candidatos' => []]);
+comprobar('peticion con una imagen: igual que antes (imagen y texto)', array_map(static fn (array $b): string => $b['type'], $pU['messages'][0]['content']) === ['image', 'text']);
+
+// leer() de punta a punta con transporte falso: mosaico activado y desactivado.
+$transM = new class () implements \Psr\Http\Client\ClientInterface {
+    /** @var list<array<string, mixed>> */
+    public array $cuerpos = [];
+
+    public function sendRequest(\Psr\Http\Message\RequestInterface $request): \Psr\Http\Message\ResponseInterface
+    {
+        $this->cuerpos[] = (array) json_decode((string) $request->getBody(), true);
+
+        return new \GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], json_encode([
+            'id' => 'msg_1', 'type' => 'message', 'role' => 'assistant', 'model' => 'm', 'stop_reason' => 'end_turn', 'stop_sequence' => null,
+            'content' => [['type' => 'text', 'text' => json_encode(['resultados' => []])]],
+            'usage' => ['input_tokens' => 10, 'output_tokens' => 5],
+        ]));
+    }
+};
+foreach ([true, false] as $conMosaico) {
+    $transM->cuerpos = [];
+    $cli = new Anthropic\Client(apiKey: 'sk-ant-falsa', requestOptions: ['transporter' => $transM, 'maxRetries' => 0]);
+    $lectorFin = new ClaudeLectorE14(['modelo_e14' => 'm', 'e14_fallback' => false, 'e14_mosaico' => $conMosaico], $cli);
+    $lectorFin->leer($altaBytes, 'image/png', ['candidatos' => []]);
+    $bloques = array_filter((array) ($transM->cuerpos[0]['messages'][0]['content'] ?? []), static fn (array $b): bool => ($b['type'] ?? '') === 'image');
+    comprobar('leer() con e14_mosaico=' . ($conMosaico ? 'true' : 'false') . ': ' . ($conMosaico ? '4' : '1') . ' imagen(es) en la peticion', count($bloques) === ($conMosaico ? 4 : 1), (string) count($bloques));
+}
+comprobar('config: e14_mosaico existe y por defecto es true', array_key_exists('e14_mosaico', (array) Config::get('services.anthropic', [])) && Config::get('services.anthropic.e14_mosaico') === true);
+
 Config::set('services.anthropic.e14_relectura', true);
 
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";

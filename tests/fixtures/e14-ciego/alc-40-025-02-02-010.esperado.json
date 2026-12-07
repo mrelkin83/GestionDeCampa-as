@@ -1,0 +1,57 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Saravena",
+    "zona": "02",
+    "puesto": "IE TEC.IND.RAFAEL POMBO BTO",
+    "mesa": "010",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Saravena"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "YEIMER JEFFERSON DIAZ GUARIN"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "LEWIS JEFFERSON CALDERON SANCHEZ"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "VICTOR JULIO CAPACHO MANTILLA"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "JUAN IGNACIO CIFUENTES SANTOS"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 121,
+    "votos_urna": 121,
+    "votos_incinerados": 0,
+    "votos_blanco": 1,
+    "votos_nulos": 1,
+    "votos_no_marcados": 9
+  },
+  "resultados": {
+    "1": 53,
+    "2": 8,
+    "3": 7,
+    "4": 42
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

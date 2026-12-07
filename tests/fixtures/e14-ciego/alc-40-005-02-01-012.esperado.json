@@ -1,0 +1,64 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Tame",
+    "zona": "02",
+    "puesto": "COLEGIO FROILAN FARIAS",
+    "mesa": "012",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Tame"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "GUSTAVO ESTEBAN DIAZ PINZON"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "FARLEY NADIR SANCHEZ PINTO"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JOSE ALI DOMINGUEZ MARTINEZ"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "WILLIAM CARDENAS GUTIERREZ"
+      },
+      {
+        "candidate_id": 5,
+        "numero_tarjeton": "05",
+        "partido": null,
+        "nombre": "MIGUEL ANGEL BASTOS MORALES"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 214,
+    "votos_urna": 214,
+    "votos_incinerados": 0,
+    "votos_blanco": 8,
+    "votos_nulos": 0,
+    "votos_no_marcados": 1
+  },
+  "resultados": {
+    "1": 34,
+    "2": 7,
+    "3": 29,
+    "4": 52,
+    "5": 83
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}

@@ -1,0 +1,57 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Puerto Rondón",
+    "zona": "00",
+    "puesto": "PUESTO CABECERA MUNICIPAL",
+    "mesa": "005",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Puerto Rondón"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "ERNESTO ANDRES JIMENEZ CAMPUZANO"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "CARLOS ALBERTO VARGAS MELO"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "HENRY ARLEY GALLARDO LOPEZ"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "CAMILO MOISES JULIO GUTIERREZ"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 258,
+    "votos_urna": 258,
+    "votos_incinerados": 0,
+    "votos_blanco": 0,
+    "votos_nulos": 1,
+    "votos_no_marcados": 2
+  },
+  "resultados": {
+    "1": 0,
+    "2": 86,
+    "3": 122,
+    "4": 47
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco CIEGO (medicion final, no usar para ajustar): E-14 oficial 2023 copia delegados, doble transcripcion independiente; casillas en desacuerdo o ilegibles = null."
+}
