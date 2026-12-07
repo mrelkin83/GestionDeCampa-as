@@ -761,6 +761,48 @@ php scripts/worker.php
 # php scripts/worker.php --una-pasada
 ```
 
+### Lectura de E-14 con IA (Fase D): cola `ia`
+
+Las fotos de las actas se leen en segundo plano con Claude. Cada foto es un
+trabajo `preconteo:leer-acta` en la cola `ia`, que consume un proceso
+trabajador aparte (el de mensajes no la atiende):
+
+```bash
+php scripts/worker.php --cola=ia
+```
+
+Para el día D se lanzan **varios procesos en paralelo** (por ejemplo 8, cada
+uno con su propia terminal, servicio o entrada de supervisor): es seguro porque
+cada trabajo se reserva con un `UPDATE` condicional. Cada lectura tarda de 10 a
+40 s, así que 8 procesos leen unas 15 a 40 actas por minuto. Un trabajo se
+reintenta dos veces más (a los 60 y 120 s) ante errores transitorios; al tercer
+fallo la lectura queda `fallida` y se avisa con una alerta. En hosting sin
+procesos persistentes sirve `--una-pasada` desde cron, con más latencia.
+
+Variables de entorno (ver `.env.example`; la clave solo vive en `.env`):
+
+| Variable | Por omisión | Qué hace |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | vacía | Clave de la API de Anthropic |
+| `ANTHROPIC_E14_HABILITADA` | `false` | Interruptor: apagado, no se encola nada |
+| `ANTHROPIC_MODELO_E14` | `claude-opus-5-5` | Modelo |
+| `ANTHROPIC_E14_ESFUERZO` | `medium` | `low`, `medium`, `high`, `xhigh` o `max` |
+| `ANTHROPIC_E14_PRESUPUESTO_USD_DIA` | `0` | Tope diario en USD (0 = sin tope); al superarlo se deja de encolar, se registra en el log y el tablero avisa |
+| `ANTHROPIC_E14_FALLBACK` | `true` | Respaldo automático del servidor ante rechazos |
+| `ANTHROPIC_E14_LECTOR` | `claude` | `claude` o `fake` (solo pruebas) |
+| `ANTHROPIC_PRECIO_ENTRADA_MTOK` / `ANTHROPIC_PRECIO_SALIDA_MTOK` | `4` / `20` | USD por millón de tokens, para el costo estimado |
+| `ANTHROPIC_TIMEOUT` | `180` | Segundos máximos por llamada |
+| `ACTAS_PATH` | `storage/uploads/actas` | Dónde se guardan las fotos de las actas; en producción, fuera del docroot |
+
+Antes de activarla hay que pasar el banco de pruebas
+(`php scripts/evaluar-e14.php --confirmar-costo`, ver
+`tests/fixtures/e14/README.md`): precisión de al menos 99 % por casilla legible
+y cero lecturas erróneas con seguridad. Se gasta dinero real por cada foto leída.
+
+Las fotos solo se ven por el endpoint autenticado
+`/api/internal/preconteo/evidencia/{id}/imagen` (coordinación o el testigo que
+subió el acta); `storage/` no se sirve por HTTP.
+
 ### Qué hace falta instalado
 
 | | Antes | Ahora |
@@ -770,8 +812,8 @@ php scripts/worker.php
 | Procesos | 5 servicios con Docker | 1 servidor web + 1 trabajador |
 | Dependencias | 4 árboles de `node_modules` + Composer | 2 librerías de Composer |
 
-`vendor/` solo aporta `dompdf` y `PhpSpreadsheet`, para los reportes en PDF
-y Excel. La aplicación arranca sin él —el autoloader propio cubre todo el
+`vendor/` aporta `dompdf` y `PhpSpreadsheet` (reportes en PDF y Excel) y,
+desde la Fase D, `anthropic-ai/sdk` con `guzzlehttp/guzzle` (lectura de E-14). La aplicación arranca sin él —el autoloader propio cubre todo el
 código del proyecto— y en ese caso el reporte lo dice en su mensaje de
 error en lugar de quedar colgado.
 

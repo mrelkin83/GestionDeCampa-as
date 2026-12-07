@@ -26,6 +26,7 @@ use App\Controllers\Api\PrecountController;
 use App\Controllers\Api\PreconteoStreamController;
 use App\Controllers\Api\PuestoVotacionController;
 use App\Controllers\Api\ReporteController;
+use App\Controllers\Api\RevisionActaController;
 use App\Controllers\Api\RoleController;
 use App\Controllers\Api\SegmentoController;
 use App\Controllers\Api\VotanteController;
@@ -257,6 +258,12 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas']);
         $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
             ->middleware('permission:diad.actas.validate');
+        // Revision de un acta (fotos, digitado, lectura de IA) y entrega de las fotos.
+        // La foto la ve quien valida o el testigo que la subio: el permiso se
+        // comprueba dentro, no con middleware.
+        $router->get('/internal/preconteo/acta/{id}/revision', [RevisionActaController::class, 'revision'])
+            ->middleware('permission:diad.actas.validate');
+        $router->get('/internal/preconteo/evidencia/{id}/imagen', [RevisionActaController::class, 'imagen']);
         /*
         |--------------------------------------------------------------
         | Analitica

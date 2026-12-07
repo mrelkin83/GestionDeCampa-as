@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use App\Core\Database;
+use App\Core\Model;
+use App\Core\Response;
+use App\Models\PrecountEvidence;
+
+/**
+ * Entrega las fotos de las actas con control de acceso.
+ *
+ * Es la unica puerta a las fotos: no existe ninguna ruta estatica. Pueden
+ * verlas quienes validan actas (coordinacion, administracion) y el testigo
+ * que reporto esa acta.
+ */
+final class EvidenciaImagenService
+{
+    public function puedeVer(Model $usuario, PrecountEvidence $evidencia): bool
+    {
+        if (method_exists($usuario, 'hasRole') && $usuario->hasRole('super_admin')) {
+            return true;
+        }
+
+        if (method_exists($usuario, 'hasPermission') && $usuario->hasPermission('diad.actas.validate')) {
+            return true;
+        }
+
+        $fila = Database::connection()->selectOne(
+            'SELECT 1 AS ok FROM `precount_metadata`'
+            . ' WHERE `precount_record_id` = ? AND `reportado_por_usuario_id` = ? LIMIT 1',
+            [(int) $evidencia->getAttribute('precount_record_id'), (int) $usuario->getKey()]
+        );
+
+        return $fila !== null;
+    }
+
+    public function responder(int $evidenciaId, ?Model $usuario, bool $miniatura = false): Response
+    {
+        if ($usuario === null) {
+            return Response::error('No autenticado.', 401);
+        }
+
+        $evidencia = PrecountEvidence::find($evidenciaId);
+
+        if ($evidencia === null) {
+            return Response::error('Evidencia no encontrada.', 404);
+        }
+
+        if (!$this->puedeVer($usuario, $evidencia)) {
+            return Response::error('No tienes permiso para ver esta imagen.', 403);
+        }
+
+        // Una acta sin miniatura sirve la imagen completa.
+        $ruta = ($miniatura ? ActaAlmacen::rutaDe($evidencia, true) : null) ?? ActaAlmacen::rutaDe($evidencia);
+
+        if ($ruta === null) {
+            return Response::error('La imagen no esta disponible.', 404);
+        }
+
+        $contenido = file_get_contents($ruta);
+
+        if ($contenido === false) {
+            return Response::error('La imagen no esta disponible.', 404);
+        }
+
+        return Response::make($contenido, 200)->withHeaders([
+            'Content-Type' => ActaAlmacen::mimeDe($ruta),
+            'Content-Length' => (string) strlen($contenido),
+            'Cache-Control' => 'private, max-age=300',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+}

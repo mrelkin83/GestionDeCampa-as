@@ -8,6 +8,7 @@ use App\Core\Config;
 use App\Core\Controller;
 use App\Core\Database;
 use App\Core\Dates;
+use App\Core\Logger;
 use App\Core\Request;
 use App\Core\Response;
 use App\Models\Candidato;
@@ -19,8 +20,10 @@ use App\Models\PrecountRecord;
 use App\Models\PrecountValidation;
 use App\Models\PrecountVote;
 use App\Models\TestigoAsignacion;
+use App\Services\ActaEstadoService;
 use App\Services\ActaImagenService;
 use App\Services\AgregadosService;
+use App\Services\E14\LecturaActaService;
 
 /**
  * Preconteo electoral del dia D.
@@ -41,7 +44,9 @@ final class PrecountController extends Controller
 
     public function __construct(
         private readonly AgregadosService $agregados = new AgregadosService(),
-        private readonly ActaImagenService $imagenes = new ActaImagenService()
+        private readonly ActaImagenService $imagenes = new ActaImagenService(),
+        private readonly ActaEstadoService $estados = new ActaEstadoService(),
+        private readonly LecturaActaService $lecturas = new LecturaActaService()
     ) {
     }
 
@@ -339,9 +344,10 @@ final class PrecountController extends Controller
         }
 
         $imagenesRechazadas = 0;
+        $evidenciasParaLeer = [];
 
         $resultado = Database::connection()->transaction(
-            function () use ($datos, $resultados, $cargoId, $imagenes, $usuario, $gps, $request, &$imagenesRechazadas): array {
+            function () use ($datos, $resultados, $cargoId, $imagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
                 $mesaId = (int) $datos['polling_table_id'];
 
                 // Cada reporte guarda su propia version: una correccion no
@@ -369,8 +375,12 @@ final class PrecountController extends Controller
 
                 foreach ($imagenes as $imagen) {
                     // Una imagen invalida no tumba el reporte, pero se avisa.
-                    if ($this->imagenes->guardar((int) $record->getKey(), $imagen) === null) {
+                    $evidencia = $this->imagenes->guardar((int) $record->getKey(), $imagen);
+
+                    if ($evidencia === null) {
                         ++$imagenesRechazadas;
+                    } elseif ($evidencia->getAttribute('imagen_url') !== 'pendiente') {
+                        $evidenciasParaLeer[] = (int) $evidencia->getKey();
                     }
                 }
 
@@ -401,7 +411,7 @@ final class PrecountController extends Controller
                     : PrecountRecord::ESTADO_REPORTADA;
 
                 $record->update(['estado' => $estado]);
-                $this->marcarMesa($mesaId, $cargoId, $estado, (int) $record->getKey(), false);
+                $this->estados->marcarMesa($mesaId, $cargoId, $estado, (int) $record->getKey(), false);
 
                 return [
                     'record_id' => (int) $record->getKey(),
@@ -416,6 +426,14 @@ final class PrecountController extends Controller
         );
 
         $resultado['imagenes_rechazadas'] = $imagenesRechazadas;
+
+        // La IA lee las fotos en segundo plano y solo despues del commit: el
+        // envio del testigo nunca espera a la IA ni falla por ella.
+        try {
+            $this->lecturas->encolar($evidenciasParaLeer);
+        } catch (\Throwable $e) {
+            Logger::error('No se pudo encolar la lectura de las actas', ['error' => $e->getMessage()]);
+        }
 
         return $this->created($resultado, 'Acta registrada exitosamente');
     }
@@ -433,32 +451,12 @@ final class PrecountController extends Controller
             'comentario' => 'nullable|string|max:1000',
         ]);
 
-        $validar = $datos['accion'] === 'VALIDAR';
-        $estado = $validar ? PrecountRecord::ESTADO_VALIDADA : PrecountRecord::ESTADO_OBSERVADA;
-
-        Database::connection()->transaction(function () use ($record, $datos, $estado, $validar): void {
-            $cambios = ['estado' => $estado];
-
-            if (isset($datos['comentario'])) {
-                $cambios['observaciones'] = $datos['comentario'];
-            }
-
-            $record->update($cambios);
-
-            $this->marcarMesa(
-                (int) $record->getAttribute('polling_table_id'),
-                (int) $record->getAttribute('election_position_id'),
-                $estado,
-                (int) $record->getKey(),
-                $validar
-            );
-
-            // Los resultados en vivo solo cambian al validar: es el unico
-            // estado que entra en los agregados.
-            if ($validar) {
-                $this->agregados->recalcular($record);
-            }
-        });
+        $estado = $this->estados->resolver(
+            $record,
+            (string) $datos['accion'],
+            isset($datos['comentario']) ? (string) $datos['comentario'] : null
+        );
+        $validar = $estado === PrecountRecord::ESTADO_VALIDADA;
 
         return $this->success([
             'record_id' => (int) $record->getKey(),
@@ -570,32 +568,6 @@ final class PrecountController extends Controller
     // -----------------------------------------------------------------
     // Interno
     // -----------------------------------------------------------------
-
-    /** Crea o actualiza el estado de la mesa para el cargo. */
-    private function marcarMesa(int $mesaId, int $cargoId, string $estado, int $recordId, bool $validada): void
-    {
-        $cambios = [
-            'estado' => $estado,
-            'precount_record_id' => $recordId,
-            'reportada_at' => Dates::nowString(),
-        ];
-
-        if ($validada) {
-            $cambios['validada_at'] = Dates::nowString();
-        }
-
-        $existente = MesaCargoStatus::where('mesa_cargo_status.mesa_id', '=', $mesaId)
-            ->where('mesa_cargo_status.cargo_id', '=', $cargoId)
-            ->first();
-
-        if ($existente instanceof MesaCargoStatus) {
-            $existente->update($cambios);
-
-            return;
-        }
-
-        MesaCargoStatus::create($cambios + ['mesa_id' => $mesaId, 'cargo_id' => $cargoId]);
-    }
 
     /**
      * Normaliza los resultados del acta. Devuelve null si alguno viene mal.

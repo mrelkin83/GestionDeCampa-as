@@ -294,6 +294,42 @@ ALTER TABLE precount_validations MODIFY tipo ENUM(
 - Acta ya `VALIDADA`: se genera la alerta, pero el estado no cambia.
 - `ActaImagenService` deja `procesado = 0`.
 
+### Fase D – Implementado / desviaciones
+
+**Estado:** implementada completa y probada con `FakeLectorE14` (suite `tests/LecturaE14Test.php`, 124 pruebas). La lectura real contra la API **no se ha ejecutado**: falta `ANTHROPIC_API_KEY` y pasar el banco de pruebas. El interruptor `ANTHROPIC_E14_HABILITADA` viene en `false`.
+
+**Qué se construyó**
+
+- Migración `2026_12_07_003_lecturas_ia_e14.sql` y `schema.sql`: tabla `precount_lecturas_ia` y tres tipos nuevos de alerta en `precount_validations.tipo`.
+- `app/Services/E14/`: `LectorE14` (interfaz), `LecturaE14` (DTO), `LectorE14Exception` (distingue errores reintentables de definitivos), `ClaudeLectorE14`, `FakeLectorE14`, `ComparadorE14`, `LecturaActaService` (orquestador) y `prompt-e14.md` (prompt del sistema).
+- `Worker`: trabajo `preconteo:leer-acta`; ahora pasa el número de intento al despachador.
+- Pantalla de revisión (`views/pages/dashboard/revision-acta.php`, `assets/js/revision-acta.js`), enlazada desde las alertas de `dia-d.php`, y `GET /api/internal/preconteo/acta/{id}/revision`.
+- Servicios nuevos compartidos: `ActaEstadoService` (extrae `marcarMesa` y la validación del controlador, sin cambiar su comportamiento), `ActaAlmacen`, `EvidenciaImagenService` y `RevisionActaService`.
+- `scripts/evaluar-e14.php` y `tests/fixtures/e14/README.md` (formato de `esperado.json`).
+
+**Fotos de actas (requisito añadido).** Antes no se podían ver: `.htaccess` responde 404 a `/storage` y ninguna ruta las servía.
+
+- `GET /api/internal/preconteo/evidencia/{id}/imagen` (`?miniatura=1` para la miniatura) sirve el archivo con su `Content-Type`, `Cache-Control: private, max-age=300` y `X-Content-Type-Options: nosniff`. Lo ve quien tenga `diad.actas.validate` (o `super_admin`) y el testigo que reportó esa acta (`precount_metadata.reportado_por_usuario_id`); el resto recibe 403, un id inexistente 404. La interfaz web tiene la ruta equivalente `/dia-d/evidencia/{id}/imagen` con sesión.
+- Path traversal: la ruta se resuelve solo con el último segmento del nombre guardado, validado contra una lista cerrada de caracteres, y con `realpath` comprobando que quede dentro del directorio de actas.
+- El directorio es configurable: `config/app.php` clave `actas_path` (variable `ACTAS_PATH`), por omisión `storage/uploads/actas`; en producción puede ir fuera del docroot. `ActaImagenService` y el endpoint lo usan.
+- `storage/.htaccess` (`Require all denied`, motor PHP apagado) como defensa adicional.
+
+**Desviaciones respecto al plan**
+
+1. **Respaldo ante rechazos.** El SDK sí expone `fallbacks` (solo en `$client->beta->messages->create`, con el beta `server-side-fallback-2026-07-01`), así que se usa `fallbacks: 'default'`. Se puede apagar con `ANTHROPIC_E14_FALLBACK=false`. El costo se calcula con los precios configurados aunque conteste un modelo de respaldo (el modelo que respondió se guarda en `resultado.modelo_respuesta` cuando difiere).
+2. **Errores definitivos.** Solo se reintentan 429, 408/409, 5xx y fallos de red. Un 400/401/403 o `max_tokens` deja la lectura `fallida` de inmediato, sin gastar los tres intentos.
+3. **`fallida` y `rechazada` no observan el acta.** Dejan una alerta `ACTA_ILEGIBLE` WARNING para revisión humana, pero no pasan el acta a `OBSERVADA`: si la API cae el día D, no deben quedar observadas todas las actas. Solo una `CRITICAL` (discrepancia o mesa que no coincide) observa el acta.
+4. **Interfaz `LectorE14`.** Se añadió `modelo(): string` (parte de la clave de idempotencia).
+5. **Intento actual.** El Worker no exponía el número de intento: `despachar()` lo recibe ahora y el servicio marca `fallida` en el último, porque el Worker descarta el trabajo sin dejar rastro.
+6. **URLs.** `precount_evidence.imagen_url` conserva el nombre del archivo (`/storage/uploads/actas/...`), porque es lo que permite resolver la ruta; no se puede guardar la URL del endpoint porque lleva el id, que no existe hasta insertar. La API y la vista de revisión devuelven siempre la URL del endpoint por id.
+7. **Pantalla web y token.** La interfaz web se autentica con sesión y la API con token, así que la pantalla no puede llamar a `/api` desde el navegador. Usa rutas propias (`/dia-d/acta/{id}`, `/dia-d/evidencia/{id}/imagen`, `POST /dia-d/acta/{id}/validar`) sobre los mismos servicios que la API; la regla de negocio y los permisos son los mismos. El endpoint `POST /api/internal/preconteo/acta/{id}/validar` sigue igual.
+8. **Permiso de revisión.** El endpoint de revisión y la pantalla exigen `diad.actas.validate`, no `diad.actas.view`: el rol `testigo` tiene `view` y no debe ver la lectura de la IA (rompería la independencia de las dos lecturas).
+9. **Autenticación del SDK.** La versión instalada (1.17.0) envía la clave como `Authorization: Bearer <clave>`.
+10. **Aviso de presupuesto.** Además del log, el tablero del día D muestra un aviso cuando el gasto de hoy alcanza `ANTHROPIC_E14_PRESUPUESTO_USD_DIA`.
+11. **Comparación.** Las casillas que la IA devuelve en `null` nunca generan diferencia (no hay con qué discrepar); solo suben el porcentaje de casillas sin leer. Un candidato que el testigo no digitó se compara como 0. Si el acta ya no es la versión vigente de la mesa, la IA no toca el estado de la mesa.
+
+**Dependencias nuevas** (autorizadas por el usuario): `anthropic-ai/sdk ^1.17` y `guzzlehttp/guzzle ^7` (instaladas v1.17.0 y 7.17.4).
+
 ### Mejora posterior (D2, no entra en la primera versión)
 
 **Prellenado:** con conexión, la PWA mostraría la lectura de la IA para que el testigo solo confirme. Queda fuera de la primera versión porque rompe la independencia de las dos lecturas: el testigo tendería a aceptar lo que proponga la IA. Se puede ofrecer solo a los coordinadores.

@@ -19,6 +19,7 @@ use App\Controllers\Web\CuentaWebController;
 use App\Controllers\Web\DashboardWebController;
 use App\Controllers\Web\EventoWebController;
 use App\Controllers\Web\FinanzasWebController;
+use App\Controllers\Web\RevisionActaWebController;
 use App\Controllers\Web\SegmentoWebController;
 use App\Controllers\Web\TestigoWebController;
 use App\Controllers\Web\VotanteWebController;
@@ -55,6 +56,14 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
     // Tableros
     $router->get('/dashboard', [DashboardWebController::class, 'index']);
     $router->get('/dia-d', [DashboardWebController::class, 'diaD']);
+
+    // Revision de actas: foto | digitado | IA. Validar es accion de coordinacion.
+    $router->get('/dia-d/acta/{id}', [RevisionActaWebController::class, 'ver'])
+        ->middleware('permission:diad.actas.validate');
+    $router->post('/dia-d/acta/{id}/validar', [RevisionActaWebController::class, 'resolver'])
+        ->middleware('permission:diad.actas.validate');
+    // La foto la ve quien valida o el testigo que la subio (se comprueba dentro).
+    $router->get('/dia-d/evidencia/{id}/imagen', [RevisionActaWebController::class, 'imagen']);
 
     // Votantes
     $router->get('/votantes', [VotanteWebController::class, 'index']);

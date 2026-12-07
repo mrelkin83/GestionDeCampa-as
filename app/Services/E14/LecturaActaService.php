@@ -1,0 +1,471 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\E14;
+
+use App\Core\Config;
+use App\Core\Database;
+use App\Core\Dates;
+use App\Core\Logger;
+use App\Core\Queue;
+use App\Models\MesaCargoStatus;
+use App\Models\PrecountEvidence;
+use App\Models\PrecountLecturaIa;
+use App\Models\PrecountRecord;
+use App\Models\PrecountValidation;
+use App\Services\ActaAlmacen;
+use App\Services\ActaEstadoService;
+use Throwable;
+
+/**
+ * Orquesta la lectura de una foto de acta por IA: encola, lee, compara,
+ * guarda la lectura y genera las alertas.
+ *
+ * La IA es un segundo lector, no reemplaza al testigo: nada de lo que
+ * lee modifica los votos digitados; solo produce alertas y, si hay una
+ * critica, pasa el acta a OBSERVADA para que un coordinador decida.
+ */
+final class LecturaActaService
+{
+    public const TRABAJO = 'preconteo:leer-acta';
+    public const COLA = 'ia';
+
+    public function __construct(
+        private ?LectorE14 $lector = null,
+        private readonly ComparadorE14 $comparador = new ComparadorE14(),
+        private readonly ActaEstadoService $estados = new ActaEstadoService()
+    ) {
+    }
+
+    // -----------------------------------------------------------------
+    // Encolado: interruptor y presupuesto
+    // -----------------------------------------------------------------
+
+    public function habilitada(): bool
+    {
+        return (bool) Config::get('services.anthropic.e14_habilitada', false);
+    }
+
+    /** Gasto estimado de hoy en lecturas de IA, en USD. */
+    public function gastoHoy(): float
+    {
+        $fila = Database::connection()->selectOne(
+            'SELECT COALESCE(SUM(`costo_usd`), 0) AS total FROM `precount_lecturas_ia` WHERE DATE(`created_at`) = ?',
+            [Dates::today()]
+        );
+
+        return (float) ($fila['total'] ?? 0);
+    }
+
+    /** True si hay tope diario y ya se alcanzo. 0 o vacio = sin tope. */
+    public function presupuestoSuperado(): bool
+    {
+        $tope = (float) Config::get('services.anthropic.e14_presupuesto_usd_dia', 0);
+
+        return $tope > 0 && $this->gastoHoy() >= $tope;
+    }
+
+    /**
+     * Encola la lectura de las fotos indicadas. Devuelve cuantas encolo.
+     * Debe llamarse DESPUES del commit de la transaccion que las creo.
+     *
+     * @param list<int> $evidenciaIds
+     */
+    public function encolar(array $evidenciaIds): int
+    {
+        if ($evidenciaIds === [] || !$this->habilitada()) {
+            return 0;
+        }
+
+        if ($this->presupuestoSuperado()) {
+            Logger::warning('Presupuesto diario de lectura de E-14 superado: no se encolan lecturas', [
+                'gasto_usd' => $this->gastoHoy(),
+                'evidencias' => $evidenciaIds,
+            ]);
+
+            return 0;
+        }
+
+        foreach ($evidenciaIds as $id) {
+            Queue::push(self::TRABAJO, ['evidence_id' => $id], self::COLA);
+        }
+
+        return count($evidenciaIds);
+    }
+
+    // -----------------------------------------------------------------
+    // Procesamiento (lo ejecuta el Worker)
+    // -----------------------------------------------------------------
+
+    /**
+     * Lee una foto y registra el resultado.
+     *
+     * Con una lectura completada o rechazada para esa foto y ese modelo no
+     * hace nada (idempotencia). Un error transitorio se relanza para que el
+     * Worker reintente; con $ultimoIntento, o si el error es definitivo, la
+     * lectura queda 'fallida' y se avisa a coordinacion.
+     */
+    public function procesar(int $evidenciaId, bool $ultimoIntento = false): ?PrecountLecturaIa
+    {
+        $evidencia = PrecountEvidence::find($evidenciaId);
+
+        if ($evidencia === null) {
+            return null;
+        }
+
+        $record = PrecountRecord::find((int) $evidencia->getAttribute('precount_record_id'));
+
+        if ($record === null) {
+            return null;
+        }
+
+        $lector = $this->lector();
+        $modelo = $lector->modelo();
+
+        $lectura = PrecountLecturaIa::where('precount_lecturas_ia.precount_evidence_id', '=', $evidenciaId)
+            ->where('precount_lecturas_ia.modelo', '=', $modelo)
+            ->first();
+
+        if ($lectura instanceof PrecountLecturaIa) {
+            if (in_array($lectura->getAttribute('estado'), [PrecountLecturaIa::COMPLETADA, PrecountLecturaIa::RECHAZADA], true)) {
+                return $lectura;
+            }
+        } else {
+            try {
+                $lectura = PrecountLecturaIa::create([
+                    'precount_evidence_id' => $evidenciaId,
+                    'precount_record_id' => (int) $record->getKey(),
+                    'modelo' => $modelo,
+                    'estado' => PrecountLecturaIa::PENDIENTE,
+                ]);
+            } catch (Throwable $e) {
+                // Otro proceso la acaba de crear (reserva caducada): que la termine el.
+                Logger::warning('Lectura de E-14 ya en curso', ['evidence_id' => $evidenciaId]);
+
+                return null;
+            }
+        }
+
+        $ruta = ActaAlmacen::rutaDe($evidencia);
+        $binario = $ruta === null ? false : @file_get_contents($ruta);
+
+        if ($binario === false || $binario === '') {
+            return $this->fallar($lectura, $evidencia, $record, 'No se encontro el archivo de la foto del acta.');
+        }
+
+        $info = @getimagesizefromstring($binario);
+        $mime = is_array($info) ? (string) $info['mime'] : 'image/jpeg';
+        $contexto = $this->construirContexto($record);
+
+        try {
+            $resultado = $lector->leer($binario, $mime, $contexto);
+        } catch (LectorE14Exception $e) {
+            if (!$e->reintentable || $ultimoIntento) {
+                return $this->fallar($lectura, $evidencia, $record, $e->getMessage());
+            }
+
+            $lectura->update(['error' => $e->getMessage()]);
+
+            throw $e;
+        } catch (Throwable $e) {
+            if ($ultimoIntento) {
+                return $this->fallar($lectura, $evidencia, $record, $e->getMessage());
+            }
+
+            $lectura->update(['error' => $e->getMessage()]);
+
+            throw $e;
+        }
+
+        if ($resultado->rechazada) {
+            return $this->registrarRechazo($lectura, $evidencia, $record, $resultado);
+        }
+
+        return $this->registrarLectura($lectura, $evidencia, $record, $resultado, $contexto);
+    }
+
+    // -----------------------------------------------------------------
+    // Contexto del prompt
+    // -----------------------------------------------------------------
+
+    /**
+     * Mesa, puesto, cargo y candidatos esperados, sacados de la base de datos.
+     *
+     * @return array<string, mixed>
+     */
+    public function construirContexto(PrecountRecord $record): array
+    {
+        $db = Database::connection();
+
+        $mesa = $db->selectOne(
+            'SELECT m.`numero` AS mesa, p.`codigo` AS puesto_codigo, p.`nombre` AS puesto,'
+            . ' mu.`nombre` AS municipio, d.`nombre` AS departamento, z.`nombre` AS zona'
+            . ' FROM `mesas` m'
+            . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+            . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
+            . ' INNER JOIN `departamentos` d ON d.`id` = mu.`departamento_id`'
+            . ' LEFT JOIN `zonas_electorales` z ON z.`id` = p.`zona_electoral_id`'
+            . ' WHERE m.`id` = ?',
+            [(int) $record->getAttribute('polling_table_id')]
+        ) ?? [];
+
+        $cargo = $db->selectOne(
+            'SELECT `id`, `tipo`, `nombre` FROM `election_positions` WHERE `id` = ?',
+            [(int) $record->getAttribute('election_position_id')]
+        ) ?? [];
+
+        $candidatos = $db->select(
+            'SELECT `id`, `nombre`, `partido_politico`, `numero_tarjeton` FROM `candidates`'
+            . ' WHERE `election_position_id` = ? ORDER BY CAST(`numero_tarjeton` AS UNSIGNED), `id`',
+            [(int) $record->getAttribute('election_position_id')]
+        );
+
+        return [
+            'departamento' => $mesa['departamento'] ?? null,
+            'municipio' => $mesa['municipio'] ?? null,
+            'zona' => $mesa['zona'] ?? null,
+            'puesto' => $mesa['puesto'] ?? null,
+            'puesto_codigo' => $mesa['puesto_codigo'] ?? null,
+            'mesa' => $mesa['mesa'] ?? null,
+            'cargo' => ['id' => (int) ($cargo['id'] ?? 0), 'tipo' => $cargo['tipo'] ?? null, 'nombre' => $cargo['nombre'] ?? null],
+            'candidatos' => array_map(static fn (array $c): array => [
+                'candidate_id' => (int) $c['id'],
+                'nombre' => $c['nombre'],
+                'partido' => $c['partido_politico'],
+                'numero_tarjeton' => $c['numero_tarjeton'],
+            ], $candidatos),
+        ];
+    }
+
+    // -----------------------------------------------------------------
+    // Registro de resultados
+    // -----------------------------------------------------------------
+
+    /** @param array<string, mixed> $contexto */
+    private function registrarLectura(
+        PrecountLecturaIa $lectura,
+        PrecountEvidence $evidencia,
+        PrecountRecord $record,
+        LecturaE14 $resultado,
+        array $contexto
+    ): PrecountLecturaIa {
+        $datos = $resultado->resultado ?? [];
+
+        // Solo cuentan los candidatos de ESTE cargo; los ajenos se descartan.
+        $permitidos = array_flip(array_map(static fn (array $c): int => $c['candidate_id'], $contexto['candidatos']));
+        $limpios = [];
+        $descartados = 0;
+
+        foreach ((array) ($datos['resultados'] ?? []) as $fila) {
+            $id = (int) ($fila['candidate_id'] ?? 0);
+
+            if (!isset($permitidos[$id])) {
+                ++$descartados;
+
+                continue;
+            }
+
+            $limpios[$id] ??= [
+                'candidate_id' => $id,
+                'votos' => isset($fila['votos']) ? (int) $fila['votos'] : null,
+                'legible' => (bool) ($fila['legible'] ?? false),
+            ];
+        }
+
+        $datos['resultados'] = array_values($limpios);
+
+        if ($descartados > 0) {
+            $datos['candidatos_ajenos_descartados'] = $descartados;
+        }
+
+        if ($resultado->modeloRespuesta !== null && $resultado->modeloRespuesta !== $lectura->getAttribute('modelo')) {
+            $datos['modelo_respuesta'] = $resultado->modeloRespuesta;
+        }
+
+        $comparacion = $this->comparador->comparar($this->digitado($record), $datos, $contexto);
+        $legibilidad = in_array($datos['legibilidad'] ?? null, ['buena', 'regular', 'mala'], true) ? $datos['legibilidad'] : null;
+
+        Database::connection()->transaction(function () use ($lectura, $evidencia, $record, $resultado, $datos, $comparacion, $legibilidad): void {
+            $lectura->update([
+                'estado' => PrecountLecturaIa::COMPLETADA,
+                'resultado' => $datos,
+                'coincide' => $comparacion['coincide'],
+                'diferencias' => $comparacion['diferencias'],
+                'legibilidad' => $legibilidad,
+                'tokens_entrada' => $resultado->tokensEntrada,
+                'tokens_salida' => $resultado->tokensSalida,
+                'costo_usd' => $resultado->costoUsd,
+                'duracion_ms' => $resultado->duracionMs,
+                'error' => null,
+            ]);
+
+            $hayCritica = false;
+
+            foreach ($comparacion['alertas'] as $alerta) {
+                PrecountValidation::create([
+                    'precount_record_id' => $record->getKey(),
+                    'tipo' => $alerta['tipo'],
+                    'severidad' => $alerta['severidad'],
+                    'mensaje' => $alerta['mensaje'],
+                ]);
+
+                $hayCritica = $hayCritica || $alerta['severidad'] === 'CRITICAL';
+            }
+
+            if ($hayCritica) {
+                $this->observar($record);
+            }
+
+            $evidencia->update([
+                'procesado' => true,
+                'procesado_at' => Dates::nowString(),
+                'legible' => $legibilidad !== 'mala',
+                'error_procesamiento' => null,
+                'ocr_text' => json_encode([
+                    'modelo' => $lectura->getAttribute('modelo'),
+                    'encabezado' => $datos['encabezado'] ?? null,
+                    'corporacion' => $datos['corporacion'] ?? null,
+                    'totales' => $datos['totales'] ?? null,
+                    'legibilidad' => $legibilidad,
+                    'coincide' => $comparacion['coincide'],
+                    'diferencias' => count($comparacion['diferencias']),
+                ], JSON_UNESCAPED_UNICODE),
+            ]);
+        });
+
+        return $lectura;
+    }
+
+    private function registrarRechazo(
+        PrecountLecturaIa $lectura,
+        PrecountEvidence $evidencia,
+        PrecountRecord $record,
+        LecturaE14 $resultado
+    ): PrecountLecturaIa {
+        $motivo = $resultado->motivoRechazo ?? 'El modelo rechazo la solicitud.';
+
+        Database::connection()->transaction(function () use ($lectura, $evidencia, $record, $resultado, $motivo): void {
+            $lectura->update([
+                'estado' => PrecountLecturaIa::RECHAZADA,
+                'error' => $motivo,
+                'tokens_entrada' => $resultado->tokensEntrada,
+                'tokens_salida' => $resultado->tokensSalida,
+                'costo_usd' => $resultado->costoUsd,
+                'duracion_ms' => $resultado->duracionMs,
+            ]);
+
+            PrecountValidation::create([
+                'precount_record_id' => $record->getKey(),
+                'tipo' => 'ACTA_ILEGIBLE',
+                'severidad' => 'WARNING',
+                'mensaje' => 'La IA no leyo la foto del acta (rechazada): requiere revision humana.',
+            ]);
+
+            $evidencia->update([
+                'procesado' => true,
+                'procesado_at' => Dates::nowString(),
+                'error_procesamiento' => $motivo,
+            ]);
+        });
+
+        return $lectura;
+    }
+
+    private function fallar(
+        PrecountLecturaIa $lectura,
+        PrecountEvidence $evidencia,
+        PrecountRecord $record,
+        string $error
+    ): PrecountLecturaIa {
+        Logger::error('Lectura de E-14 fallida', [
+            'evidence_id' => (int) $evidencia->getKey(),
+            'error' => $error,
+        ]);
+
+        Database::connection()->transaction(function () use ($lectura, $evidencia, $record, $error): void {
+            $lectura->update(['estado' => PrecountLecturaIa::FALLIDA, 'error' => $error]);
+
+            PrecountValidation::create([
+                'precount_record_id' => $record->getKey(),
+                'tipo' => 'ACTA_ILEGIBLE',
+                'severidad' => 'WARNING',
+                'mensaje' => 'No se pudo leer la foto del acta con la IA: requiere revision humana.',
+            ]);
+
+            $evidencia->update(['error_procesamiento' => $error]);
+        });
+
+        return $lectura;
+    }
+
+    /**
+     * Pasa el acta a OBSERVADA, salvo que ya este VALIDADA: un acta validada
+     * nunca cambia de estado sola, solo recibe la alerta. Si el acta ya no es
+     * la vigente de la mesa (hay una version mas nueva), tampoco se toca la mesa.
+     */
+    private function observar(PrecountRecord $record): void
+    {
+        $record = PrecountRecord::find((int) $record->getKey()) ?? $record;
+
+        if ($record->getAttribute('estado') === PrecountRecord::ESTADO_VALIDADA) {
+            return;
+        }
+
+        $mesaId = (int) $record->getAttribute('polling_table_id');
+        $cargoId = (int) $record->getAttribute('election_position_id');
+
+        $estadoMesa = MesaCargoStatus::where('mesa_cargo_status.mesa_id', '=', $mesaId)
+            ->where('mesa_cargo_status.cargo_id', '=', $cargoId)
+            ->first();
+
+        $esVigente = !$estadoMesa instanceof MesaCargoStatus
+            || (int) $estadoMesa->getAttribute('precount_record_id') === (int) $record->getKey();
+
+        if ($estadoMesa instanceof MesaCargoStatus && $estadoMesa->getAttribute('estado') === 'VALIDADA') {
+            return;
+        }
+
+        $record->update(['estado' => PrecountRecord::ESTADO_OBSERVADA]);
+
+        if ($esVigente) {
+            $this->estados->marcarMesa($mesaId, $cargoId, PrecountRecord::ESTADO_OBSERVADA, (int) $record->getKey(), false);
+        }
+    }
+
+    /**
+     * Lo digitado por el testigo, en el formato del comparador.
+     *
+     * @return array<string, mixed>
+     */
+    public function digitado(PrecountRecord $record): array
+    {
+        $votos = [];
+
+        foreach ($record->votes()->get() as $voto) {
+            $votos[(int) $voto->getAttribute('candidate_id')] = (int) $voto->getAttribute('votos');
+        }
+
+        return [
+            'total_sufragantes' => (int) $record->getAttribute('total_sufragantes'),
+            'votos_nulos' => (int) $record->getAttribute('votos_nulos'),
+            'votos_no_marcados' => (int) $record->getAttribute('votos_no_marcados'),
+            'votos' => $votos,
+        ];
+    }
+
+    /** Lector por configuracion (e14_lector = claude|fake) o el inyectado. */
+    public function lector(): LectorE14
+    {
+        if ($this->lector !== null) {
+            return $this->lector;
+        }
+
+        $tipo = (string) Config::get('services.anthropic.e14_lector', 'claude');
+
+        return $this->lector = match ($tipo) {
+            'fake' => new FakeLectorE14(),
+            default => new ClaudeLectorE14(),
+        };
+    }
+}

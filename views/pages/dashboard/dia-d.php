@@ -15,6 +15,8 @@
  * @var array<string, mixed>|null $info
  * @var list<array<string, mixed>> $alertas
  * @var list<string> $ambitos
+ * @var bool $puedeRevisar
+ * @var bool $iaPresupuestoSuperado
  */
 
 $this->extend('layouts/app');
@@ -24,6 +26,13 @@ $this->section('content');
     'titulo' => 'Dia D',
     'descripcion' => 'Resultados del preconteo en vivo. Se actualizan solos.',
 ]) ?>
+
+<?php if (!empty($iaPresupuestoSuperado)): ?>
+    <div class="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+        Se alcanzo el presupuesto diario de lectura de actas con IA: las fotos nuevas ya no se leen
+        automaticamente y requieren revision humana.
+    </div>
+<?php endif; ?>
 
 <form method="get" action="/dia-d" class="mb-6 grid gap-4 rounded-lg border border-gray-200 bg-white p-4 sm:grid-cols-4">
     <div>
@@ -150,6 +159,10 @@ $this->section('content');
                                 <span class="text-xs text-gray-500">Mesa <?= $this->e($alerta['mesa'] ?? '?') ?></span>
                             </div>
                             <p class="mt-1 text-sm text-gray-700"><?= $this->e($alerta['mensaje']) ?></p>
+                            <?php if (!empty($puedeRevisar) && !empty($alerta['acta_id'])): ?>
+                                <a href="/dia-d/acta/<?= (int) $alerta['acta_id'] ?>"
+                                   class="mt-1 inline-block text-xs font-medium text-primary-600 hover:underline">Revisar acta</a>
+                            <?php endif; ?>
                         </li>
                     <?php endforeach; ?>
                 </ul>

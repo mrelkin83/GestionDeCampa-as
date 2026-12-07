@@ -70,7 +70,7 @@ $db->exec('SET FOREIGN_KEY_CHECKS = 0');
 foreach ([
     'reportes',
     'precount_aggregates', 'precount_validations', 'precount_metadata',
-    'precount_evidence', 'precount_votes', 'precount_records',
+    'precount_lecturas_ia', 'precount_evidence', 'precount_votes', 'precount_records',
     'mesa_cargo_status', 'candidates', 'election_positions', 'elections',
     'jobs', 'mensajes', 'campanas_comunicacion', 'templates_comunicacion',
     'donaciones', 'donantes', 'gastos', 'topes_legales',
@@ -396,7 +396,7 @@ comprobar(
     $evidencias[0]->getAttribute('hash_imagen') === $evidencias[1]->getAttribute('hash_imagen'),
     (string) $evidencias[0]->getAttribute('hash_imagen')
 );
-comprobar('la imagen queda marcada como procesada', (bool) $evidencias[0]->getAttribute('procesado') === true);
+comprobar('la imagen queda SIN procesar al guardarse (solo el lector de IA la marca procesada)', (bool) $evidencias[0]->getAttribute('procesado') === false);
 
 $rutaImagen = (string) $evidencias[0]->getAttribute('imagen_url');
 $archivo = $base . '/storage' . substr($rutaImagen, strlen('/storage'));

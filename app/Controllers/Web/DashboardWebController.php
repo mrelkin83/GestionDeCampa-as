@@ -11,6 +11,7 @@ use App\Models\Election;
 use App\Models\ElectionPosition;
 use App\Services\AgregadosService;
 use App\Services\AnalyticsService;
+use App\Services\E14\LecturaActaService;
 
 /**
  * Tablero general y tablero del dia D.
@@ -24,7 +25,8 @@ final class DashboardWebController extends WebController
 {
     public function __construct(
         private readonly AnalyticsService $analytics = new AnalyticsService(),
-        private readonly AgregadosService $agregados = new AgregadosService()
+        private readonly AgregadosService $agregados = new AgregadosService(),
+        private readonly LecturaActaService $lecturas = new LecturaActaService()
     ) {
     }
 
@@ -95,7 +97,7 @@ final class DashboardWebController extends WebController
             $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
             $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
             $alertas = Database::connection()->select(
-                'SELECT v.`severidad`, v.`tipo`, v.`mensaje`, m.`numero` AS mesa'
+                'SELECT v.`severidad`, v.`tipo`, v.`mensaje`, v.`precount_record_id` AS acta_id, m.`numero` AS mesa'
                 . ' FROM `precount_validations` v'
                 . ' INNER JOIN `precount_records` r ON r.`id` = v.`precount_record_id`'
                 . ' LEFT JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
@@ -116,7 +118,16 @@ final class DashboardWebController extends WebController
             'info' => $info,
             'alertas' => $alertas,
             'ambitos' => AgregadosService::AMBITOS,
+            'puedeRevisar' => $this->puedeRevisarActas($request->user()),
+            'iaPresupuestoSuperado' => $this->lecturas->habilitada() && $this->lecturas->presupuestoSuperado(),
         ]);
+    }
+
+    /** Quien valida actas es quien puede abrir la pantalla de revision. */
+    private function puedeRevisarActas(?\App\Core\Model $usuario): bool
+    {
+        return $usuario !== null
+            && ($this->nombreDelRol($usuario) === 'super_admin' || $usuario->hasPermission('diad.actas.validate'));
     }
 
     /**

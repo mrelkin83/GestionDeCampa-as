@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace App\Services;
 
-use App\Core\App;
-use App\Core\Dates;
 use App\Core\Logger;
 use App\Models\PrecountEvidence;
 
@@ -61,7 +59,7 @@ final class ActaImagenService
         }
 
         $nombre = $recordId . '-' . substr($hash, 0, 16) . '.' . $extension;
-        $directorio = App::instance()->storagePath('uploads/actas');
+        $directorio = ActaAlmacen::directorio();
 
         if (!is_dir($directorio) && !mkdir($directorio, 0775, true) && !is_dir($directorio)) {
             return $this->evidenciaFallida($recordId, $hash, 'No se pudo crear el directorio de actas.');
@@ -79,8 +77,8 @@ final class ActaImagenService
             'thumbnail_url' => $miniatura === null ? null : '/storage/uploads/actas/' . $miniatura,
             'hash_imagen' => $hash,
             'legible' => $legible,
-            'procesado' => true,
-            'procesado_at' => Dates::nowString(),
+            // Guardar no es procesar: lo pone en true el lector de IA al terminar.
+            'procesado' => false,
             'tamanio_kb' => round(strlen($crudo) / 1024, 2),
         ]);
     }

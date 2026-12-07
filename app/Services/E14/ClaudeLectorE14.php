@@ -1,0 +1,373 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\E14;
+
+use Anthropic\Client;
+use Anthropic\Core\Exceptions\APIConnectionException;
+use Anthropic\Core\Exceptions\APIException;
+use Anthropic\Core\Exceptions\APIStatusException;
+use App\Core\Config;
+use GuzzleHttp\Client as GuzzleClient;
+use Throwable;
+
+/**
+ * Lector de E-14 sobre Claude (SDK oficial anthropic-ai/sdk).
+ *
+ * Preprocesa la foto con GD (orientacion EXIF, lado largo de 2000 px como
+ * maximo, JPEG calidad 85, menos de 5 MB), la envia con el contexto de la
+ * mesa y los candidatos y pide salida estructurada con un esquema JSON
+ * estricto. Los errores transitorios (429, 5xx, red) se lanzan como
+ * LectorE14Exception reintentable para que el Worker los repita.
+ */
+final class ClaudeLectorE14 implements LectorE14
+{
+    /** Lado largo maximo de la imagen enviada, en pixeles. */
+    public const LADO_MAXIMO = 2000;
+
+    /** Limite por imagen de la API (5 MB); se deja margen. */
+    public const BYTES_MAXIMOS = 4_500_000;
+
+    public const MAX_TOKENS = 16000;
+
+    public const BETA_FALLBACK = 'server-side-fallback-2026-07-01';
+
+    private ?Client $cliente;
+
+    /**
+     * @param array<string, mixed> $config sobreescribe services.anthropic (pruebas, scripts)
+     */
+    public function __construct(private readonly array $config = [], ?Client $cliente = null)
+    {
+        $this->cliente = $cliente;
+    }
+
+    public function modelo(): string
+    {
+        return (string) $this->opcion('modelo_e14', 'claude-opus-5-5');
+    }
+
+    public function leer(string $imagenBinaria, string $mime, array $contexto): LecturaE14
+    {
+        $inicio = hrtime(true);
+        $jpeg = self::preprocesar($imagenBinaria);
+        $parametros = $this->construirParametros($jpeg, $contexto);
+
+        // Fuera del try: una clave que falta es un error definitivo, no de red.
+        $cliente = $this->cliente();
+
+        try {
+            $usarFallback = (bool) $this->opcion('e14_fallback', true);
+
+            // El respaldo ante rechazos solo existe en la API beta.
+            $mensaje = $usarFallback
+                ? $cliente->beta->messages->create(
+                    ...$parametros,
+                    fallbacks: 'default',
+                    betas: [self::BETA_FALLBACK]
+                )
+                : $cliente->messages->create(...$parametros);
+        } catch (APIException $e) {
+            throw new LectorE14Exception(
+                'Error de la API de Anthropic: ' . $e->getMessage(),
+                self::esTransitorio($e),
+                $e
+            );
+        } catch (Throwable $e) {
+            throw new LectorE14Exception('Error al llamar a Anthropic: ' . $e->getMessage(), true, $e);
+        }
+
+        $duracionMs = (int) round((hrtime(true) - $inicio) / 1_000_000);
+        $entrada = (int) $mensaje->usage->inputTokens;
+        $salida = (int) $mensaje->usage->outputTokens;
+        $costo = $this->costo($entrada, $salida);
+        $parada = (string) $mensaje->stopReason;
+
+        // Revisar la causa de parada ANTES de leer el contenido.
+        if ($parada === 'refusal') {
+            return LecturaE14::rechazada('El modelo rechazo la solicitud (refusal).', $entrada, $salida, $costo, $duracionMs);
+        }
+
+        if ($parada === 'max_tokens') {
+            throw new LectorE14Exception('La respuesta se corto por max_tokens.', false);
+        }
+
+        $texto = null;
+
+        foreach ($mensaje->content as $bloque) {
+            if ($bloque->type === 'text') {
+                $texto = (string) $bloque->text;
+
+                break;
+            }
+        }
+
+        $resultado = $texto === null ? null : json_decode($texto, true);
+
+        if (!is_array($resultado)) {
+            throw new LectorE14Exception('La respuesta no trae un JSON valido.', true);
+        }
+
+        return LecturaE14::completada($resultado, $entrada, $salida, $costo, $duracionMs, (string) $mensaje->model);
+    }
+
+    /**
+     * Arma los parametros de messages.create (nombres del SDK, en camelCase).
+     * Es publico para poder verificar el request sin llamar a la red.
+     *
+     * @param array<string, mixed> $contexto
+     * @return array<string, mixed>
+     */
+    public function construirParametros(string $jpeg, array $contexto): array
+    {
+        $candidatos = (array) ($contexto['candidatos'] ?? []);
+        $ids = array_values(array_map(static fn (array $c): int => (int) $c['candidate_id'], $candidatos));
+
+        return [
+            'model' => $this->modelo(),
+            'maxTokens' => self::MAX_TOKENS,
+            // Sin 'thinking' (adaptativo) ni temperature/top_p: no aplican a este modelo.
+            'system' => self::prompt(),
+            'outputConfig' => [
+                'effort' => (string) $this->opcion('e14_esfuerzo', 'medium'),
+                'format' => ['type' => 'json_schema', 'schema' => self::esquema($ids)],
+            ],
+            'messages' => [[
+                'role' => 'user',
+                'content' => [
+                    [
+                        'type' => 'image',
+                        // El SDK usa camelCase en PHP y lo serializa como media_type.
+                        'source' => ['type' => 'base64', 'mediaType' => 'image/jpeg', 'data' => base64_encode($jpeg)],
+                    ],
+                    ['type' => 'text', 'text' => self::textoContexto($contexto)],
+                ],
+            ]],
+        ];
+    }
+
+    /** Prompt del sistema (archivo prompt-e14.md, legible y versionado). */
+    public static function prompt(): string
+    {
+        return trim((string) file_get_contents(__DIR__ . '/prompt-e14.md'));
+    }
+
+    /** @param array<string, mixed> $contexto */
+    public static function textoContexto(array $contexto): string
+    {
+        $lineas = [
+            'Lee el E-14 de la imagen. Datos esperados de la mesa (para ubicarte, no para copiarlos):',
+            '- Departamento: ' . ($contexto['departamento'] ?? '?'),
+            '- Municipio: ' . ($contexto['municipio'] ?? '?'),
+            '- Puesto: ' . ($contexto['puesto'] ?? '?'),
+            '- Mesa: ' . ($contexto['mesa'] ?? '?'),
+            '- Corporacion o cargo: ' . ($contexto['cargo']['nombre'] ?? '?'),
+            '',
+            'Candidatos y listas (candidate_id | numero de tarjeton | partido | nombre):',
+        ];
+
+        foreach ((array) ($contexto['candidatos'] ?? []) as $c) {
+            $lineas[] = sprintf(
+                '%d | %s | %s | %s',
+                (int) $c['candidate_id'],
+                $c['numero_tarjeton'] ?? '-',
+                $c['partido'] ?? '-',
+                $c['nombre'] ?? '-'
+            );
+        }
+
+        return implode("\n", $lineas);
+    }
+
+    /**
+     * Esquema JSON estricto de la salida.
+     *
+     * @param list<int> $candidateIds ids permitidos (enum); vacio = cualquier entero
+     * @return array<string, mixed>
+     */
+    public static function esquema(array $candidateIds): array
+    {
+        $entero = ['anyOf' => [['type' => 'integer'], ['type' => 'null']]];
+        $texto = ['anyOf' => [['type' => 'string'], ['type' => 'null']]];
+        $idSchema = $candidateIds === [] ? ['type' => 'integer'] : ['type' => 'integer', 'enum' => $candidateIds];
+
+        $objeto = static fn (array $propiedades): array => [
+            'type' => 'object',
+            'properties' => $propiedades,
+            'required' => array_keys($propiedades),
+            'additionalProperties' => false,
+        ];
+
+        return $objeto([
+            'encabezado' => $objeto([
+                'departamento' => $texto,
+                'municipio' => $texto,
+                'zona' => $texto,
+                'puesto' => $texto,
+                'mesa' => $texto,
+            ]),
+            'corporacion' => $texto,
+            'totales' => $objeto([
+                'sufragantes_e11' => $entero,
+                'votos_urna' => $entero,
+                'votos_incinerados' => $entero,
+                'votos_blanco' => $entero,
+                'votos_nulos' => $entero,
+                'votos_no_marcados' => $entero,
+            ]),
+            'resultados' => [
+                'type' => 'array',
+                'items' => $objeto([
+                    'candidate_id' => $idSchema,
+                    'votos' => $entero,
+                    'legible' => ['type' => 'boolean'],
+                ]),
+            ],
+            'enmendaduras' => $objeto([
+                'presentes' => ['type' => 'boolean'],
+                'detalle' => $texto,
+            ]),
+            'firmas_jurados' => $entero,
+            'legibilidad' => ['type' => 'string', 'enum' => ['buena', 'regular', 'mala']],
+            'observaciones' => $texto,
+        ]);
+    }
+
+    /**
+     * Preprocesa la foto: orientacion EXIF, lado largo <= 2000 px, JPEG q85
+     * y menos de 5 MB. Devuelve los bytes del JPEG.
+     */
+    public static function preprocesar(string $binario): string
+    {
+        if (!function_exists('imagecreatefromstring')) {
+            throw new LectorE14Exception('La extension GD no esta disponible.', false);
+        }
+
+        $imagen = @imagecreatefromstring($binario);
+
+        if ($imagen === false) {
+            throw new LectorE14Exception('La imagen no se pudo decodificar.', false);
+        }
+
+        $imagen = self::corregirOrientacion($imagen, $binario);
+        $ancho = imagesx($imagen);
+        $alto = imagesy($imagen);
+        $escala = min(1.0, self::LADO_MAXIMO / max($ancho, $alto));
+        $calidad = 85;
+
+        for ($intento = 0; $intento < 6; ++$intento) {
+            $nuevoAncho = max(1, (int) round($ancho * $escala));
+            $nuevoAlto = max(1, (int) round($alto * $escala));
+
+            // Se compone sobre fondo blanco: un PNG con transparencia pasaria a negro.
+            $lienzo = imagecreatetruecolor($nuevoAncho, $nuevoAlto);
+            imagefill($lienzo, 0, 0, (int) imagecolorallocate($lienzo, 255, 255, 255));
+            imagecopyresampled($lienzo, $imagen, 0, 0, 0, 0, $nuevoAncho, $nuevoAlto, $ancho, $alto);
+
+            ob_start();
+            imagejpeg($lienzo, null, $calidad);
+            $jpeg = (string) ob_get_clean();
+            imagedestroy($lienzo);
+
+            if (strlen($jpeg) <= self::BYTES_MAXIMOS) {
+                imagedestroy($imagen);
+
+                return $jpeg;
+            }
+
+            $calidad = max(60, $calidad - 10);
+            $escala *= 0.8;
+        }
+
+        imagedestroy($imagen);
+
+        throw new LectorE14Exception('La imagen no se pudo reducir por debajo de 5 MB.', false);
+    }
+
+    /** Gira la imagen segun la orientacion EXIF (fotos de celular). */
+    private static function corregirOrientacion(\GdImage $imagen, string $binario): \GdImage
+    {
+        if (!function_exists('exif_read_data')) {
+            return $imagen;
+        }
+
+        $exif = @exif_read_data('data://image/jpeg;base64,' . base64_encode($binario));
+        $orientacion = is_array($exif) ? (int) ($exif['Orientation'] ?? 1) : 1;
+
+        $grados = match ($orientacion) {
+            3 => 180,
+            6 => -90,
+            8 => 90,
+            default => 0,
+        };
+
+        if ($grados === 0) {
+            return $imagen;
+        }
+
+        $girada = imagerotate($imagen, $grados, 0);
+
+        if ($girada === false) {
+            return $imagen;
+        }
+
+        imagedestroy($imagen);
+
+        return $girada;
+    }
+
+    private static function esTransitorio(APIException $e): bool
+    {
+        if ($e instanceof APIConnectionException) {
+            return true;
+        }
+
+        if ($e instanceof APIStatusException) {
+            $estado = (int) $e->status;
+
+            return $estado === 408 || $estado === 409 || $estado === 429 || $estado >= 500;
+        }
+
+        return true;
+    }
+
+    private function costo(int $entrada, int $salida): float
+    {
+        return round(
+            ($entrada / 1_000_000) * (float) $this->opcion('precio_entrada_mtok', 4)
+            + ($salida / 1_000_000) * (float) $this->opcion('precio_salida_mtok', 20),
+            5
+        );
+    }
+
+    private function cliente(): Client
+    {
+        if ($this->cliente !== null) {
+            return $this->cliente;
+        }
+
+        $clave = (string) $this->opcion('api_key', '');
+
+        if ($clave === '') {
+            throw new LectorE14Exception('Falta ANTHROPIC_API_KEY.', false);
+        }
+
+        $timeout = (float) $this->opcion('timeout', 180);
+
+        // El timeout lo aplica el transporte HTTP, no el SDK.
+        return $this->cliente = new Client(
+            apiKey: $clave,
+            requestOptions: [
+                'timeout' => $timeout,
+                'maxRetries' => 1,
+                'transporter' => new GuzzleClient(['timeout' => $timeout, 'connect_timeout' => 15]),
+            ]
+        );
+    }
+
+    private function opcion(string $clave, mixed $porDefecto): mixed
+    {
+        return $this->config[$clave] ?? Config::get('services.anthropic.' . $clave, $porDefecto);
+    }
+}

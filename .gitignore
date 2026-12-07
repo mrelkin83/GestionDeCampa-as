@@ -191,3 +191,10 @@ Icon
 !/storage/logs/
 /storage/logs/*
 !/storage/logs/.gitkeep
+
+# ========== BANCO DE PRUEBAS DE E-14 ==========
+# Las fotos reales de actas son datos sensibles: no se versionan. El README y
+# los *.esperado.json de la carpeta si.
+tests/fixtures/e14/*.jpg
+tests/fixtures/e14/*.jpeg
+tests/fixtures/e14/*.png

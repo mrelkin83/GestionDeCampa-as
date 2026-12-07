@@ -28,6 +28,15 @@ return [
     'key' => Env::get('APP_KEY', ''),
 
     /**
+     * Directorio donde se guardan las fotos de las actas. Por omision es
+     * storage/uploads/actas (una ruta relativa se toma desde la raiz del
+     * proyecto). En produccion conviene apuntarlo FUERA del docroot con
+     * ACTAS_PATH. Las fotos nunca se sirven como archivos estaticos: salen
+     * por el endpoint autenticado de evidencias.
+     */
+    'actas_path' => Env::get('ACTAS_PATH', 'storage/uploads/actas'),
+
+    /**
      * Proxies de confianza. Solo si la IP del cliente coincide con uno de
      * estos se acepta la cabecera X-Forwarded-For; de lo contrario
      * cualquiera podria falsificar su IP en el registro de auditoria.

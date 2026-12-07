@@ -40,4 +40,26 @@ return [
     'google_maps' => [
         'api_key' => Env::get('GOOGLE_MAPS_API_KEY'),
     ],
+
+    /**
+     * Lectura de los E-14 con Claude (Fase D). Apagada por omision: sin
+     * ANTHROPIC_E14_HABILITADA=true no se encola nada ni se gasta un centavo.
+     */
+    'anthropic' => [
+        'api_key' => Env::get('ANTHROPIC_API_KEY'),
+        'modelo_e14' => Env::get('ANTHROPIC_MODELO_E14', 'claude-opus-5-5'),
+        'e14_esfuerzo' => Env::get('ANTHROPIC_E14_ESFUERZO', 'medium'),
+        'e14_habilitada' => filter_var(Env::get('ANTHROPIC_E14_HABILITADA', false), FILTER_VALIDATE_BOOLEAN),
+        // Tope diario de gasto en USD. 0 o vacio = sin tope.
+        'e14_presupuesto_usd_dia' => (float) Env::get('ANTHROPIC_E14_PRESUPUESTO_USD_DIA', 0),
+        // 'claude' (real) o 'fake' (respuestas programadas, solo pruebas).
+        'e14_lector' => Env::get('ANTHROPIC_E14_LECTOR', 'claude'),
+        // Respaldo automatico del servidor ante rechazos (beta server-side-fallback).
+        'e14_fallback' => filter_var(Env::get('ANTHROPIC_E14_FALLBACK', true), FILTER_VALIDATE_BOOLEAN),
+        // Precios en USD por millon de tokens (Opus 5.5: 4 entrada, 20 salida).
+        'precio_entrada_mtok' => (float) Env::get('ANTHROPIC_PRECIO_ENTRADA_MTOK', 4),
+        'precio_salida_mtok' => (float) Env::get('ANTHROPIC_PRECIO_SALIDA_MTOK', 20),
+        // Segundos maximos de espera por respuesta.
+        'timeout' => (float) Env::get('ANTHROPIC_TIMEOUT', 180),
+    ],
 ];

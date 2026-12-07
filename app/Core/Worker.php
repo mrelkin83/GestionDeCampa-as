@@ -7,6 +7,7 @@ namespace App\Core;
 use App\Models\Mensaje;
 use App\Models\PrecountRecord;
 use App\Services\AgregadosService;
+use App\Services\E14\LecturaActaService;
 use App\Services\MensajeriaService;
 use Throwable;
 
@@ -34,7 +35,8 @@ final class Worker
 
     public function __construct(
         private readonly MensajeriaService $mensajeria = new MensajeriaService(),
-        private readonly AgregadosService $agregados = new AgregadosService()
+        private readonly AgregadosService $agregados = new AgregadosService(),
+        private readonly LecturaActaService $lecturaActas = new LecturaActaService()
     ) {
     }
 
@@ -109,7 +111,7 @@ final class Worker
         }
 
         try {
-            $this->despachar((string) $carga['tipo'], (array) ($carga['datos'] ?? []));
+            $this->despachar((string) $carga['tipo'], (array) ($carga['datos'] ?? []), $intentos);
             $this->borrar($id);
         } catch (Throwable $e) {
             Logger::error('Trabajo fallido', [
@@ -130,11 +132,12 @@ final class Worker
     }
 
     /** @param array<string, mixed> $datos */
-    private function despachar(string $tipo, array $datos): void
+    private function despachar(string $tipo, array $datos, int $intento = 1): void
     {
         match ($tipo) {
             'comunicacion:enviar-mensaje' => $this->enviarMensaje($datos),
             'preconteo:recalcular-agregados' => $this->recalcularAgregados($datos),
+            'preconteo:leer-acta' => $this->leerActa($datos, $intento),
             default => throw new \RuntimeException("Tipo de trabajo desconocido: {$tipo}"),
         };
     }
@@ -163,6 +166,19 @@ final class Worker
         }
 
         $this->agregados->recalcular($record);
+    }
+
+    /**
+     * Lee con IA la foto de un acta. Si falla de forma transitoria relanza
+     * la excepcion para que se reintente; en el ultimo intento el servicio
+     * deja la lectura 'fallida' y avisa a coordinacion en lugar de relanzar,
+     * porque el Worker descarta el trabajo sin dejar rastro en la base.
+     *
+     * @param array<string, mixed> $datos
+     */
+    private function leerActa(array $datos, int $intento): void
+    {
+        $this->lecturaActas->procesar((int) ($datos['evidence_id'] ?? 0), $intento >= self::INTENTOS);
     }
 
     private function borrar(int $id): void
