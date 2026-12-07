@@ -1,0 +1,120 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Arauca",
+    "zona": "02",
+    "puesto": "COLEGIO TEC. CRISTO REY",
+    "mesa": "007",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Arauca"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "EGDUMAR CHAVEZ ARANA"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "JUAN ALFREDO QUENZA RAMOS"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "CAMILO ANDRES GONZALEZ BARONI"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "WILSON HERNANDO PEREZ VASQUEZ"
+      },
+      {
+        "candidate_id": 5,
+        "numero_tarjeton": "05",
+        "partido": null,
+        "nombre": "YOMAR ASDRUBAL REYES URIBE"
+      },
+      {
+        "candidate_id": 6,
+        "numero_tarjeton": "06",
+        "partido": null,
+        "nombre": "WILLIAM PAUL LEON ROA"
+      },
+      {
+        "candidate_id": 7,
+        "numero_tarjeton": "07",
+        "partido": null,
+        "nombre": "JOSE HERNANDO GONZALEZ ROBINSON"
+      },
+      {
+        "candidate_id": 8,
+        "numero_tarjeton": "08",
+        "partido": null,
+        "nombre": "OSCAR MARINO MONTAÑO MENA"
+      },
+      {
+        "candidate_id": 9,
+        "numero_tarjeton": "09",
+        "partido": null,
+        "nombre": "ANDRES ALBERTO PADILLA AVILA"
+      },
+      {
+        "candidate_id": 10,
+        "numero_tarjeton": "10",
+        "partido": null,
+        "nombre": "EHIANA GALEANO REYES"
+      },
+      {
+        "candidate_id": 11,
+        "numero_tarjeton": "11",
+        "partido": null,
+        "nombre": "ROGER ALCIDES CISNEROS PARALES"
+      },
+      {
+        "candidate_id": 12,
+        "numero_tarjeton": "12",
+        "partido": null,
+        "nombre": "DUMAR JOSE QUINTERO GARCIA"
+      },
+      {
+        "candidate_id": 13,
+        "numero_tarjeton": "13",
+        "partido": null,
+        "nombre": "JUAN CARLOS CASTAÑEDA FORERO"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 233,
+    "votos_urna": 233,
+    "votos_incinerados": 0,
+    "votos_blanco": 3,
+    "votos_nulos": 3,
+    "votos_no_marcados": 2
+  },
+  "resultados": {
+    "1": 2,
+    "2": 93,
+    "3": 14,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 54,
+    "10": 50,
+    "11": 7,
+    "12": 0,
+    "13": 5
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco de CONTROL (no usar para ajustar el lector): E-14 oficial 2023 copia delegados, transcrito por dos lectores independientes; 791/794 casillas coincidentes, 1 discrepancia resuelta por revision visual (gob-40-005-99-46-006 cand 3 = 5)."
+}

@@ -49,6 +49,11 @@ return [
         'api_key' => Env::get('ANTHROPIC_API_KEY'),
         'modelo_e14' => Env::get('ANTHROPIC_MODELO_E14', \App\Services\ProveedorIaService::MODELO_DEFECTO),
         'e14_esfuerzo' => Env::get('ANTHROPIC_E14_ESFUERZO', 'medium'),
+        // Fase D3: imagen enviada (lado largo en px y calidad JPEG) y relectura
+        // (segunda llamada con esfuerzo alto cuando la lectura no cuadra).
+        'e14_lado_maximo' => (int) Env::get('ANTHROPIC_E14_LADO_MAXIMO', 2600),
+        'e14_calidad_jpeg' => (int) Env::get('ANTHROPIC_E14_CALIDAD_JPEG', 92),
+        'e14_relectura' => filter_var(Env::get('ANTHROPIC_E14_RELECTURA', true), FILTER_VALIDATE_BOOLEAN),
         'e14_habilitada' => filter_var(Env::get('ANTHROPIC_E14_HABILITADA', false), FILTER_VALIDATE_BOOLEAN),
         // Tope diario de gasto en USD. 0 o vacio = sin tope.
         'e14_presupuesto_usd_dia' => (float) Env::get('ANTHROPIC_E14_PRESUPUESTO_USD_DIA', 0),

@@ -34,10 +34,11 @@ final class PrecountValidation extends Model
      * (diad.actas.validate): el testigo y el publico no deben conocer lo que
      * leyo la IA, para que las dos lecturas sigan siendo independientes.
      * ACTA_ILEGIBLE hoy solo la genera la IA, de ahi que se incluya.
+     * DISCREPANCIA_IA_DUDOSA (WARNING): la lectura de la IA no cuadra aritmeticamente.
      * EVIDENCIA_ALTERADA es una alerta interna de integridad: tampoco la ve el
      * testigo, solo quien valida.
      */
-    public const TIPOS_IA = ['DISCREPANCIA_IA', 'MESA_NO_COINCIDE_FOTO', 'ENMENDADURA_DETECTADA', 'ACTA_ILEGIBLE', 'EVIDENCIA_ALTERADA'];
+    public const TIPOS_IA = ['DISCREPANCIA_IA', 'DISCREPANCIA_IA_DUDOSA', 'MESA_NO_COINCIDE_FOTO', 'ENMENDADURA_DETECTADA', 'ACTA_ILEGIBLE', 'EVIDENCIA_ALTERADA'];
 
     /** Fragmento SQL "tipo NOT IN (...)" para consultas sin permiso de validar. */
     public static function sqlSinIa(string $columna = 'v.`tipo`'): string

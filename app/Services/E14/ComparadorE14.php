@@ -8,8 +8,11 @@ namespace App\Services\E14;
  * Compara lo digitado por el testigo con lo que la IA leyo en la foto.
  *
  * Regla de fondo: solo se comparan las casillas que la IA leyo con
- * certeza. Un null de la IA nunca genera una diferencia (no hay nada con
- * que discrepar), pero si sube la proporcion de casillas sin leer.
+ * certeza. Un null de la IA (o una casilla que declaro dudosa) nunca genera
+ * una diferencia (no hay nada con que discrepar), pero si sube la proporcion
+ * de casillas sin leer. Si la lectura no cuadra aritmeticamente, sus
+ * discrepancias salen como DISCREPANCIA_IA_DUDOSA (WARNING) y no como
+ * DISCREPANCIA_IA (CRITICAL); ver ConsistenciaLecturaE14.
  *
  * Es una clase pura (sin base de datos) para poder probarla aislada.
  */
@@ -34,7 +37,9 @@ class ComparadorE14
      *   coincide: bool,
      *   diferencias: list<array<string, mixed>>,
      *   alertas: list<array{tipo: string, severidad: string, mensaje: string}>,
-     *   porcentaje_null: float
+     *   porcentaje_null: float,
+     *   consistencia: array<string, mixed>,
+     *   dudosa: bool
      * }
      */
     public function comparar(array $digitado, array $lectura, array $contexto): array
@@ -55,10 +60,13 @@ class ComparadorE14
             $leidos[(int) $fila['candidate_id']] = $fila;
         }
 
+        $dudosas = array_flip(ConsistenciaLecturaE14::dudosas($lectura));
+
         foreach ($leidos as $id => $fila) {
             $votosIa = $fila['votos'] ?? null;
 
-            if ($votosIa === null || ($fila['legible'] ?? true) === false) {
+            // Una casilla que la IA declaro dudosa se trata como no leida.
+            if ($votosIa === null || ($fila['legible'] ?? true) === false || isset($dudosas['candidato:' . $id])) {
                 continue;
             }
 
@@ -81,7 +89,7 @@ class ComparadorE14
         foreach (self::TOTALES as $campoIa => $campoActa) {
             $valorIa = $totales[$campoIa] ?? null;
 
-            if ($valorIa === null) {
+            if ($valorIa === null || isset($dudosas[$campoIa])) {
                 continue;
             }
 
@@ -100,13 +108,33 @@ class ComparadorE14
             }
         }
 
+        // Autoconsistencia: ¿la lectura de la IA cuadra consigo misma?
+        $consistencia = ConsistenciaLecturaE14::evaluar($lectura, array_keys($candidatos));
+        $dudosa = false;
+
         if ($diferencias !== []) {
-            $alertas[] = [
-                'tipo' => 'DISCREPANCIA_IA',
-                'severidad' => 'CRITICAL',
-                'mensaje' => 'La lectura de la IA no coincide con lo digitado en ' . count($diferencias)
-                    . ' casilla(s): ' . $this->resumen($diferencias),
-            ];
+            // Una lectura que no cuadra aritmeticamente es poco confiable: sus
+            // discrepancias con lo digitado son solo "dudosas" (WARNING), salvo
+            // que lo digitado tampoco cuadre contra el total leido: ahi alguien
+            // si se equivoco y hay que mirarlo (CRITICAL).
+            $dudosa = $consistencia['estado'] === ConsistenciaLecturaE14::NO_CUADRA
+                && ConsistenciaLecturaE14::cuadraDigitado($digitado, $lectura, array_keys($candidatos)) !== false;
+
+            $alertas[] = $dudosa
+                ? [
+                    'tipo' => 'DISCREPANCIA_IA_DUDOSA',
+                    'severidad' => 'WARNING',
+                    'mensaje' => 'La lectura de la IA difiere de lo digitado en ' . count($diferencias)
+                        . ' casilla(s): ' . $this->resumen($diferencias)
+                        . '. La lectura IA no cuadra aritmeticamente (' . ConsistenciaLecturaE14::describir($consistencia)
+                        . '): se trata como lectura dudosa, no como error del testigo.',
+                ]
+                : [
+                    'tipo' => 'DISCREPANCIA_IA',
+                    'severidad' => 'CRITICAL',
+                    'mensaje' => 'La lectura de la IA no coincide con lo digitado en ' . count($diferencias)
+                        . ' casilla(s): ' . $this->resumen($diferencias),
+                ];
         }
 
         // 3. El encabezado debe corresponder a la mesa del acta. Un numero de
@@ -155,6 +183,8 @@ class ComparadorE14
             'diferencias' => $diferencias,
             'alertas' => $alertas,
             'porcentaje_null' => round($porcentajeNull * 100, 2),
+            'consistencia' => $consistencia,
+            'dudosa' => $dudosa,
         ];
     }
 
@@ -285,9 +315,10 @@ class ComparadorE14
     private function porcentajeNull(array $lectura, array $candidatos): float
     {
         $leidos = [];
+        $dudosas = array_flip(ConsistenciaLecturaE14::dudosas($lectura));
 
         foreach ((array) ($lectura['resultados'] ?? []) as $fila) {
-            if (($fila['votos'] ?? null) !== null && ($fila['legible'] ?? true) !== false) {
+            if (($fila['votos'] ?? null) !== null && ($fila['legible'] ?? true) !== false && !isset($dudosas['candidato:' . (int) $fila['candidate_id']])) {
                 $leidos[(int) $fila['candidate_id']] = true;
             }
         }
@@ -303,7 +334,7 @@ class ComparadorE14
         $totales = (array) ($lectura['totales'] ?? []);
 
         foreach (array_keys(self::TOTALES) as $campo) {
-            if (($totales[$campo] ?? null) === null) {
+            if (($totales[$campo] ?? null) === null || isset($dudosas[$campo])) {
                 ++$sinLeer;
             }
         }

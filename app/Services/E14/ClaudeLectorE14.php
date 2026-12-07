@@ -18,16 +18,20 @@ use Throwable;
 /**
  * Lector de E-14 sobre Claude (SDK oficial anthropic-ai/sdk).
  *
- * Preprocesa la foto con GD (orientacion EXIF, lado largo de 2000 px como
- * maximo, JPEG calidad 85, menos de 5 MB), la envia con el contexto de la
+ * Preprocesa la foto con GD (orientacion EXIF, lado largo de 2600 px como
+ * maximo, JPEG calidad 92, escala de grises si la foto lo es, menos de 5 MB;
+ * lado y calidad configurables), la envia con el contexto de la
  * mesa y los candidatos y pide salida estructurada con un esquema JSON
  * estricto. Los errores transitorios (429, 5xx, red) se lanzan como
  * LectorE14Exception reintentable para que el Worker los repita.
  */
 final class ClaudeLectorE14 implements LectorE14
 {
-    /** Lado largo maximo de la imagen enviada, en pixeles. */
-    public const LADO_MAXIMO = 2000;
+    /** Lado largo maximo de la imagen enviada, en pixeles (ajuste 'e14_lado_maximo'). */
+    public const LADO_MAXIMO = 2600;
+
+    /** Calidad JPEG inicial (ajuste 'e14_calidad_jpeg'); el bucle la baja si pasa de BYTES_MAXIMOS. */
+    public const CALIDAD_JPEG = 92;
 
     /** Limite por imagen de la API (5 MB); se deja margen. */
     public const BYTES_MAXIMOS = 4_500_000;
@@ -73,7 +77,11 @@ final class ClaudeLectorE14 implements LectorE14
     {
         $inicio = hrtime(true);
         $this->efectiva = null;
-        $jpeg = self::preprocesar($imagenBinaria);
+        $jpeg = self::preprocesar(
+            $imagenBinaria,
+            (int) $this->opcion('e14_lado_maximo', self::LADO_MAXIMO),
+            (int) $this->opcion('e14_calidad_jpeg', self::CALIDAD_JPEG)
+        );
         $parametros = $this->construirParametros($jpeg, $contexto);
 
         // Fuera del try: una clave que falta es un error definitivo, no de red.
@@ -175,7 +183,10 @@ final class ClaudeLectorE14 implements LectorE14
         // y el parser de leer() lo valida.
         if ((bool) $this->opcion('soporta_output_config', true)) {
             $parametros['outputConfig'] = [
-                'effort' => (string) $this->opcion('e14_esfuerzo', 'medium'),
+                // La relectura (D3) pide esfuerzo 'high' por el contexto.
+                'effort' => is_string($contexto['esfuerzo'] ?? null) && $contexto['esfuerzo'] !== ''
+                    ? $contexto['esfuerzo']
+                    : (string) $this->opcion('e14_esfuerzo', 'medium'),
                 'format' => ['type' => 'json_schema', 'schema' => self::esquema($ids)],
             ];
         }
@@ -229,6 +240,11 @@ final class ClaudeLectorE14 implements LectorE14
 
         $lineas[] = '</candidatos>';
 
+        // Relectura: solo nombra casillas a mirar con cuidado, nunca valores.
+        if (is_string($contexto['nota_relectura'] ?? null) && trim($contexto['nota_relectura']) !== '') {
+            $lineas[] = '<nota_relectura>' . $limpio($contexto['nota_relectura']) . '</nota_relectura>';
+        }
+
         return implode("\n", $lineas);
     }
 
@@ -269,6 +285,7 @@ final class ClaudeLectorE14 implements LectorE14
                 'votos_blanco' => $entero,
                 'votos_nulos' => $entero,
                 'votos_no_marcados' => $entero,
+                'suma_total' => $entero,
             ]),
             'resultados' => [
                 'type' => 'array',
@@ -282,6 +299,8 @@ final class ClaudeLectorE14 implements LectorE14
                 'presentes' => ['type' => 'boolean'],
                 'detalle' => $texto,
             ]),
+            // Casillas transcritas pero sin certeza: 'votos_blanco', 'candidato:<candidate_id>', 'suma_total'...
+            'dudosas' => ['type' => 'array', 'items' => ['type' => 'string']],
             'firmas_jurados' => $enteroLibre,
             'legibilidad' => ['type' => 'string', 'enum' => ['buena', 'regular', 'mala']],
             'observaciones' => $texto,
@@ -289,11 +308,15 @@ final class ClaudeLectorE14 implements LectorE14
     }
 
     /**
-     * Preprocesa la foto: orientacion EXIF, lado largo <= 2000 px, JPEG q85
-     * y menos de 5 MB. Devuelve los bytes del JPEG.
+     * Preprocesa la foto: orientacion EXIF, lado largo <= $ladoMaximo px, JPEG
+     * (calidad inicial $calidad) y menos de 5 MB. Las fotos de 1 bit o en
+     * escala de grises se envian en gris. Devuelve los bytes del JPEG.
      */
-    public static function preprocesar(string $binario): string
+    public static function preprocesar(string $binario, ?int $ladoMaximo = null, ?int $calidad = null): string
     {
+        $ladoMaximo = max(800, min(8000, $ladoMaximo ?? self::LADO_MAXIMO));
+        $calidad = max(60, min(100, $calidad ?? self::CALIDAD_JPEG));
+
         if (!function_exists('imagecreatefromstring')) {
             throw new LectorE14Exception('La extension GD no esta disponible.', false);
         }
@@ -319,10 +342,16 @@ final class ClaudeLectorE14 implements LectorE14
         }
 
         $imagen = self::corregirOrientacion($imagen, $binario);
+        $grises = self::esEscalaDeGrises($imagen);
+
+        // Una imagen de paleta (p. ej. de 1 bit) se pasa a color verdadero antes de reescalar.
+        if (!imageistruecolor($imagen)) {
+            imagepalettetotruecolor($imagen);
+        }
+
         $ancho = imagesx($imagen);
         $alto = imagesy($imagen);
-        $escala = min(1.0, self::LADO_MAXIMO / max($ancho, $alto));
-        $calidad = 85;
+        $escala = min(1.0, $ladoMaximo / max($ancho, $alto));
 
         for ($intento = 0; $intento < 6; ++$intento) {
             $nuevoAncho = max(1, (int) round($ancho * $escala));
@@ -332,6 +361,10 @@ final class ClaudeLectorE14 implements LectorE14
             $lienzo = imagecreatetruecolor($nuevoAncho, $nuevoAlto);
             imagefill($lienzo, 0, 0, (int) imagecolorallocate($lienzo, 255, 255, 255));
             imagecopyresampled($lienzo, $imagen, 0, 0, 0, 0, $nuevoAncho, $nuevoAlto, $ancho, $alto);
+
+            if ($grises) {
+                imagefilter($lienzo, IMG_FILTER_GRAYSCALE);
+            }
 
             ob_start();
             imagejpeg($lienzo, null, $calidad);
@@ -351,6 +384,47 @@ final class ClaudeLectorE14 implements LectorE14
         imagedestroy($imagen);
 
         throw new LectorE14Exception('La imagen no se pudo reducir por debajo de 5 MB.', false);
+    }
+
+    /**
+     * ¿La imagen es de grises (o de 1 bit)? Paleta: todos los colores con
+     * R=G=B. Color verdadero: una malla de ~1600 puntos con R, G y B casi iguales.
+     */
+    private static function esEscalaDeGrises(\GdImage $imagen): bool
+    {
+        if (!imageistruecolor($imagen)) {
+            $total = imagecolorstotal($imagen);
+
+            for ($i = 0; $i < $total; ++$i) {
+                $c = imagecolorsforindex($imagen, $i);
+
+                if ($c['red'] !== $c['green'] || $c['green'] !== $c['blue']) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        $ancho = imagesx($imagen);
+        $alto = imagesy($imagen);
+        $pasoX = max(1, intdiv($ancho, 40));
+        $pasoY = max(1, intdiv($alto, 40));
+
+        for ($y = 0; $y < $alto; $y += $pasoY) {
+            for ($x = 0; $x < $ancho; $x += $pasoX) {
+                $rgb = imagecolorat($imagen, $x, $y);
+                $r = ($rgb >> 16) & 0xFF;
+                $g = ($rgb >> 8) & 0xFF;
+                $b = $rgb & 0xFF;
+
+                if (max($r, $g, $b) - min($r, $g, $b) > 6) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     /** Gira la imagen segun la orientacion EXIF (fotos de celular). */

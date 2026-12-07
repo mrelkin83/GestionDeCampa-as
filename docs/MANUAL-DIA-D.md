@@ -171,6 +171,7 @@ Rol requerido: `diad.incidencias.manage` (coordinador y administrador). El anali
 | `SUMA_INVALIDA` | Crítica | Candidatos + nulos + no marcados ≠ sufragantes | **Primero revisa las Observaciones:** si la diferencia es igual al `VOTO EN BLANCO` anotado por el testigo y la foto lo confirma, valida el acta. **[Cambia con la Fase G: se agrega la casilla del voto en blanco]** Si no, compara con la foto. Si el error es de digitación, observa y pide la corrección. Si el E-14 físico no cuadra, documéntalo en el comentario |
 | `VOTOS_SUPERAN_SUFRAGANTES` | Crítica | Hay más votos que sufragantes | Igual que la anterior; es posible material de reclamación |
 | `DISCREPANCIA_IA` | Crítica | La IA leyó cifras distintas a las digitadas | Mira la foto. Decide tú: la IA también se equivoca |
+| `DISCREPANCIA_IA_DUDOSA` | Advertencia | La IA leyó cifras distintas, pero su propia lectura no cuadra (la suma de casillas no da el total): probablemente leyó mal un dígito | No es un error del testigo hasta que lo compruebes. Mira la foto; el acta no se observa sola |
 | `MESA_NO_COINCIDE_FOTO` | Crítica | El encabezado de la foto es de otra mesa | Llama al testigo: foto equivocada o mesa equivocada |
 | `MESA_DUPLICADA` | Advertencia | Ya hay un acta validada para esa mesa y cargo | Revisa cuál es la correcta; no valides las dos |
 | `ACTA_ILEGIBLE` | Advertencia | Foto mala, más del 20 % de casillas sin leer, o la IA no pudo leer | Revisión manual. Si no se lee, pide otra foto |

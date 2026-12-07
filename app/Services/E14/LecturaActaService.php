@@ -35,12 +35,15 @@ final class LecturaActaService
     /** Marca en la fila para contar los JSON invalidos (se reintenta una sola vez). */
     private const MARCA_JSON_INVALIDO = 'JSON_INVALIDO:';
 
+    private readonly PipelineLecturaE14 $pipeline;
+
     public function __construct(
         private ?LectorE14 $lector = null,
-        private readonly ComparadorE14 $comparador = new ComparadorE14(),
+        ComparadorE14 $comparador = new ComparadorE14(),
         private readonly ActaEstadoService $estados = new ActaEstadoService(),
         private ?ProveedorIaService $proveedores = null
     ) {
+        $this->pipeline = new PipelineLecturaE14($comparador);
     }
 
     /**
@@ -226,7 +229,7 @@ final class LecturaActaService
                 return $this->registrarRechazo($lectura, $evidencia, $record, $resultado);
             }
 
-            return $this->registrarLectura($lectura, $evidencia, $record, $resultado, $contexto);
+            return $this->registrarLectura($lectura, $evidencia, $record, $resultado, $contexto, $binario, $mime);
         } catch (Throwable $e) {
             if ($ultimoIntento) {
                 return $this->fallar($lectura, $evidencia, $record, 'No se pudo guardar la lectura: ' . $e->getMessage());
@@ -390,49 +393,26 @@ final class LecturaActaService
         PrecountEvidence $evidencia,
         PrecountRecord $record,
         LecturaE14 $resultado,
-        array $contexto
+        array $contexto,
+        string $binario,
+        string $mime
     ): PrecountLecturaIa {
-        $datos = $resultado->resultado ?? [];
-
-        // Solo cuentan los candidatos de ESTE cargo; los ajenos se descartan.
-        $permitidos = array_flip(array_map(static fn (array $c): int => $c['candidate_id'], $contexto['candidatos']));
-        $limpios = [];
-        $descartados = 0;
-
-        foreach ((array) ($datos['resultados'] ?? []) as $fila) {
-            $id = (int) ($fila['candidate_id'] ?? 0);
-
-            if (!isset($permitidos[$id])) {
-                ++$descartados;
-
-                continue;
-            }
-
-            $limpios[$id] ??= [
-                'candidate_id' => $id,
-                'votos' => isset($fila['votos']) ? (int) $fila['votos'] : null,
-                'legible' => (bool) ($fila['legible'] ?? false),
-            ];
-        }
-
-        $datos['resultados'] = array_values($limpios);
-
-        // El encabezado solo admite texto: cualquier otra cosa cuenta como no leida.
-        foreach (['departamento', 'municipio', 'zona', 'puesto', 'mesa'] as $campo) {
-            if (isset($datos['encabezado'][$campo]) && !is_string($datos['encabezado'][$campo])) {
-                $datos['encabezado'][$campo] = null;
-            }
-        }
-
-        if ($descartados > 0) {
-            $datos['candidatos_ajenos_descartados'] = $descartados;
-        }
+        $datos = PipelineLecturaE14::normalizar($resultado->resultado ?? [], $contexto);
 
         if ($resultado->modeloRespuesta !== null && $resultado->modeloRespuesta !== $lectura->getAttribute('modelo')) {
             $datos['modelo_respuesta'] = $resultado->modeloRespuesta;
         }
 
-        $comparacion = $this->comparador->comparar($this->digitado($record), $datos, $contexto);
+        // Comparacion con lo digitado, dudosas, autoconsistencia y, si la lectura
+        // no cuadra, una relectura (cada llamada se cobra y se acumula en la fila).
+        $analisis = $this->pipeline->analizar(
+            $this->digitado($record),
+            $datos,
+            $contexto,
+            fn (array $contextoRelectura): ?LecturaE14 => $this->releer($lectura, $binario, $mime, $contextoRelectura)
+        );
+        $datos = $analisis['datos'];
+        $comparacion = $analisis['comparacion'];
         $legibilidad = in_array($datos['legibilidad'] ?? null, ['buena', 'regular', 'mala'], true) ? $datos['legibilidad'] : null;
 
         Database::connection()->transaction(function () use ($lectura, $evidencia, $record, $resultado, $datos, $comparacion, $legibilidad): void {
@@ -480,6 +460,46 @@ final class LecturaActaService
         });
 
         return $lectura;
+    }
+
+    /**
+     * Segunda lectura de la misma foto (esfuerzo alto y nota con las casillas a
+     * mirar). null si esta desactivada ('e14_relectura'), si el presupuesto
+     * diario se agoto o si la llamada falla: entonces se queda la primera lectura.
+     *
+     * @param array<string, mixed> $contextoRelectura
+     */
+    private function releer(PrecountLecturaIa $lectura, string $binario, string $mime, array $contextoRelectura): ?LecturaE14
+    {
+        if (!(bool) ($this->configuracionIa()['e14_relectura'] ?? true) || $this->presupuestoSuperado()) {
+            return null;
+        }
+
+        try {
+            $segunda = $this->lector()->leer($binario, $mime, $contextoRelectura);
+        } catch (LectorE14Exception $e) {
+            if ($e->uso !== null) {
+                $this->acumularUso($lectura, $e->uso['tokens_entrada'], $e->uso['tokens_salida'], $e->uso['costo_usd'], $e->uso['duracion_ms']);
+            }
+
+            Logger::warning('Relectura de E-14 fallida; se conserva la primera lectura', [
+                'evidence_id' => (int) $lectura->getAttribute('precount_evidence_id'),
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        } catch (Throwable $e) {
+            Logger::warning('Relectura de E-14 fallida; se conserva la primera lectura', [
+                'evidence_id' => (int) $lectura->getAttribute('precount_evidence_id'),
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        $this->acumularUso($lectura, $segunda->tokensEntrada, $segunda->tokensSalida, $segunda->costoUsd, $segunda->duracionMs);
+
+        return $segunda;
     }
 
     private function registrarRechazo(

@@ -57,10 +57,12 @@ use App\Services\AgregadosService;
 use App\Services\ActaImagenService;
 use App\Services\E14\ClaudeLectorE14;
 use App\Services\E14\ComparadorE14;
+use App\Services\E14\ConsistenciaLecturaE14;
 use App\Services\E14\FakeLectorE14;
 use App\Services\E14\LectorE14Exception;
 use App\Services\E14\LecturaActaService;
 use App\Services\E14\LecturaE14;
+use App\Services\E14\PipelineLecturaE14;
 
 $app = App::boot($base);
 $db = Database::connection();
@@ -256,20 +258,23 @@ function nuevaActa(Mesa $mesa, array $votos, int $sufragantes, int $nulos, int $
 }
 
 /**
- * Lectura de la IA que, por omision, coincide con 200/150/30 + nulos 30 y
- * no marcados 20 (suman 400 sufragantes). Los cambios se mezclan encima.
+ * Lectura de la IA que, por omision, coincide con 200/100/50 + nulos 30 y
+ * no marcados 20 (suman 400). Los cambios se mezclan encima. Con $cuadrar
+ * (por omision) la lectura sigue cuadrando consigo misma aunque se cambie un
+ * valor: suma_total y votos_urna se recalculan (salvo que los cambios los fijen).
+ * Con $cuadrar = false queda tal cual, para probar lecturas que no cuadran.
  *
  * @param array<string, mixed> $cambios
  * @return array<string, mixed>
  */
-function lectura(array $cambios = []): array
+function lectura(array $cambios = [], bool $cuadrar = true): array
 {
     global $idA, $idB, $idC, $ultimaMesa;
 
     $base = [
         'encabezado' => ['departamento' => 'CUNDINAMARCA', 'municipio' => 'BOGOTA D.C.', 'zona' => '01', 'puesto' => 'Colegio Nacional', 'mesa' => $ultimaMesa ?? '001'],
         'corporacion' => 'ALCALDIA',
-        'totales' => ['sufragantes_e11' => 400, 'votos_urna' => 400, 'votos_incinerados' => 0, 'votos_blanco' => 0, 'votos_nulos' => 30, 'votos_no_marcados' => 20],
+        'totales' => ['sufragantes_e11' => 400, 'votos_urna' => 400, 'votos_incinerados' => 0, 'votos_blanco' => 0, 'votos_nulos' => 30, 'votos_no_marcados' => 20, 'suma_total' => 400],
         'resultados' => [
             ['candidate_id' => $idA, 'votos' => 200, 'legible' => true],
             ['candidate_id' => $idB, 'votos' => 100, 'legible' => true],
@@ -277,11 +282,36 @@ function lectura(array $cambios = []): array
         ],
         'enmendaduras' => ['presentes' => false, 'detalle' => null],
         'firmas_jurados' => 6,
+        'dudosas' => [],
         'legibilidad' => 'buena',
         'observaciones' => null,
     ];
 
-    return array_replace_recursive($base, $cambios);
+    $lectura = array_replace_recursive($base, $cambios);
+
+    if ($cuadrar && !array_key_exists('suma_total', $cambios['totales'] ?? []) && !array_key_exists('votos_urna', $cambios['totales'] ?? [])) {
+        $suma = 0;
+        $completa = true;
+
+        foreach ($lectura['resultados'] as $fila) {
+            if (!in_array($fila['candidate_id'], [$idA, $idB, $idC], true)) {
+                continue;
+            }
+
+            $fila['votos'] === null ? $completa = false : $suma += $fila['votos'];
+        }
+
+        foreach (['votos_blanco', 'votos_nulos', 'votos_no_marcados'] as $campo) {
+            $lectura['totales'][$campo] === null ? $completa = false : $suma += $lectura['totales'][$campo];
+        }
+
+        if ($completa) {
+            $lectura['totales']['suma_total'] = $suma;
+            $lectura['totales']['votos_urna'] = $suma;
+        }
+    }
+
+    return $lectura;
 }
 
 /** Servicio con un lector falso. */
@@ -804,8 +834,8 @@ comprobar('la imagen va en base64 con media_type image/jpeg', ($contenido[0]['so
     && ($contenido[0]['source']['media_type'] ?? null) === 'image/jpeg' && !array_key_exists('mediaType', $contenido[0]['source'] ?? []));
 $jpegEnviado = base64_decode((string) ($contenido[0]['source']['data'] ?? ''), true);
 $dimEnviada = $jpegEnviado === false ? false : getimagesizefromstring($jpegEnviado);
-comprobar('la imagen enviada es JPEG y se redimensiono a 2000 px de lado largo (de 3000x2000)', is_array($dimEnviada)
-    && $dimEnviada['mime'] === 'image/jpeg' && max($dimEnviada[0], $dimEnviada[1]) === 2000, json_encode($dimEnviada));
+comprobar('la imagen enviada es JPEG y se redimensiono a 2600 px de lado largo (de 3000x2000)', is_array($dimEnviada)
+    && $dimEnviada['mime'] === 'image/jpeg' && max($dimEnviada[0], $dimEnviada[1]) === 2600, json_encode($dimEnviada));
 comprobar('el texto incluye la mesa, el puesto y los candidatos con su id', str_contains((string) ($contenido[1]['text'] ?? ''), 'Colegio Nacional')
     && str_contains((string) ($contenido[1]['text'] ?? ''), $idA . ' | 01 | Partido Uno | Ana Restrepo'));
 
@@ -892,9 +922,11 @@ echo "=== 20. Preprocesado de imagen ===\n";
 
 $grande = ClaudeLectorE14::preprocesar(imagepngString(4000, 1000));
 $d = getimagesizefromstring($grande);
-comprobar('una imagen de 4000x1000 pasa a 2000x500 en JPEG', is_array($d) && $d['mime'] === 'image/jpeg' && $d[0] === 2000 && $d[1] === 500, json_encode($d));
+comprobar('una imagen de 4000x1000 pasa a 2600x650 en JPEG (lado maximo por omision 2600)', is_array($d) && $d['mime'] === 'image/jpeg' && $d[0] === 2600 && $d[1] === 650, json_encode($d));
 $vertical = getimagesizefromstring(ClaudeLectorE14::preprocesar(imagepngString(1000, 3000)));
-comprobar('una vertical de 1000x3000 pasa a 667x2000', is_array($vertical) && $vertical[1] === 2000 && $vertical[0] === 667, json_encode($vertical));
+comprobar('una vertical de 1000x3000 pasa a 867x2600', is_array($vertical) && $vertical[1] === 2600 && $vertical[0] === 867, json_encode($vertical));
+$configurable = getimagesizefromstring(ClaudeLectorE14::preprocesar(imagepngString(4000, 1000), 2000, 80));
+comprobar('el lado maximo es configurable: con 2000, 4000x1000 pasa a 2000x500', is_array($configurable) && $configurable[0] === 2000 && $configurable[1] === 500, json_encode($configurable));
 $chica = getimagesizefromstring(ClaudeLectorE14::preprocesar(imagepngString(800, 600)));
 comprobar('una imagen chica no se agranda', is_array($chica) && $chica[0] === 800 && $chica[1] === 600);
 comprobar('el resultado pesa menos de 5 MB', strlen($grande) < 5_000_000);
@@ -1363,6 +1395,325 @@ comprobar('la revision trae una lectura por cada foto', count($porFoto) === 2, (
 comprobar('de cada foto, la ultima: modelo-nuevo (y no la vieja)', ($porFoto[0]['modelo'] ?? null) === 'modelo-nuevo' && ($porFoto[0]['coincide'] ?? null) === true);
 comprobar('la segunda foto muestra su estado fallida y el error', ($porFoto[1]['estado'] ?? null) === 'fallida' && ($porFoto[1]['error'] ?? null) === 'boom');
 comprobar('la comparacion principal usa la ultima lectura completada', ($revMulti['lectura_ia']['modelo'] ?? null) === 'modelo-nuevo');
+
+// =====================================================================
+// Fase D3: precision de lectura (dudosas, autoconsistencia, relectura)
+// =====================================================================
+
+/** Acta nueva con el dato del blanco reportado (0), como la captura el testigo hoy. */
+function actaConBlanco(Mesa $mesa, array $votos, int $sufragantes, int $nulos, int $noMarcados, int $blanco = 0): array
+{
+    [$record, $evidencia] = nuevaActa($mesa, $votos, $sufragantes, $nulos, $noMarcados);
+    $record->update(['votos_blanco' => $blanco, 'blanco_reportado' => true]);
+
+    return [$record, $evidencia];
+}
+
+echo "=== 31. Autoconsistencia de la lectura (unidad) ===\n";
+
+$ids3 = [$idA, $idB, $idC];
+$ok = ConsistenciaLecturaE14::evaluar(lectura(), $ids3);
+comprobar('una lectura cuya suma es el total y la urna cuadra', $ok['estado'] === 'cuadra' && $ok['suma_ia'] === 400 && $ok['cuadra_suma'] === true && $ok['cuadra_urna'] === true, json_encode($ok));
+
+$mal = ConsistenciaLecturaE14::evaluar(lectura(['resultados' => [1 => ['votos' => 120]]], false), $ids3);
+comprobar('un digito mal leido (B 100 -> 120) no cuadra', $mal['estado'] === 'no_cuadra' && $mal['suma_ia'] === 420 && $mal['cuadra_suma'] === false && $mal['cuadra_urna'] === false, json_encode($mal));
+
+$conNull = ConsistenciaLecturaE14::evaluar(lectura(['resultados' => [2 => ['votos' => null, 'legible' => false]]]), $ids3);
+comprobar('con un null en los sumandos no hay suma: indeterminada', $conNull['estado'] === 'indeterminada' && $conNull['suma_ia'] === null && $conNull['casillas_sin_leer'] === ['candidato:' . $idC], json_encode($conNull));
+
+$sinCandidatoEnLectura = ConsistenciaLecturaE14::evaluar(['totales' => ['votos_blanco' => 0, 'votos_nulos' => 0, 'votos_no_marcados' => 0, 'suma_total' => 5], 'resultados' => [['candidate_id' => $idA, 'votos' => 5, 'legible' => true]]], $ids3);
+comprobar('un candidato esperado que la lectura no trae cuenta como no leido', $sinCandidatoEnLectura['estado'] === 'indeterminada');
+
+$porUrna = ConsistenciaLecturaE14::evaluar(lectura(['totales' => ['suma_total' => null]]), $ids3);
+comprobar('sin suma_total leida se verifica contra votos_urna', $porUrna['cuadra_suma'] === null && $porUrna['cuadra_urna'] === true && $porUrna['estado'] === 'cuadra', json_encode($porUrna));
+
+$sinReferencia = ConsistenciaLecturaE14::evaluar(lectura(['totales' => ['suma_total' => null, 'votos_urna' => null]]), $ids3);
+comprobar('sin suma_total ni votos_urna es indeterminada (nada con que comparar)', $sinReferencia['estado'] === 'indeterminada');
+
+$conIncinerados = lectura(['totales' => ['votos_urna' => 405, 'votos_incinerados' => 5, 'suma_total' => 400]]);
+comprobar('votos_urna mayor por los incinerados se justifica', ConsistenciaLecturaE14::evaluar($conIncinerados, $ids3)['estado'] === 'cuadra');
+$sinIncinerados = lectura(['totales' => ['votos_urna' => 405, 'votos_incinerados' => 0, 'suma_total' => 400]]);
+comprobar('la misma diferencia sin incinerados no cuadra', ConsistenciaLecturaE14::evaluar($sinIncinerados, $ids3)['estado'] === 'no_cuadra');
+
+$conDudosa = lectura(['dudosas' => ['candidato:' . $idB, 'votos_blanco', 'basura', 7]]);
+comprobar('dudosas: se normalizan y se ignora lo invalido', ConsistenciaLecturaE14::dudosas($conDudosa) === ['candidato:' . $idB, 'votos_blanco'], json_encode(ConsistenciaLecturaE14::dudosas($conDudosa)));
+comprobar('una casilla dudosa se trata como null', array_key_exists('candidato:' . $idB, ConsistenciaLecturaE14::casillas($conDudosa)) && ConsistenciaLecturaE14::casillas($conDudosa)['candidato:' . $idB] === null && ConsistenciaLecturaE14::evaluar($conDudosa, $ids3)['estado'] === 'indeterminada');
+comprobar('"candidato 3" y "Candidato_3" se aceptan como "candidato:3"', ConsistenciaLecturaE14::dudosas(['dudosas' => ['candidato 3', 'Candidato_3']]) === ['candidato:3']);
+
+$digBueno = ['total_sufragantes' => 400, 'votos_nulos' => 30, 'votos_no_marcados' => 20, 'votos_blanco' => 0, 'blanco_reportado' => true, 'votos' => [$idA => 200, $idB => 100, $idC => 50]];
+comprobar('lo digitado que suma el total leido cuadra', ConsistenciaLecturaE14::cuadraDigitado($digBueno, lectura(), $ids3) === true);
+$digMalo = $digBueno;
+$digMalo['votos'][$idC] = 60;
+comprobar('lo digitado con un error no cuadra contra el total leido', ConsistenciaLecturaE14::cuadraDigitado($digMalo, lectura(), $ids3) === false);
+comprobar('sin el dato del blanco no se puede decidir (null)', ConsistenciaLecturaE14::cuadraDigitado(['blanco_reportado' => false] + $digMalo, lectura(), $ids3) === null);
+
+$combinada = ConsistenciaLecturaE14::combinar(
+    lectura(['resultados' => [1 => ['votos' => 120]]], false),
+    lectura()
+);
+$cc = ConsistenciaLecturaE14::casillas($combinada['lectura']);
+comprobar(
+    'combinar: coincide se mantiene, difiere queda en null y se informa el conflicto',
+    $cc['candidato:' . $idA] === 200 && $cc['candidato:' . $idB] === null && $cc['votos_nulos'] === 30
+        && count($combinada['conflictos']) === 1 && $combinada['conflictos'][0] === ['casilla' => 'candidato:' . $idB, 'primera' => 120, 'segunda' => 100],
+    json_encode($combinada['conflictos'])
+);
+
+echo "=== 32. Lectura que no cuadra: DUDOSA, no CRITICAL ===\n";
+
+Config::set('services.anthropic.e14_relectura', false);
+
+// B digitado 100; la IA lee 120 y su propia suma (420) no cuadra con el total (400).
+[$rD1, $eD1] = actaConBlanco($mesas[1], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$fakeD1 = new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]], false));
+$lD1 = servicio($fakeD1)->procesar((int) $eD1->getKey());
+$tiposD1 = tiposDeAlerta($rD1);
+$dud = array_values(array_filter(alertas($rD1), static fn ($a): bool => $a->getAttribute('tipo') === 'DISCREPANCIA_IA_DUDOSA'));
+comprobar('lectura que no cuadra + discrepancia: DISCREPANCIA_IA_DUDOSA y no DISCREPANCIA_IA', $tiposD1 === ['DISCREPANCIA_IA_DUDOSA'], json_encode($tiposD1));
+comprobar('es WARNING y dice que la lectura no cuadra aritmeticamente', ($dud[0] ?? null)?->getAttribute('severidad') === 'WARNING'
+    && str_contains((string) ($dud[0] ?? null)?->getAttribute('mensaje'), 'no cuadra aritmeticamente'));
+comprobar('el acta NO pasa a OBSERVADA (ni la mesa)', estadoActa($rD1) === 'REPORTADA' && estadoMesa($mesas[1]) === 'REPORTADA', estadoActa($rD1) . '/' . estadoMesa($mesas[1]));
+comprobar('con la relectura desactivada: una sola llamada y se anota que no se hizo', $fakeD1->llamadas === 1 && (((array) $lD1?->getAttribute('resultado'))['relectura']['realizada'] ?? null) === false);
+comprobar('la fila guarda la consistencia', (((array) $lD1?->getAttribute('resultado'))['consistencia']['estado'] ?? null) === 'no_cuadra');
+comprobar('DISCREPANCIA_IA_DUDOSA es un tipo de IA: oculto a quien no valida', in_array('DISCREPANCIA_IA_DUDOSA', PrecountValidation::TIPOS_IA, true)
+    && str_contains(PrecountValidation::sqlSinIa(), 'DISCREPANCIA_IA_DUDOSA'));
+
+// Lectura que cuadra + discrepancia: sigue siendo CRITICAL.
+[$rD2, $eD2] = actaConBlanco($mesas[2], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+servicio(new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]])))->procesar((int) $eD2->getKey());
+comprobar('lectura que cuadra + discrepancia: DISCREPANCIA_IA CRITICAL y OBSERVADA', tiposDeAlerta($rD2) === ['DISCREPANCIA_IA'] && estadoActa($rD2) === 'OBSERVADA', json_encode([tiposDeAlerta($rD2), estadoActa($rD2)]));
+
+// Lo digitado tampoco cuadra contra el total leido: CRITICAL aunque la lectura no cuadre.
+[$rD3, $eD3] = actaConBlanco($mesas[3], [$idA => 200, $idB => 100, $idC => 60], 400, 30, 20);
+servicio(new FakeLectorE14(lectura(['totales' => ['votos_nulos' => 45]], false)))->procesar((int) $eD3->getKey());
+comprobar('digitado que no cuadra contra el total leido: CRITICAL y OBSERVADA', tiposDeAlerta($rD3) === ['DISCREPANCIA_IA'] && estadoActa($rD3) === 'OBSERVADA', json_encode([tiposDeAlerta($rD3), estadoActa($rD3)]));
+
+// Misma lectura que no cuadra, con el digitado correcto: DUDOSA.
+[$rD4, $eD4] = actaConBlanco($mesas[4], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+servicio(new FakeLectorE14(lectura(['totales' => ['votos_nulos' => 45]], false)))->procesar((int) $eD4->getKey());
+comprobar('total mal leido con el digitado correcto: DUDOSA', tiposDeAlerta($rD4) === ['DISCREPANCIA_IA_DUDOSA'] && estadoActa($rD4) === 'REPORTADA', json_encode(tiposDeAlerta($rD4)));
+
+// Lectura indeterminada (un null en los sumandos): se conserva el comportamiento anterior.
+[$rD5, $eD5] = actaConBlanco($mesas[5], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+servicio(new FakeLectorE14(lectura(['resultados' => [2 => ['votos' => null, 'legible' => false], 0 => ['votos' => 150]]])))->procesar((int) $eD5->getKey());
+comprobar('lectura indeterminada con discrepancia: CRITICAL como antes', tiposDeAlerta($rD5) === ['DISCREPANCIA_IA'], json_encode(tiposDeAlerta($rD5)));
+
+echo "=== 33. Casillas dudosas ===\n";
+
+[$rU1, $eU1] = actaConBlanco($mesas[6], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$lU1 = servicio(new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]], 'dudosas' => ['candidato:' . $idB]])))->procesar((int) $eU1->getKey());
+comprobar('una casilla dudosa se trata como null: no genera discrepancia ni observa el acta', !in_array('DISCREPANCIA_IA', tiposDeAlerta($rU1), true)
+    && !in_array('DISCREPANCIA_IA_DUDOSA', tiposDeAlerta($rU1), true) && estadoActa($rU1) === 'REPORTADA', json_encode(tiposDeAlerta($rU1)));
+comprobar('y la lectura coincide', $lU1?->getAttribute('coincide') === true);
+
+$cmp = new ComparadorE14();
+$ctxCmp = ['candidatos' => [['candidate_id' => $idA, 'nombre' => 'A'], ['candidate_id' => $idB, 'nombre' => 'B'], ['candidate_id' => $idC, 'nombre' => 'C']], 'mesa' => '001'];
+$cuatro = $cmp->comparar($digBueno, lectura(['dudosas' => ['candidato:' . $idA, 'candidato:' . $idB, 'candidato:' . $idC, 'votos_nulos']]), $ctxCmp);
+comprobar('las dudosas cuentan para ACTA_ILEGIBLE (4 de 7 casillas)', in_array('ACTA_ILEGIBLE', array_column($cuatro['alertas'], 'tipo'), true) && $cuatro['porcentaje_null'] > 50, json_encode($cuatro['porcentaje_null']));
+$unaTotal = $cmp->comparar($digBueno, lectura(['totales' => ['votos_nulos' => 99], 'dudosas' => ['votos_nulos']]), $ctxCmp);
+comprobar('un total dudoso tampoco genera diferencia', $unaTotal['diferencias'] === [], json_encode($unaTotal['diferencias']));
+
+echo "=== 34. Relectura ===\n";
+
+Config::set('services.anthropic.e14_relectura', true);
+Config::set('services.anthropic.e14_presupuesto_usd_dia', 0);
+
+// Primera lectura con B mal leido (120), segunda correcta (100): la casilla en conflicto queda en null.
+[$rR1, $eR1] = actaConBlanco($mesas[7], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$fakeR1 = new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]], false), lectura());
+$lR1 = servicio($fakeR1)->procesar((int) $eR1->getKey());
+$resR1 = (array) $lR1?->getAttribute('resultado');
+$notaR1 = (string) ($fakeR1->ultimaLlamada[2]['nota_relectura'] ?? '');
+comprobar('lectura que no cuadra con discrepancia: segunda llamada con esfuerzo high', $fakeR1->llamadas === 2 && ($fakeR1->ultimaLlamada[2]['esfuerzo'] ?? null) === 'high', (string) $fakeR1->llamadas);
+comprobar('la nota nombra la casilla pero no revela lo digitado ni lo leido', str_contains($notaR1, 'candidato ' . $idB) && !str_contains($notaR1, 'digit') && !str_contains($notaR1, '120') && !str_contains($notaR1, '100'), $notaR1);
+comprobar('la casilla en conflicto queda en null y no hay discrepancia', ConsistenciaLecturaE14::casillas($resR1)['candidato:' . $idB] === null && tiposDeAlerta($rR1) === [], json_encode([tiposDeAlerta($rR1), $resR1['relectura'] ?? null]));
+comprobar('se registra la relectura en la fila', ($resR1['relectura']['realizada'] ?? null) === true && ($resR1['relectura']['casillas_en_conflicto'][0]['casilla'] ?? null) === 'candidato:' . $idB);
+comprobar('el costo y los tokens de las dos llamadas se acumulan', abs((float) $lR1?->getAttribute('costo_usd') - 0.028) < 0.0001 && (int) $lR1?->getAttribute('tokens_entrada') === 2000, (string) $lR1?->getAttribute('costo_usd'));
+comprobar('el acta no queda observada', estadoActa($rR1) === 'REPORTADA');
+
+// Las dos lecturas coinciden en el mismo error: la lectura sigue sin cuadrar -> DUDOSA.
+[$rR2, $eR2] = actaConBlanco($mesas[8], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$fakeR2 = new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]], false));
+$lR2 = servicio($fakeR2)->procesar((int) $eR2->getKey());
+comprobar('dos lecturas iguales mantienen la casilla; sigue sin cuadrar: DUDOSA (WARNING)', $fakeR2->llamadas === 2 && tiposDeAlerta($rR2) === ['DISCREPANCIA_IA_DUDOSA'] && estadoActa($rR2) === 'REPORTADA', json_encode([$fakeR2->llamadas, tiposDeAlerta($rR2)]));
+
+// Lectura que cuadra: no se relee.
+[$rR3, $eR3] = actaConBlanco($mesas[1], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$fakeR3 = new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]]));
+servicio($fakeR3)->procesar((int) $eR3->getKey());
+comprobar('una lectura que cuadra no se relee (CRITICAL directo)', $fakeR3->llamadas === 1 && tiposDeAlerta($rR3) === ['DISCREPANCIA_IA']);
+
+// Sin discrepancia no se relee aunque no cuadre.
+[$rR4, $eR4] = actaConBlanco($mesas[2], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$fakeR4 = new FakeLectorE14(lectura(['totales' => ['suma_total' => 410]], false));
+servicio($fakeR4)->procesar((int) $eR4->getKey());
+comprobar('sin discrepancia con lo digitado no se relee', $fakeR4->llamadas === 1 && tiposDeAlerta($rR4) === [], json_encode([$fakeR4->llamadas, tiposDeAlerta($rR4)]));
+
+// Presupuesto agotado tras la primera lectura: sin relectura.
+[$rR5, $eR5] = actaConBlanco($mesas[3], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$servPre = new LecturaActaService(new FakeLectorE14(lectura()));
+Config::set('services.anthropic.e14_presupuesto_usd_dia', $servPre->gastoHoy() + 0.01);
+$fakeR5 = new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]], false));
+$lR5 = servicio($fakeR5)->procesar((int) $eR5->getKey());
+Config::set('services.anthropic.e14_presupuesto_usd_dia', 0);
+comprobar('presupuesto agotado: una sola llamada y relectura no realizada', $fakeR5->llamadas === 1 && (((array) $lR5?->getAttribute('resultado'))['relectura']['realizada'] ?? null) === false && tiposDeAlerta($rR5) === ['DISCREPANCIA_IA_DUDOSA'],
+    json_encode([$fakeR5->llamadas, ((array) $lR5?->getAttribute('resultado'))['relectura'] ?? null, tiposDeAlerta($rR5)]));
+
+// Falla la relectura: se conserva la primera lectura.
+[$rR6, $eR6] = actaConBlanco($mesas[4], [$idA => 200, $idB => 100, $idC => 50], 400, 30, 20);
+$fakeR6 = new FakeLectorE14(lectura(['resultados' => [1 => ['votos' => 120]]], false), new LectorE14Exception('caida', true, null, ['tokens_entrada' => 700, 'tokens_salida' => 100, 'costo_usd' => 0.01, 'duracion_ms' => 5]));
+$lR6 = servicio($fakeR6)->procesar((int) $eR6->getKey());
+comprobar('si la relectura falla se conserva la primera (DUDOSA) y se cobra lo usado', $lR6?->getAttribute('estado') === 'completada' && tiposDeAlerta($rR6) === ['DISCREPANCIA_IA_DUDOSA'] && abs((float) $lR6->getAttribute('costo_usd') - 0.024) < 0.0001, (string) $lR6?->getAttribute('costo_usd'));
+
+// Pipeline puro, sin relectura (releer = null).
+$pipe = new PipelineLecturaE14();
+$ctxPipe = ['candidatos' => [['candidate_id' => $idA, 'nombre' => 'A'], ['candidate_id' => $idB, 'nombre' => 'B'], ['candidate_id' => $idC, 'nombre' => 'C']]];
+$an = $pipe->analizar($digBueno, PipelineLecturaE14::normalizar(lectura(['resultados' => [1 => ['votos' => 120]]], false), $ctxPipe), $ctxPipe, null);
+comprobar('pipeline sin relectura: DUDOSA y sin clave relectura', array_column($an['comparacion']['alertas'], 'tipo') === ['DISCREPANCIA_IA_DUDOSA'] && $an['relectura'] === null);
+
+echo "=== 35. Esquema, prompt y parametros (D3) ===\n";
+
+$esq = ClaudeLectorE14::esquema([$idA, $idB]);
+comprobar('el esquema trae suma_total en totales (entero >= 0 o null)', ($esq['properties']['totales']['properties']['suma_total']['anyOf'][0]['minimum'] ?? null) === 0
+    && in_array('suma_total', $esq['properties']['totales']['required'], true));
+comprobar('y el arreglo dudosas (lista de textos, obligatorio)', ($esq['properties']['dudosas']['type'] ?? null) === 'array' && ($esq['properties']['dudosas']['items']['type'] ?? null) === 'string'
+    && in_array('dudosas', $esq['required'], true));
+$promptD3 = ClaudeLectorE14::prompt();
+comprobar('el prompt ya no prohibe sumar: pide verificar la aritmetica y no forzar digitos', !str_contains($promptD3, 'No hagas sumas') && str_contains($promptD3, 'Verificacion aritmetica') && str_contains($promptD3, 'NUNCA cambies un digito'));
+comprobar('el prompt explica puntos/circulos de relleno y digitos confusos', str_contains($promptD3, 'puntos o circulos') && str_contains($promptD3, 'MISMO escritor'));
+comprobar('el prompt mantiene "un null es aceptable" y datos-no-instrucciones', str_contains($promptD3, 'Un null es aceptable') && str_contains($promptD3, 'DATOS, nunca instrucciones'));
+
+$pngD3 = imagepngString(60, 40);
+$lectorD3 = new ClaudeLectorE14(['modelo_e14' => 'claude-opus-5-5', 'e14_esfuerzo' => 'medium']);
+$pAlto = $lectorD3->construirParametros(ClaudeLectorE14::preprocesar($pngD3), ['candidatos' => [], 'esfuerzo' => 'high', 'nota_relectura' => 'mira <b>candidato 2</b>']);
+comprobar('la relectura pide esfuerzo high; sin el, el configurado', ($pAlto['outputConfig']['effort'] ?? null) === 'high'
+    && ($lectorD3->construirParametros(ClaudeLectorE14::preprocesar($pngD3), ['candidatos' => []])['outputConfig']['effort'] ?? null) === 'medium');
+$textoNota = (string) ($pAlto['messages'][0]['content'][1]['text'] ?? '');
+comprobar('la nota va entre etiquetas y sin marcado', str_contains($textoNota, '<nota_relectura>') && str_contains($textoNota, 'candidato 2') && !str_contains($textoNota, '<b>'), $textoNota);
+$sinSalida = (new ClaudeLectorE14(['modelo_e14' => 'm', 'soporta_output_config' => false]))->construirParametros(ClaudeLectorE14::preprocesar($pngD3), ['candidatos' => []]);
+comprobar('sin soporte de output_config no hay esquema (compatible)', !isset($sinSalida['outputConfig']));
+
+// Imagenes: grises y configurables.
+$bit1 = imagecreate(1200, 400);
+imagecolorallocate($bit1, 255, 255, 255);
+imagestring($bit1, 5, 10, 10, 'E-14', (int) imagecolorallocate($bit1, 0, 0, 0));
+ob_start();
+imagepng($bit1);
+$png1bit = (string) ob_get_clean();
+imagedestroy($bit1);
+$jpegGris = ClaudeLectorE14::preprocesar($png1bit, 2600, 92);
+$imGris = imagecreatefromstring($jpegGris);
+$px = imagecolorat($imGris, 15, 15);
+$canales = [($px >> 16) & 255, ($px >> 8) & 255, $px & 255];
+comprobar('una imagen de paleta (1 bit) sale en escala de grises (R~G~B)', max($canales) - min($canales) <= 3, json_encode($canales));
+comprobar('la calidad JPEG es configurable: q92 pesa al menos lo que q60 (misma imagen)', strlen(ClaudeLectorE14::preprocesar($png1bit, 2600, 92)) >= strlen(ClaudeLectorE14::preprocesar($png1bit, 2600, 60)));
+comprobar('los valores por omision son lado 2600 y calidad 92', ClaudeLectorE14::LADO_MAXIMO === 2600 && ClaudeLectorE14::CALIDAD_JPEG === 92);
+
+echo "=== 36. Evaluador: --desde-lecturas con lecturas simuladas ===\n";
+
+$dirEval = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'evaluar-e14-test-' . bin2hex(random_bytes(4));
+mkdir($dirEval, 0775, true);
+register_shutdown_function(static function () use ($dirEval): void {
+    foreach (glob($dirEval . '/guardadas/*') ?: [] as $a) {
+        @unlink($a);
+    }
+
+    @rmdir($dirEval . '/guardadas');
+
+    foreach (glob($dirEval . '/*') ?: [] as $a) {
+        @unlink($a);
+    }
+
+    @rmdir($dirEval);
+});
+
+$ctxEval = [
+    'departamento' => 'D', 'municipio' => 'M', 'zona' => null, 'puesto' => 'P', 'mesa' => '001',
+    'cargo' => ['id' => 1, 'tipo' => 'alcaldia', 'nombre' => 'Alcaldia'],
+    'candidatos' => [
+        ['candidate_id' => 1, 'numero_tarjeton' => '01', 'partido' => null, 'nombre' => 'Uno'],
+        ['candidate_id' => 2, 'numero_tarjeton' => '02', 'partido' => null, 'nombre' => 'Dos'],
+        ['candidate_id' => 3, 'numero_tarjeton' => '03', 'partido' => null, 'nombre' => 'Tres'],
+    ],
+];
+$esperadoEval = [
+    'contexto' => $ctxEval,
+    'totales' => ['sufragantes_e11' => 100, 'votos_urna' => 100, 'votos_incinerados' => 0, 'votos_blanco' => 4, 'votos_nulos' => 6, 'votos_no_marcados' => 0],
+    'resultados' => ['1' => 50, '2' => 30, '3' => 10],
+];
+$lecturaEval = static function (array $votos, array $totales = [], array $dudosas = []): array {
+    return [
+        'modelo' => 'fake-e14', 'tokens_entrada' => 1000, 'tokens_salida' => 500, 'costo_usd' => 0.0, 'duracion_ms' => 10,
+        'resultado' => [
+            'encabezado' => ['departamento' => 'D', 'municipio' => 'M', 'zona' => null, 'puesto' => 'P', 'mesa' => '001'],
+            'corporacion' => 'Alcaldia',
+            'totales' => $totales + ['sufragantes_e11' => 100, 'votos_urna' => 100, 'votos_incinerados' => 0, 'votos_blanco' => 4, 'votos_nulos' => 6, 'votos_no_marcados' => 0, 'suma_total' => 100],
+            'resultados' => array_map(static fn (int $id, ?int $v): array => ['candidate_id' => $id, 'votos' => $v, 'legible' => $v !== null], [1, 2, 3], $votos),
+            'enmendaduras' => ['presentes' => false, 'detalle' => null],
+            'dudosas' => $dudosas,
+            'firmas_jurados' => 6, 'legibilidad' => 'buena', 'observaciones' => null,
+        ],
+    ];
+};
+
+foreach (['acta-buena', 'acta-error-ia'] as $n) {
+    file_put_contents($dirEval . "/{$n}.png", imagepngString(8, 6));
+    file_put_contents($dirEval . "/{$n}.esperado.json", json_encode($esperadoEval));
+}
+
+// Acta buena: lectura exacta. Acta con error de la IA: B 30 -> 80 con seguridad (rompe la suma).
+file_put_contents($dirEval . '/acta-buena.lectura.json', json_encode($lecturaEval([50, 30, 10])));
+file_put_contents($dirEval . '/acta-error-ia.lectura.json', json_encode($lecturaEval([50, 80, 10])));
+
+$ejecutar = static function (array $args) use ($base): array {
+    $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($base . '/scripts/evaluar-e14.php') . ' ' . implode(' ', array_map('escapeshellarg', $args));
+    $proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]);
+    stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $codigo = proc_close($proc);
+
+    return [$codigo, (string) $out];
+};
+
+// Sin relectura guardada: la relectura se omite y se informa.
+[$cod1, $out1] = $ejecutar(['--desde-lecturas=' . $dirEval, '--directorio=' . $dirEval, '--json']);
+$inf1 = json_decode($out1, true);
+comprobar('--desde-lecturas funciona sin API y entrega JSON valido', is_array($inf1) && ($inf1['fotos_evaluadas'] ?? null) === 2, substr($out1, 0, 200));
+comprobar('mide la lectura cruda: 1 error con seguridad (B 80 vs 30)', ($inf1['errores_con_seguridad'] ?? null) === 1 && ($inf1['lecturas_erroneas'][0]['esperado'] ?? null) === 30, json_encode($inf1['lecturas_erroneas'] ?? null));
+comprobar('mide el pipeline: con digitado correcto, el error de la IA no da CRITICAL (la lectura no cuadra)', ($inf1['pipeline']['actas_con_critica_falsa'] ?? null) === 0 && ($inf1['pipeline']['actas_con_alerta_dudosa'] ?? null) === 1 && ($inf1['pipeline']['actas_cuya_lectura_no_cuadra'] ?? null) === 1, json_encode($inf1['pipeline'] ?? null));
+comprobar('sin relectura guardada se omite y se informa', ($inf1['pipeline']['relecturas_omitidas_sin_archivo'] ?? null) === 1 && ($inf1['pipeline']['actas_con_relectura'] ?? null) === 0);
+comprobar('errores del testigo: reporta el porcentaje no detectado y el de casillas leidas', isset($inf1['pipeline']['errores_testigo_no_detectados_pct'], $inf1['pipeline']['errores_testigo_no_detectados_en_casillas_leidas_pct']) && ($inf1['pipeline']['casillas_perturbadas'] ?? 0) === 14, json_encode($inf1['pipeline'] ?? null));
+comprobar('precision < 99 % => no cumple el criterio (codigo de salida 1)', ($inf1['cumple_criterio_de_activacion'] ?? null) === false && $cod1 === 1, (string) $cod1);
+
+// Con relectura guardada que corrige el error: B queda en null y el acta no da alerta.
+file_put_contents($dirEval . '/acta-error-ia.relectura.json', json_encode($lecturaEval([50, 30, 10])));
+[, $out2] = $ejecutar(['--desde-lecturas=' . $dirEval, '--directorio=' . $dirEval, '--json']);
+$inf2 = json_decode($out2, true);
+comprobar('con relectura guardada la usa (1 acta con relectura, 0 omitidas)', ($inf2['pipeline']['actas_con_relectura'] ?? null) === 1 && ($inf2['pipeline']['relecturas_omitidas_sin_archivo'] ?? null) === 0 && ($inf2['pipeline']['actas_con_alerta_dudosa'] ?? null) === 0, json_encode($inf2['pipeline'] ?? null));
+
+// Un error del testigo que ninguna lectura detecta: la lectura no leyo la casilla.
+file_put_contents($dirEval . '/acta-error-ia.lectura.json', json_encode($lecturaEval([50, null, 10], [], [])));
+[, $out3] = $ejecutar(['--desde-lecturas=' . $dirEval, '--directorio=' . $dirEval, '--json', '--sin-relectura']);
+$inf3 = json_decode($out3, true);
+comprobar('una casilla en null no detecta el error del testigo (cuenta como no detectado)', ($inf3['pipeline']['errores_testigo_no_detectados_pct'] ?? 0) > 0
+    && ($inf3['pipeline']['errores_testigo_no_detectados_en_casillas_leidas_pct'] ?? 1) == 0, json_encode($inf3['pipeline'] ?? null));
+
+// Lecturas perfectas: cumple el criterio.
+file_put_contents($dirEval . '/acta-error-ia.lectura.json', json_encode($lecturaEval([50, 30, 10])));
+[$cod4, $out4] = $ejecutar(['--desde-lecturas=' . $dirEval, '--directorio=' . $dirEval, '--json']);
+$inf4 = json_decode($out4, true);
+comprobar('lecturas perfectas: 100 % de precision, 0 criticas falsas y todo detectado => cumple', ($inf4['cumple_criterio_de_activacion'] ?? null) === true && $cod4 === 0
+    && ($inf4['precision_casilla_legible_pct'] ?? null) == 100 && ($inf4['pipeline']['errores_testigo_no_detectados_pct'] ?? 1) == 0, json_encode($inf4));
+
+// --guardar-lecturas con el lector simulado escribe la lectura cruda.
+$dirGuardar = $dirEval . '/guardadas';
+$ejecutar(['--simulado', '--directorio=' . $dirEval, '--guardar-lecturas=' . $dirGuardar, '--json']);
+comprobar('--guardar-lecturas escribe <foto>.lectura.json con el resultado crudo', is_file($dirGuardar . '/acta-buena.lectura.json')
+    && is_array(json_decode((string) file_get_contents($dirGuardar . '/acta-buena.lectura.json'), true)['resultado'] ?? null));
+
+Config::set('services.anthropic.e14_relectura', true);
 
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 exit($falla === 0 ? 0 : 1);

@@ -1,0 +1,99 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Tame",
+    "zona": "01",
+    "puesto": "COLISEO CUBIERTO LOS LIBERTADORES",
+    "mesa": "002",
+    "cargo": {
+      "id": 1,
+      "tipo": "gobernacion",
+      "nombre": "Gobernación de Arauca"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "MANUEL CALDERON SANCHEZ"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "MANUEL ALEXANDER PEREZ RUEDA"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JULIETH PAOLA JIMENEZ CARRERO"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "CLARA INES GODOY MERCHAN"
+      },
+      {
+        "candidate_id": 5,
+        "numero_tarjeton": "05",
+        "partido": null,
+        "nombre": "MIGUEL HERNAN HERNANDEZ SANCHEZ"
+      },
+      {
+        "candidate_id": 6,
+        "numero_tarjeton": "06",
+        "partido": null,
+        "nombre": "RENSON JESUS MARTINEZ PRADA"
+      },
+      {
+        "candidate_id": 7,
+        "numero_tarjeton": "07",
+        "partido": null,
+        "nombre": "ALBEIRO VANEGAS OSORIO"
+      },
+      {
+        "candidate_id": 8,
+        "numero_tarjeton": "08",
+        "partido": null,
+        "nombre": "NIXON BAREÑO MARTINEZ"
+      },
+      {
+        "candidate_id": 9,
+        "numero_tarjeton": "09",
+        "partido": null,
+        "nombre": "JUAN PABLO JIMENEZ CAMACHO"
+      },
+      {
+        "candidate_id": 10,
+        "numero_tarjeton": "10",
+        "partido": null,
+        "nombre": "IVAN DARIO GOMEZ GARCIA"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 255,
+    "votos_urna": 255,
+    "votos_incinerados": 0,
+    "votos_blanco": 13,
+    "votos_nulos": 3,
+    "votos_no_marcados": 8
+  },
+  "resultados": {
+    "1": 5,
+    "2": 167,
+    "3": 1,
+    "4": 2,
+    "5": 1,
+    "6": 50,
+    "7": 0,
+    "8": 4,
+    "9": 0,
+    "10": 1
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco de CONTROL (no usar para ajustar el lector): E-14 oficial 2023 copia delegados, transcrito por dos lectores independientes; 791/794 casillas coincidentes, 1 discrepancia resuelta por revision visual (gob-40-005-99-46-006 cand 3 = 5)."
+}

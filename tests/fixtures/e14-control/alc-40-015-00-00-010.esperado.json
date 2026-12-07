@@ -1,0 +1,85 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Cravo Norte",
+    "zona": "00",
+    "puesto": "PUESTO CABECERA MUNICIPAL",
+    "mesa": "010",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Cravo Norte"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "CARLOS HERNANDO SANTANA BOLIVAR"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "HERNALDO RIVEY UMEJE JOROPA"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "ANULFO BRICEÑO BRITO"
+      },
+      {
+        "candidate_id": 4,
+        "numero_tarjeton": "04",
+        "partido": null,
+        "nombre": "FREDY FRANCO PARALES"
+      },
+      {
+        "candidate_id": 5,
+        "numero_tarjeton": "05",
+        "partido": null,
+        "nombre": "JOSUE OJEDA MARIN"
+      },
+      {
+        "candidate_id": 6,
+        "numero_tarjeton": "06",
+        "partido": null,
+        "nombre": "VICTOR YECID CHAVEZ BRICEÑO"
+      },
+      {
+        "candidate_id": 7,
+        "numero_tarjeton": "07",
+        "partido": null,
+        "nombre": "CESAR FACUNDO TORRES SERRANO"
+      },
+      {
+        "candidate_id": 8,
+        "numero_tarjeton": "08",
+        "partido": null,
+        "nombre": "NILSON NORFAIDE CASTILLO CISNEROS"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 232,
+    "votos_urna": 232,
+    "votos_incinerados": 0,
+    "votos_blanco": 2,
+    "votos_nulos": 0,
+    "votos_no_marcados": 2
+  },
+  "resultados": {
+    "1": 0,
+    "2": 39,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 58,
+    "7": 0,
+    "8": 131
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco de CONTROL (no usar para ajustar el lector): E-14 oficial 2023 copia delegados, transcrito por dos lectores independientes; 791/794 casillas coincidentes, 1 discrepancia resuelta por revision visual (gob-40-005-99-46-006 cand 3 = 5)."
+}

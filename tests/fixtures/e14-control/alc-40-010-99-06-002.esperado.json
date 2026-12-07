@@ -1,0 +1,50 @@
+{
+  "contexto": {
+    "departamento": "Arauca",
+    "municipio": "Arauquita",
+    "zona": "99",
+    "puesto": "LA PAZ",
+    "mesa": "002",
+    "cargo": {
+      "id": 2,
+      "tipo": "alcaldia",
+      "nombre": "Alcaldía de Arauquita"
+    },
+    "candidatos": [
+      {
+        "candidate_id": 1,
+        "numero_tarjeton": "01",
+        "partido": null,
+        "nombre": "PEDRO NEL OSPINA"
+      },
+      {
+        "candidate_id": 2,
+        "numero_tarjeton": "02",
+        "partido": null,
+        "nombre": "LUIS FERNANDO PANQUEVA TORRES"
+      },
+      {
+        "candidate_id": 3,
+        "numero_tarjeton": "03",
+        "partido": null,
+        "nombre": "JUAN CARLOS AGUDELO HERRERA"
+      }
+    ]
+  },
+  "totales": {
+    "sufragantes_e11": 208,
+    "votos_urna": 208,
+    "votos_incinerados": 0,
+    "votos_blanco": 7,
+    "votos_nulos": 3,
+    "votos_no_marcados": 22
+  },
+  "resultados": {
+    "1": 76,
+    "2": 78,
+    "3": 22
+  },
+  "enmendaduras": false,
+  "legibilidad": "buena",
+  "fuente": "Banco de CONTROL (no usar para ajustar el lector): E-14 oficial 2023 copia delegados, transcrito por dos lectores independientes; 791/794 casillas coincidentes, 1 discrepancia resuelta por revision visual (gob-40-005-99-46-006 cand 3 = 5)."
+}
