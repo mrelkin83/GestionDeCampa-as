@@ -12,8 +12,8 @@
         La primera vez hace falta conexion. Despues la aplicacion abre sin red.
     </p>
 
-    <label class="block text-sm font-medium text-gray-700" for="email">Correo</label>
-    <input id="email" name="email" type="email" inputmode="email" autocomplete="username" required
+    <label class="block text-sm font-medium text-gray-700" for="email">Cedula o correo</label>
+    <input id="email" name="email" type="text" inputmode="text" autocomplete="username" autocapitalize="none" required
            class="mb-4 mt-1 block w-full rounded-lg border border-gray-300 px-3 py-3 text-base">
 
     <label class="block text-sm font-medium text-gray-700" for="password">Contrasena</label>

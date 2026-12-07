@@ -57,6 +57,22 @@ final class PerfilesDivipol
         return (bool) ($this->perfiles[$id]['exterior'] ?? false);
     }
 
+    /**
+     * Forma de procesar el perfil: 'estandar' (puestos con codigos),
+     * 'puestos_sin_codigo' (divipole_2023: emparejar por nombre) o
+     * 'mesas_por_puesto' (completar mesas de puestos existentes).
+     */
+    public function tipo(string $id): string
+    {
+        return (string) ($this->perfiles[$id]['tipo'] ?? 'estandar');
+    }
+
+    /** Valor del campo `fuente` del perfil (va a la metadata de los puestos que crea). */
+    public function fuente(string $id): string
+    {
+        return (string) ($this->perfiles[$id]['fuente'] ?? $id);
+    }
+
     // -----------------------------------------------------------------
     // Normalizacion
     // -----------------------------------------------------------------
@@ -232,6 +248,16 @@ final class PerfilesDivipol
      */
     public function extraer(string $perfil, array $mapa, array $fila): array
     {
+        $tipo = $this->tipo($perfil);
+
+        if ($tipo === 'puestos_sin_codigo') {
+            return $this->extraerSinCodigo($mapa, $fila);
+        }
+
+        if ($tipo === 'mesas_por_puesto') {
+            return $this->extraerMesasPorPuesto($mapa, $fila);
+        }
+
         $celda = static fn (string $campo): string => isset($mapa[$campo]) ? self::texto($fila[$mapa[$campo]] ?? '') : '';
 
         // --- Departamento y municipio: aceptan '31-VALLE DEL CAUCA' ---
@@ -330,7 +356,7 @@ final class PerfilesDivipol
         $categoria = strtolower(self::sinTildes($celda('categoria')));
         $zona = str_contains($categoria, 'rural') ? 'rural' : (str_contains($categoria, 'urban') ? 'urbana' : ($zz === '99' ? 'rural' : 'urbana'));
 
-        [$latitud, $longitud] = $this->coordenadas($celda('latitud'), $celda('longitud'));
+        [$latitud, $longitud, $avisoCoordenadas] = $this->coordenadas($celda('latitud'), $celda('longitud'));
 
         $mesas = $this->entero($celda('mesas'));
 
@@ -360,10 +386,182 @@ final class PerfilesDivipol
             'barrio' => $celda('barrio') === '' ? null : mb_substr($celda('barrio'), 0, 100),
             'latitud' => $latitud,
             'longitud' => $longitud,
+            'coordenadas_aviso' => $this->avisoCoordenadas($avisoCoordenadas, $nombre),
             'potencial' => $potencial,
             'zona' => $zona,
             'mesas' => $mesas,
             'mesa' => $mesa,
+        ];
+    }
+
+    /**
+     * Nombres con los que se intenta resolver un municipio escrito a mano o
+     * por la Registraduria: el original, sin el parentesis ('TIQUISIO (PTO.
+     * RICO)'), cada parte separada por guion ('YONDO-CASABE') y, de cada uno,
+     * con y sin articulo inicial ('CARMEN DE VIBORAL' -> 'EL CARMEN DE
+     * VIBORAL'). Todos normalizados y sin repetir. Son variantes de escritura:
+     * lo que no se resuelve asi va al alias de config/divipol.php o es un error.
+     *
+     * @return list<string>
+     */
+    public static function variantesNombre(string $nombre): array
+    {
+        $sinParentesis = trim((string) preg_replace('/\(.*$/u', '', $nombre));
+        $origenes = [$nombre, $sinParentesis];
+
+        foreach (preg_split('/\s*-\s*/u', $sinParentesis) ?: [] as $parte) {
+            $origenes[] = $parte;
+        }
+
+        $variantes = [];
+
+        foreach ($origenes as $origen) {
+            $normal = self::normalizarNombre($origen);
+
+            if ($normal === '') {
+                continue;
+            }
+
+            $variantes[$normal] = true;
+
+            foreach (['EL ', 'LA ', 'LOS ', 'LAS '] as $articulo) {
+                $variantes[$articulo . $normal] = true;
+
+                if (str_starts_with($normal, $articulo)) {
+                    $variantes[substr($normal, strlen($articulo))] = true;
+                }
+            }
+        }
+
+        return array_map('strval', array_keys($variantes));
+    }
+
+    /**
+     * Fila de un archivo de puestos sin codigos (divipole_2023).
+     *
+     * @param array<string, int> $mapa
+     * @param list<string> $fila
+     * @return array<string, mixed>
+     */
+    private function extraerSinCodigo(array $mapa, array $fila): array
+    {
+        $celda = static fn (string $campo): string => isset($mapa[$campo]) ? self::texto($fila[$mapa[$campo]] ?? '') : '';
+
+        if ($celda('dpto_nombre') === '' || $celda('mun_nombre') === '') {
+            throw new FilaInvalidaException('La fila no trae departamento o municipio.', 'municipios');
+        }
+
+        if ($celda('puesto_nombre') === '') {
+            throw new FilaInvalidaException('El puesto no tiene nombre.');
+        }
+
+        // COMUNA: '01COMUNA 1 POPULAR' = prefijo de 2 digitos + nombre; puede venir vacia.
+        $prefijo = null;
+        $comuna = $celda('barrio');
+
+        if (preg_match('/^(\d{2})\s*(.*)$/u', $comuna, $m) === 1) {
+            $prefijo = $m[1];
+            $comuna = self::texto($m[2]);
+        }
+
+        $clave = strtoupper(self::sinTildes($comuna));
+        $tipoZona = null;
+        $zona = null;
+
+        if ($prefijo !== null) {
+            $tipoZona = str_starts_with($clave, 'COR') || str_starts_with($clave, 'CTO') ? 'corregimiento' : 'comuna';
+            $zona = $tipoZona === 'corregimiento' ? 'rural' : (str_starts_with($clave, 'COM') || str_starts_with($clave, 'LOC') ? 'urbana' : null);
+        }
+
+        [$latitud, $longitud, $avisoCoordenadas] = $this->coordenadas($celda('latitud'), $celda('longitud'));
+
+        // ALCALDE, GOBERNACION, CONCEJO, ASAMBLEA y JAL: marcas 0/1 de las corporaciones
+        // que se votan en el puesto. NO son numero de mesas. null si el archivo no las trae.
+        $corporaciones = null;
+
+        foreach (self::CORPORACIONES as $campo => $etiqueta) {
+            if (isset($mapa[$campo])) {
+                $corporaciones ??= [];
+
+                if ($celda($campo) === '1') {
+                    $corporaciones[] = $etiqueta;
+                }
+            }
+        }
+
+        return [
+            'dd' => null, 'mmm' => null, 'zz' => null, 'pp' => null,
+            'dpto_nombre' => $celda('dpto_nombre'),
+            'mun_nombre' => $celda('mun_nombre'),
+            'mun_codigo' => null,
+            'puesto_codigo' => null,
+            'puesto_nombre' => mb_substr($celda('puesto_nombre'), 0, 200),
+            'direccion' => $celda('direccion') === '' ? null : mb_substr($celda('direccion'), 0, 255),
+            'barrio' => $comuna === '' ? null : mb_substr($comuna, 0, 100),
+            'zona_prefijo' => $prefijo,
+            'zona_tipo' => $tipoZona,
+            'zona' => $zona,
+            'latitud' => $latitud,
+            'longitud' => $longitud,
+            'coordenadas_aviso' => $this->avisoCoordenadas($avisoCoordenadas, $celda('puesto_nombre')),
+            'corporaciones' => $corporaciones,
+            'potencial' => null,
+            'mesas' => null,
+            'mesa' => null,
+        ];
+    }
+
+    /**
+     * Fila del CSV minimo de mesas por puesto.
+     *
+     * @param array<string, int> $mapa
+     * @param list<string> $fila
+     * @return array<string, mixed>
+     */
+    private function extraerMesasPorPuesto(array $mapa, array $fila): array
+    {
+        $celda = static fn (string $campo): string => isset($mapa[$campo]) ? self::texto($fila[$mapa[$campo]] ?? '') : '';
+
+        $codigo = strtoupper(str_replace(' ', '', $celda('puesto_codigo')));
+
+        if ($codigo !== '') {
+            if (ctype_digit($codigo) && strlen($codigo) < 9) {
+                $codigo = str_pad($codigo, 9, '0', STR_PAD_LEFT);
+            }
+
+            if (strlen($codigo) !== 9 || !ctype_alnum($codigo)) {
+                throw new FilaInvalidaException("Codigo de puesto invalido: '{$codigo}' (deben ser 9 caracteres).");
+            }
+        }
+
+        $municipio = $celda('mun_codigo');
+
+        if ($municipio !== '' && (!ctype_digit($municipio) || strlen($municipio) > 5)) {
+            throw new FilaInvalidaException("Codigo de municipio invalido: '{$municipio}'.", 'municipios');
+        }
+
+        if ($codigo === '' && (($municipio === '' && $celda('mun_nombre') === '') || $celda('puesto_nombre') === '')) {
+            throw new FilaInvalidaException('La fila necesita codigo_puesto, o municipio y nombre_puesto.');
+        }
+
+        $mesas = $this->entero($celda('mesas'));
+
+        if ($mesas === null || $mesas < 1 || $mesas > 5000) {
+            throw new FilaInvalidaException("numero_mesas debe ser un entero entre 1 y 5000 (llego '{$celda('mesas')}').", 'mesas');
+        }
+
+        return [
+            'dd' => null, 'mmm' => null, 'zz' => null, 'pp' => null,
+            'dpto_nombre' => $celda('dpto_nombre') === '' ? null : $celda('dpto_nombre'),
+            'mun_nombre' => $celda('mun_nombre') === '' ? null : $celda('mun_nombre'),
+            'mun_codigo' => $municipio === '' ? null : str_pad($municipio, 5, '0', STR_PAD_LEFT),
+            'puesto_codigo' => $codigo === '' ? null : $codigo,
+            'puesto_nombre' => $celda('puesto_nombre') === '' ? null : mb_substr($celda('puesto_nombre'), 0, 200),
+            'direccion' => null, 'barrio' => null, 'zona_prefijo' => null, 'zona_tipo' => null, 'zona' => null,
+            'latitud' => null, 'longitud' => null, 'coordenadas_aviso' => null, 'corporaciones' => null,
+            'potencial' => $this->entero($celda('potencial')),
+            'mesas' => $mesas,
+            'mesa' => null,
         ];
     }
 
@@ -453,23 +651,53 @@ final class PerfilesDivipol
         return (int) preg_replace('/\D/', '', $valor);
     }
 
-    /** @return array{0: float|null, 1: float|null} */
+    /** Marcas 0/1 de corporaciones del dataset divipole_2023: campo logico => etiqueta que se guarda. */
+    private const CORPORACIONES = [
+        'corp_alcalde' => 'ALCALDE',
+        'corp_gobernacion' => 'GOBERNACION',
+        'corp_concejo' => 'CONCEJO',
+        'corp_asamblea' => 'ASAMBLEA',
+        'corp_jal' => 'JAL',
+    ];
+
+    /** Rango valido de las coordenadas de un puesto en Colombia (San Andres: lon -82 a -81). */
+    private const LAT_MIN = -4.3;
+
+    private const LAT_MAX = 13.6;
+
+    private const LNG_MIN = -82.0;
+
+    private const LNG_MAX = -66.0;
+
+    private function avisoCoordenadas(?string $valores, string $puesto): ?string
+    {
+        return $valores === null ? null : "Coordenadas fuera de Colombia ({$valores}) en el puesto '" . mb_substr($puesto, 0, 80) . "': se guarda sin coordenadas.";
+    }
+
+    /**
+     * Latitud y longitud de una fila. Vacias o no numericas dan null sin aviso.
+     * Numericas pero fuera de Colombia (datos corruptos como 6196530000000000, o
+     * 0,0) dan null en las dos y un aviso con los valores recibidos: la fila no
+     * se rechaza y no se intenta adivinar el valor correcto.
+     *
+     * @return array{0: float|null, 1: float|null, 2: string|null} latitud, longitud, aviso
+     */
     private function coordenadas(string $latitud, string $longitud): array
     {
         $lat = str_replace(',', '.', $latitud);
         $lng = str_replace(',', '.', $longitud);
 
         if (!is_numeric($lat) || !is_numeric($lng)) {
-            return [null, null];
+            return [null, null, null];
         }
 
-        $lat = round((float) $lat, 7);
-        $lng = round((float) $lng, 7);
+        $latNum = round((float) $lat, 7);
+        $lngNum = round((float) $lng, 7);
 
-        if ($lat < -90 || $lat > 90 || $lng < -180 || $lng > 180 || ($lat === 0.0 && $lng === 0.0)) {
-            return [null, null];
+        if ($latNum < self::LAT_MIN || $latNum > self::LAT_MAX || $lngNum < self::LNG_MIN || $lngNum > self::LNG_MAX) {
+            return [null, null, 'lat ' . mb_substr($latitud, 0, 30) . ', lng ' . mb_substr($longitud, 0, 30)];
         }
 
-        return [$lat, $lng];
+        return [$latNum, $lngNum, null];
     }
 }

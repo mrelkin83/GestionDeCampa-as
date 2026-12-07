@@ -20,11 +20,11 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
- '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage"]', 1, NOW(), NOW()),
 
 ('operador_call_center', 'Operador Call Center',
  'Registro de contactos y actualizacion de votantes',
@@ -65,4 +65,8 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 ('diad', 'validate', 'actas', 'diad.actas.validate', 'Validar actas', NOW(), NOW()),
 ('diad', 'view', 'tablero', 'diad.tablero.view', 'Ver el tablero del dia D', NOW(), NOW()),
 -- Electoral
-('electoral', 'importar', 'divipol', 'electoral.importar', 'Importar la division politica electoral (DIVIPOL)', NOW(), NOW());
+('electoral', 'importar', 'divipol', 'electoral.importar', 'Importar la division politica electoral (DIVIPOL)', NOW(), NOW()),
+('electoral', 'configurar', 'elecciones', 'electoral.configurar', 'Configurar elecciones, cargos y candidatos', NOW(), NOW()),
+-- Testigos
+('testigos', 'view', 'testigos', 'testigos.view', 'Ver testigos, cobertura, llegadas y credenciales', NOW(), NOW()),
+('testigos', 'manage', 'testigos', 'testigos.manage', 'Registrar, importar, editar y asignar testigos', NOW(), NOW());

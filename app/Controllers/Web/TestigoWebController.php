@@ -124,7 +124,7 @@ final class TestigoWebController extends WebController
         // unica activa). Una asignacion con mesa concreta da esa mesa; con
         // mesa_id NULL da todas las del puesto.
         $filas = Database::connection()->select(
-            'SELECT DISTINCT m.`id`, m.`numero`, p.`nombre` AS puesto, p.`direccion`,'
+            'SELECT DISTINCT m.`id`, m.`numero`, p.`id` AS puesto_id, p.`nombre` AS puesto, p.`direccion`,'
             . ' mu.`nombre` AS municipio'
             . ' FROM `testigo_asignaciones` a'
             . ' INNER JOIN `campana_user` cu'
@@ -159,11 +159,31 @@ final class TestigoWebController extends WebController
             }
         }
 
+        // Llegada del testigo a cada uno de sus puestos (C4): la PWA la usa para
+        // mostrar "Llegue a mi puesto" o la hora ya registrada.
+        $llegadas = array_map(static fn (array $l): array => [
+            'puesto_id' => (int) $l['puesto_id'],
+            'llegada_at' => $l['llegada_at'],
+            'distancia_m' => $l['distancia'] === null ? null : (int) $l['distancia'],
+        ], Database::connection()->select(
+            'SELECT a.`puesto_votacion_id` AS puesto_id, MAX(a.`llegada_at`) AS llegada_at,'
+            . ' MAX(a.`llegada_distancia_m`) AS distancia'
+            . ' FROM `testigo_asignaciones` a'
+            . ' INNER JOIN `campana_user` cu'
+            . '   ON cu.`campana_id` = a.`campana_id` AND cu.`user_id` = a.`user_id` AND cu.`is_active` = 1'
+            . ' WHERE a.`user_id` = ? AND a.`is_active` = 1'
+            . ' GROUP BY a.`puesto_votacion_id`',
+            [$usuario->getKey()]
+        ));
+
         return Response::json([
             'success' => true,
+            'llegadas' => $llegadas,
+            'radio_m' => (int) \App\Core\Config::get('testigos.llegada_radio_m', 300),
             'data' => array_map(static fn (array $f): array => [
                 'id' => (int) $f['id'],
                 'numero' => $f['numero'],
+                'puesto_id' => (int) $f['puesto_id'],
                 'puesto' => $f['puesto'],
                 'direccion' => $f['direccion'],
                 'municipio' => $f['municipio'],

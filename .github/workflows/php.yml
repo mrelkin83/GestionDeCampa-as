@@ -61,6 +61,7 @@ jobs:
       - name: Cargar esquema y semillas
         run: |
           mysql -h 127.0.0.1 -u root gestion_campanas_test < database/schema.sql
+          # Orden alfabetico: 01 roles, 02 departamentos DANE, 03 municipios DANE (1.122).
           for semilla in database/seeds/*.sql; do
             mysql -h 127.0.0.1 -u root gestion_campanas_test < "$semilla"
           done

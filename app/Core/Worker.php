@@ -10,6 +10,7 @@ use App\Services\AgregadosService;
 use App\Services\DivipolImportService;
 use App\Services\E14\LecturaActaService;
 use App\Services\MensajeriaService;
+use App\Services\TestigoImportService;
 use Throwable;
 
 /**
@@ -44,7 +45,8 @@ final class Worker
         private readonly MensajeriaService $mensajeria = new MensajeriaService(),
         private readonly AgregadosService $agregados = new AgregadosService(),
         private readonly LecturaActaService $lecturaActas = new LecturaActaService(),
-        private readonly DivipolImportService $divipol = new DivipolImportService()
+        private readonly DivipolImportService $divipol = new DivipolImportService(),
+        private readonly TestigoImportService $testigosImport = new TestigoImportService()
     ) {
     }
 
@@ -147,6 +149,7 @@ final class Worker
             'preconteo:recalcular-agregados' => $this->recalcularAgregados($datos),
             'preconteo:leer-acta' => $this->leerActa($datos, $intento),
             'divipol:importar' => $this->importarDivipol($datos, $intento),
+            'testigos:importar' => $this->importarTestigos($datos, $intento),
             default => throw new \RuntimeException("Tipo de trabajo desconocido: {$tipo}"),
         };
     }
@@ -201,6 +204,18 @@ final class Worker
     private function importarDivipol(array $datos, int $intento): void
     {
         $this->divipol->procesar((int) ($datos['importacion_id'] ?? 0), $intento >= self::INTENTOS);
+    }
+
+    /**
+     * Importa un archivo de testigos (cola `importaciones`). Mismo criterio que
+     * DIVIPOL: un error inesperado se reintenta; en el ultimo intento la
+     * importacion queda 'fallida' con el motivo.
+     *
+     * @param array<string, mixed> $datos
+     */
+    private function importarTestigos(array $datos, int $intento): void
+    {
+        $this->testigosImport->procesar((int) ($datos['importacion_id'] ?? 0), $intento >= self::INTENTOS);
     }
 
     private function borrar(int $id): void

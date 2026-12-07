@@ -71,7 +71,7 @@ foreach ([
     'donaciones', 'donantes', 'gastos', 'topes_legales',
     'eventos_asistencia', 'eventos',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
-    'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
+    'testigo_importaciones', 'testigo_perfiles', 'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
     'divipol_importaciones', 'personal_access_tokens', 'users',
     'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos',
 ] as $tabla) {
@@ -574,8 +574,10 @@ comprobar('no trae mesas de una campana con vinculo inactivo',
     count(array_filter($datosMesas, static fn (array $m): bool => $m['puesto'] === 'Coliseo')) === 0);
 comprobar('cada mesa viene con su puesto y municipio',
     ($datosMesas[0]['puesto'] ?? null) === 'Colegio Nacional' && ($datosMesas[0]['municipio'] ?? null) === 'Bogota D.C.');
-comprobar('conserva la forma del JSON que consume la PWA',
-    array_keys($datosMesas[0] ?? []) === ['id', 'numero', 'puesto', 'direccion', 'municipio', 'cargos']);
+comprobar('conserva las claves del JSON que consume la PWA y suma las de la llegada',
+    array_keys($datosMesas[0] ?? []) === ['id', 'numero', 'puesto', 'puesto_id', 'direccion', 'municipio', 'cargos']
+    || (array_diff(['id', 'numero', 'puesto', 'direccion', 'municipio', 'cargos'], array_keys($datosMesas[0] ?? [])) === []
+        && isset($datosMesas[0]['puesto_id'])));
 
 // Un testigo sin asignaciones no ve nada, aunque tenga zona.
 $testigoLibre = crearUsuario($rolTestigo, 'libre@plataforma.test', '7777777777');

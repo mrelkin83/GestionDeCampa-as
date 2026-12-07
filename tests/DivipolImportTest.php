@@ -85,7 +85,7 @@ function limpiar(): void
     global $db;
 
     $db->exec('SET FOREIGN_KEY_CHECKS = 0');
-    foreach (['divipol_importaciones', 'jobs', 'testigo_asignaciones', 'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos'] as $tabla) {
+    foreach (['divipol_importaciones', 'jobs', 'testigo_importaciones', 'testigo_perfiles', 'testigo_asignaciones', 'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos'] as $tabla) {
         $db->affectingStatement("DELETE FROM {$tabla}");
     }
     $db->exec('SET FOREIGN_KEY_CHECKS = 1');
@@ -483,6 +483,229 @@ exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($base . '/scripts/migrar.
 comprobar('migrar.php dos veces: no aplica nada nuevo', cuenta('schema_migrations') === $migraciones, implode(' | ', array_slice($salida, -3)));
 comprobar('admin_campana tiene electoral.importar una sola vez', substr_count((string) $db->selectOne("SELECT permissions FROM roles WHERE name = 'admin_campana'")['permissions'], 'electoral.importar') === 1);
 comprobar('el permiso existe en la tabla permissions', cuenta('permissions', "name = 'electoral.importar'") === 1);
+
+// ---------------------------------------------------------------------
+echo "=== 12. Puestos sin codigos, mesas por puesto y reconciliacion ===\n";
+
+/** Departamentos y los 1.122 municipios DANE reales: las semillas 02 y 03. */
+function cargarSemillasDane(): void
+{
+    global $db, $base;
+
+    $db->exec('SET FOREIGN_KEY_CHECKS = 0');
+    foreach (['divipol_importaciones', 'testigo_importaciones', 'testigo_perfiles', 'testigo_asignaciones', 'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos'] as $tabla) {
+        $db->affectingStatement("DELETE FROM {$tabla}");
+    }
+    $db->exec('SET FOREIGN_KEY_CHECKS = 1');
+
+    foreach (['02_departamentos_dane.sql', '03_municipios_dane.sql'] as $semilla) {
+        $db->pdo()->exec((string) file_get_contents($base . '/database/seeds/' . $semilla));
+    }
+}
+
+/** Escribe un CSV temporal (se borra al terminar la suite) y devuelve su ruta. */
+function csvTemporal(string $nombre, string $contenido): string
+{
+    global $temporal;
+
+    $ruta = $temporal . DIRECTORY_SEPARATOR . $nombre;
+    file_put_contents($ruta, $contenido);
+
+    return $ruta;
+}
+
+/** @return list<string> mensajes de error del detalle de una importacion */
+function mensajesDeError(DivipolImportacion $i): array
+{
+    return array_column(array_filter((array) $i->getAttribute('errores_detalle'), static fn (array $e): bool => $e['nivel'] === 'error'), 'mensaje');
+}
+
+cargarSemillasDane();
+comprobar('las semillas dejan los 1.122 municipios DANE', cuenta('municipios') === 1122 && cuenta('departamentos') === 33);
+
+// --- Perfiles y nombres ---
+$encabezadoDivipole = ['DEPARTAMENTO', 'MUNICIPIO', 'PUESTO', 'COMUNA', 'DIRECCIÓN', 'LATITUD', 'LONGITUD', 'ALCALDE', 'GOBERNACIÓN', 'CONCEJO', 'ASAMBLEA', 'JAL', 'CANTIDAD ELECCIONES'];
+comprobar('detecta divipole_2023 por los encabezados del dataset', $perfiles->detectar($encabezadoDivipole) === 'divipole_2023');
+comprobar('detecta mesas_por_puesto por los encabezados', $perfiles->detectar(['departamento', 'municipio', 'nombre_puesto', 'numero_mesas', 'potencial']) === 'mesas_por_puesto'
+    && $perfiles->detectar(['codigo_puesto', 'numero_mesas', 'potencial']) === 'mesas_por_puesto');
+comprobar('los perfiles con codigos siguen detectandose primero', $perfiles->detectar(['DD', 'MM', 'ZZ', 'PP', 'DEPARTAMENTO', 'MUNICIPIO', 'PUESTO', 'DIRECCION', 'MESAS']) === 'registraduria_oficial');
+comprobar('los perfiles nuevos usan sistema dane y no son de exterior', $perfiles->sistema('divipole_2023') === 'dane' && !$perfiles->esExterior('mesas_por_puesto')
+    && $perfiles->tipo('divipole_2023') === 'puestos_sin_codigo' && $perfiles->tipo('esri_2026') === 'estandar');
+
+$variantes = PerfilesDivipol::variantesNombre('TIQUISIO (PTO. RICO)');
+comprobar('variantes: quita el parentesis', in_array('TIQUISIO', $variantes, true));
+comprobar('variantes: separa por guion', in_array('YONDO', PerfilesDivipol::variantesNombre('YONDO-CASABE'), true));
+comprobar('variantes: agrega y quita el articulo', in_array('EL CARMEN DE VIBORAL', PerfilesDivipol::variantesNombre('CARMEN DE VIBORAL'), true)
+    && in_array('CARMEN DE VIBORAL', PerfilesDivipol::variantesNombre('EL CARMEN DE VIBORAL'), true));
+
+// --- divipole_2023: simulacion ---
+$sim = importar($fixtures . '/divipole_arauca.csv', null, 'simulacion');
+comprobar('divipole: se detecta solo', $sim->getAttribute('perfil') === 'divipole_2023' && $sim->getAttribute('sistema_codigos') === 'dane' && $sim->getAttribute('estado') === 'completada');
+comprobar('divipole: la simulacion no escribe nada', cuenta('puestos_votacion') === 0 && cuenta('zonas_electorales') === 0 && cuenta('mesas') === 0);
+comprobar('divipole: la simulacion cuenta 21 puestos y 3 zonas de comuna', contadores($sim, 'puestos')['creados'] === 21 && contadores($sim, 'zonas')['creados'] === 3,
+    json_encode($sim->getAttribute('resumen')['entidades']));
+
+// --- divipole_2023: real ---
+$real = importar($fixtures . '/divipole_arauca.csv', 'divipole_2023', 'real');
+$r = $real->getAttribute('resumen');
+comprobar('divipole real: 21 puestos', cuenta('puestos_votacion') === 21 && contadores($real, 'puestos')['creados'] === 21);
+$regexp = "codigo REGEXP '^81[0-9]{3}S[0-9A-Z]{3}$'";
+$jsonSintetico = "JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.codigo_sintetico')) = 'true' AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.fuente')) = 'divipole_2023'";
+comprobar('divipole real: todos con codigo sintetico DANE(5) + S + 3 caracteres', cuenta('puestos_votacion', $regexp) === 21 && cuenta('puestos_votacion', "LENGTH(codigo) = 9") === 21);
+comprobar('divipole real: metadata marca el origen sintetico', cuenta('puestos_votacion', $jsonSintetico) === 21);
+comprobar('divipole real: los codigos son unicos', (int) $db->selectOne('SELECT COUNT(DISTINCT codigo) AS n FROM puestos_votacion')['n'] === 21);
+comprobar('divipole real: no crea mesas y avisa "puesto sin mesas" por cada puesto', cuenta('mesas') === 0 && ($r['advertencias_por_tipo']['puesto_sin_mesas'] ?? 0) === 21);
+comprobar('divipole real: el mismo nombre en dos municipios son dos puestos', cuenta('puestos_votacion', "nombre = 'PUESTO CABECERA MUNICIPAL'") === 2);
+comprobar('divipole real: la fila repetida se avisa y se ignora', ($r['advertencias_por_tipo']['puesto_duplicado'] ?? 0) === 1);
+comprobar('divipole real: un municipio inexistente es error de fila y no aborta', $r['filas_con_error'] === 1 && contadores($real, 'municipios')['errores'] === 1
+    && str_contains(mensajesDeError($real)[0] ?? '', 'MUNICIPIO FANTASMA'));
+comprobar('divipole real: zonas de comuna con codigo distinto al de las zonas oficiales', cuenta('zonas_electorales', "tipo = 'comuna' AND codigo IN ('81001C01', '81001C02', '81001C04')") === 3);
+comprobar('divipole real: guarda comuna, zona de comuna, coordenadas y direccion', cuenta('puestos_votacion', "nombre = 'COLEGIO SIMON BOLIVAR' AND barrio = 'COMUNA 1 RAIMUNDO CISNEROS O.'"
+    . " AND zona = 'urbana' AND latitud IS NOT NULL AND longitud IS NOT NULL AND direccion <> ''"
+    . " AND zona_electoral_id = (SELECT id FROM zonas_electorales WHERE codigo = '81001C01')") === 1);
+comprobar('divipole real: el campo con coma entre comillas se lee entero', cuenta('puestos_votacion', "direccion = 'CACERIO, NO EXISTE C.E.'") === 1);
+
+// --- Idempotencia ---
+$codigosAntes = array_column($db->select('SELECT nombre, codigo FROM puestos_votacion ORDER BY nombre, codigo'), 'codigo');
+$otra = importar($fixtures . '/divipole_arauca.csv', 'divipole_2023', 'real');
+comprobar('divipole idempotente: reimportar no crea ni actualiza nada', contadores($otra, 'puestos')['creados'] === 0 && contadores($otra, 'puestos')['sin_cambio'] === 21
+    && contadores($otra, 'puestos')['actualizados'] === 0 && contadores($otra, 'zonas')['creados'] === 0 && cuenta('puestos_votacion') === 21);
+comprobar('divipole idempotente: los codigos sinteticos no cambian', $codigosAntes === array_column($db->select('SELECT nombre, codigo FROM puestos_votacion ORDER BY nombre, codigo'), 'codigo'));
+
+// --- Colision de codigos sinteticos (metodo privado, por reflexion) ---
+$generar = new ReflectionMethod(DivipolImportService::class, 'generarCodigoSintetico');
+$generar->setAccessible(true);
+$propiedad = new ReflectionProperty(DivipolImportService::class, 'codigosPorMunicipio');
+$propiedad->setAccessible(true);
+$s1 = new DivipolImportService();
+$c1 = $generar->invoke($s1, '81001', 1, 'COLEGIO SIMON BOLIVAR');
+comprobar('codigo sintetico determinista: el mismo nombre da el mismo codigo', $c1 === $generar->invoke(new DivipolImportService(), '81001', 1, 'COLEGIO SIMON BOLIVAR'));
+$propiedad->setValue($s1, [1 => [$c1 => true]]);
+$c2 = $generar->invoke($s1, '81001', 1, 'COLEGIO SIMON BOLIVAR');
+comprobar('si el codigo esta ocupado se usa el siguiente libre', $c2 !== $c1 && preg_match('/^81001S[0-9A-Z]{3}$/', $c2) === 1);
+
+// --- Municipios que el DANE escribe distinto ---
+$alias = csvTemporal('alias.csv', "DEPARTAMENTO,MUNICIPIO,PUESTO,COMUNA,DIRECCION,LATITUD,LONGITUD\n"
+    . "ANTIOQUIA,BOLIVAR,PUESTO A,,CL 1,5.9,-76.0\nANTIOQUIA,CARMEN DE VIBORAL,PUESTO B,,CL 2,6.0,-75.4\nVALLE,CALI,PUESTO C,,CL 3,3.4,-76.5\n"
+    . "NORTE DE SAN,CUCUTA,PUESTO D,,CL 4,7.9,-72.5\nBOLIVAR,TIQUISIO (PTO. RICO),PUESTO E,,CL 5,8.5,-74.3\n");
+$ali = importar($alias, null, 'real');
+comprobar('alias y variantes: Ciudad Bolivar, El Carmen de Viboral, Cali, Cucuta y Tiquisio', $ali->getAttribute('estado') === 'completada' && $ali->getAttribute('resumen')['filas_con_error'] === 0
+    && cuenta('puestos_votacion', "codigo LIKE '05101S%' OR codigo LIKE '05148S%' OR codigo LIKE '76001S%' OR codigo LIKE '54001S%' OR codigo LIKE '13810S%'") === 5,
+    json_encode(mensajesDeError($ali)));
+
+// --- mesas_por_puesto ---
+$puestosAntes = cuenta('puestos_votacion');
+$simMesas = importar($fixtures . '/mesas_arauca.csv', null, 'simulacion');
+comprobar('mesas_por_puesto: se detecta solo y la simulacion no escribe mesas', $simMesas->getAttribute('perfil') === 'mesas_por_puesto' && cuenta('mesas') === 0);
+comprobar('mesas_por_puesto: la simulacion cuenta 20 mesas y 2 errores', contadores($simMesas, 'mesas')['creados'] === 20 && $simMesas->getAttribute('resumen')['filas_con_error'] === 2,
+    json_encode($simMesas->getAttribute('resumen')['entidades']));
+
+$mesasReal = importar($fixtures . '/mesas_arauca.csv', 'mesas_por_puesto', 'real');
+$rm = $mesasReal->getAttribute('resumen');
+comprobar('mesas_por_puesto real: crea 20 mesas y ningun puesto', cuenta('mesas') === 20 && cuenta('puestos_votacion') === $puestosAntes);
+comprobar('mesas_por_puesto real: mesas 001..008 con el formato de las demas', cuenta('mesas', "numero IN ('001', '002', '003', '004', '005', '006', '007', '008') AND puesto_votacion_id = (SELECT id FROM puestos_votacion WHERE nombre = 'COLEGIO SIMON BOLIVAR')") === 8);
+comprobar('mesas_por_puesto real: actualiza potencial y numero_mesas', cuenta('puestos_votacion', "nombre = 'COLEGIO SIMON BOLIVAR' AND votantes_habilitados = 3200 AND numero_mesas = 8") === 1);
+comprobar('mesas_por_puesto real: sin departamento resuelve el municipio unico (Saravena)', cuenta('mesas', "puesto_votacion_id = (SELECT id FROM puestos_votacion WHERE nombre = 'IE LA FRONTERA')") === 3);
+comprobar('mesas_por_puesto real: el puesto de igual nombre se distingue por municipio', cuenta('mesas', "puesto_votacion_id = (SELECT p.id FROM puestos_votacion p JOIN municipios m ON m.id = p.municipio_id WHERE p.nombre = 'PUESTO CABECERA MUNICIPAL' AND m.codigo = '81591')") === 2
+    && cuenta('mesas', "puesto_votacion_id = (SELECT p.id FROM puestos_votacion p JOIN municipios m ON m.id = p.municipio_id WHERE p.nombre = 'PUESTO CABECERA MUNICIPAL' AND m.codigo = '81220')") === 2);
+$mensajes = implode(' | ', mensajesDeError($mesasReal));
+comprobar('mesas_por_puesto real: un puesto inexistente y numero_mesas 0 son errores de fila', $rm['filas_con_error'] === 2 && str_contains($mensajes, 'PUESTO QUE NO EXISTE') && str_contains($mensajes, 'numero_mesas'), $mensajes);
+$otraMesas = importar($fixtures . '/mesas_arauca.csv', 'mesas_por_puesto', 'real');
+comprobar('mesas_por_puesto idempotente: no crea mesas nuevas', contadores($otraMesas, 'mesas')['creados'] === 0 && contadores($otraMesas, 'mesas')['sin_cambio'] === 20 && cuenta('mesas') === 20);
+
+$codigoTame = (string) $db->selectOne("SELECT codigo FROM puestos_votacion WHERE nombre = 'ESCUELA SAN ANTONIO'")['codigo'];
+$porCodigo = importar(csvTemporal('mesas_codigo.csv', "codigo_puesto,numero_mesas,potencial\n{$codigoTame},6,1100\n"), null, 'real');
+comprobar('mesas_por_puesto por codigo_puesto (sintetico)', $porCodigo->getAttribute('perfil') === 'mesas_por_puesto' && cuenta('mesas', "puesto_votacion_id = (SELECT id FROM puestos_votacion WHERE codigo = '{$codigoTame}')") === 6
+    && cuenta('puestos_votacion', "codigo = '{$codigoTame}' AND votantes_habilitados = 1100") === 1);
+$ambiguo = importar(csvTemporal('mesas_ambiguo.csv', "municipio,nombre_puesto,numero_mesas\nLA UNION,X,1\n"), 'mesas_por_puesto', 'real');
+comprobar('mesas_por_puesto: un municipio repetido sin departamento es error, no se adivina', str_contains(implode(' ', mensajesDeError($ambiguo)), 'varios departamentos'));
+
+// --- Reconciliacion con el archivo oficial ---
+$idTame = (int) $db->selectOne("SELECT id FROM puestos_votacion WHERE nombre = 'ESCUELA SAN ANTONIO'")['id'];
+$idFrontera = (int) $db->selectOne("SELECT id FROM puestos_votacion WHERE nombre = 'IE LA FRONTERA'")['id'];
+$mesasFronteraAntes = array_column($db->select('SELECT id FROM mesas WHERE puesto_votacion_id = ? ORDER BY id', [$idFrontera]), 'id');
+$puestosAntes = cuenta('puestos_votacion');
+
+$simOficial = importar($fixtures . '/oficial_arauca_esri.csv', 'esri_2026', 'simulacion');
+comprobar('reconciliacion: la simulacion la anuncia sin escribir', ($simOficial->getAttribute('resumen')['advertencias_por_tipo']['puesto_reconciliado'] ?? 0) === 2
+    && cuenta('puestos_votacion', "codigo = '817940101'") === 0 && cuenta('puestos_votacion') === $puestosAntes);
+
+$oficial = importar($fixtures . '/oficial_arauca_esri.csv', 'esri_2026', 'real');
+$ro = $oficial->getAttribute('resumen');
+comprobar('reconciliacion: el puesto sintetico recibe el codigo real y conserva su id', (int) ($db->selectOne("SELECT id FROM puestos_votacion WHERE codigo = '817940101'")['id'] ?? 0) === $idTame
+    && (int) ($db->selectOne("SELECT id FROM puestos_votacion WHERE codigo = '817360101'")['id'] ?? 0) === $idFrontera);
+comprobar('reconciliacion: no se duplica por nombre; solo se crea el puesto nuevo', cuenta('puestos_votacion', "nombre IN ('ESCUELA SAN ANTONIO', 'IE LA FRONTERA')") === 2
+    && cuenta('puestos_votacion') === $puestosAntes + 1 && contadores($oficial, 'puestos')['creados'] === 1 && contadores($oficial, 'puestos')['actualizados'] === 2,
+    json_encode($ro['entidades']['puestos']));
+comprobar('reconciliacion: la metadata deja de ser sintetica y recuerda el codigo anterior', cuenta('puestos_votacion', "id = {$idTame} AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.codigo_sintetico')) = 'false'"
+    . " AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.codigo_sintetico_anterior')) = '{$codigoTame}'") === 1);
+comprobar('reconciliacion: se conservan las mesas (mismos ids) y se agrega la que falta', array_slice(array_column($db->select('SELECT id FROM mesas WHERE puesto_votacion_id = ? ORDER BY id', [$idFrontera]), 'id'), 0, 3) === $mesasFronteraAntes
+    && cuenta('mesas', "puesto_votacion_id = {$idFrontera}") === 4);
+comprobar('reconciliacion: los datos del oficial completan el puesto (potencial y mesas)', cuenta('puestos_votacion', "id = {$idTame} AND votantes_habilitados = 1100 AND numero_mesas = 6") === 1);
+
+$otroOficial = importar($fixtures . '/oficial_arauca_esri.csv', 'esri_2026', 'real');
+comprobar('reconciliacion idempotente: la segunda vez no reconcilia ni crea', !isset($otroOficial->getAttribute('resumen')['advertencias_por_tipo']['puesto_reconciliado'])
+    && contadores($otroOficial, 'puestos')['creados'] === 0 && contadores($otroOficial, 'puestos')['sin_cambio'] === 3 && cuenta('puestos_votacion') === $puestosAntes + 1);
+
+$otraDivipole = importar($fixtures . '/divipole_arauca.csv', 'divipole_2023', 'real');
+comprobar('divipole tras reconciliar: empareja por nombre con el codigo real y no recrea el sintetico', contadores($otraDivipole, 'puestos')['creados'] === 0 && cuenta('puestos_votacion') === $puestosAntes + 1
+    && cuenta('puestos_votacion', "nombre IN ('ESCUELA SAN ANTONIO', 'IE LA FRONTERA')") === 2);
+
+// Registraduria: el codigo (dd, mm, zz, pp) se traduce a DANE y tambien reconcilia.
+$idCamilo = (int) $db->selectOne("SELECT id FROM puestos_votacion WHERE nombre = 'CONCENTRACION CAMILO TORRES'")['id'];
+$reg = importar($fixtures . '/oficial_arauca_registraduria.csv', 'registraduria_oficial', 'real');
+comprobar('reconciliacion con archivo de la Registraduria: 810010102 conserva el id y trae 7 mesas', (int) ($db->selectOne("SELECT id FROM puestos_votacion WHERE codigo = '810010102'")['id'] ?? 0) === $idCamilo
+    && cuenta('puestos_votacion', "nombre = 'CONCENTRACION CAMILO TORRES'") === 1 && cuenta('mesas', "puesto_votacion_id = {$idCamilo}") === 7,
+    json_encode($reg->getAttribute('resumen')['entidades']['puestos']));
+
+limpiar();
+
+// ---------------------------------------------------------------------
+echo "=== 13. divipole_2023: corporaciones y coordenadas fuera de Colombia ===\n";
+
+cargarSemillasDane();
+
+$simCoord = importar($fixtures . '/divipole_coordenadas.csv', 'divipole_2023', 'simulacion');
+comprobar('la simulacion avisa 2 coordenadas invalidas y no escribe', ($simCoord->getAttribute('resumen')['advertencias_por_tipo']['coordenadas_invalidas'] ?? 0) === 2 && cuenta('puestos_votacion') === 0);
+
+$coord = importar($fixtures . '/divipole_coordenadas.csv', 'divipole_2023', 'real');
+$rc = $coord->getAttribute('resumen');
+comprobar('las filas con coordenadas corruptas NO se rechazan: 5 puestos y 0 errores', cuenta('puestos_votacion') === 5 && $rc['filas_con_error'] === 0 && contadores($coord, 'puestos')['creados'] === 5, json_encode($rc['entidades']['puestos']));
+comprobar('Tame / PUERTO SAN SALVADOR (latitud 6196530000000000) queda con latitud y longitud NULL', cuenta('puestos_votacion', "nombre = 'PUERTO SAN SALVADOR' AND latitud IS NULL AND longitud IS NULL AND direccion = 'VEREDA PUERTO SAN SALVADOR'") === 1);
+comprobar('una longitud fuera de rango anula tambien la latitud (no se adivina)', cuenta('puestos_votacion', "nombre = 'ESCUELA CON LONGITUD MALA' AND latitud IS NULL AND longitud IS NULL") === 1);
+comprobar('hay una advertencia por cada una, con los valores recibidos', ($rc['advertencias_por_tipo']['coordenadas_invalidas'] ?? 0) === 2
+    && str_contains(implode(' ', array_column((array) $coord->getAttribute('errores_detalle'), 'mensaje')), '6196530000000000'));
+comprobar('las coordenadas validas se conservan, incluida San Andres (lon -81,7)', cuenta('puestos_votacion', "nombre = 'ESCUELA BUENA' AND latitud = 6.46 AND longitud = -71.73") === 1
+    && cuenta('puestos_votacion', "nombre = 'PUESTO ISLA' AND latitud = 12.58 AND longitud = -81.70") === 1);
+comprobar('una fila sin coordenadas queda en NULL sin aviso', cuenta('puestos_votacion', "nombre = 'ESCUELA SIN COORDENADAS' AND latitud IS NULL") === 1);
+
+// ALCALDE, GOBERNACION, CONCEJO, ASAMBLEA y JAL son marcas, no mesas.
+$corporaciones = static fn (string $puesto): string => (string) $db->selectOne("SELECT JSON_EXTRACT(metadata, '\$.corporaciones') AS c FROM puestos_votacion WHERE nombre = ?", [$puesto])['c'];
+comprobar('metadata.corporaciones guarda las corporaciones marcadas con 1', $corporaciones('ESCUELA BUENA') === '["ALCALDE", "GOBERNACION", "CONCEJO", "ASAMBLEA"]'
+    && $corporaciones('PUERTO SAN SALVADOR') === '["ALCALDE", "GOBERNACION"]' && $corporaciones('ESCUELA SIN COORDENADAS') === '["CONCEJO"]'
+    && $corporaciones('PUESTO ISLA') === '["ALCALDE", "GOBERNACION", "CONCEJO", "ASAMBLEA", "JAL"]');
+comprobar('sigue marcado como sintetico en la misma metadata', cuenta('puestos_votacion', "JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.codigo_sintetico')) = 'true' AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.fuente')) = 'divipole_2023'") === 5);
+comprobar('las marcas y CANTIDAD ELECCIONES no se usan como numero de mesas', cuenta('mesas') === 0 && cuenta('puestos_votacion', 'numero_mesas = 0') === 5 && ($rc['advertencias_por_tipo']['puesto_sin_mesas'] ?? 0) === 5);
+
+$idempotente = importar($fixtures . '/divipole_coordenadas.csv', 'divipole_2023', 'real');
+comprobar('reimportar no cambia nada (las corporaciones no generan actualizaciones)', contadores($idempotente, 'puestos')['sin_cambio'] === 5 && contadores($idempotente, 'puestos')['actualizados'] === 0);
+
+$db->affectingStatement("UPDATE puestos_votacion SET metadata = JSON_SET(JSON_REMOVE(metadata, '\$.corporaciones'), '\$.propio', 1) WHERE nombre = 'ESCUELA BUENA'");
+$repuesto = importar($fixtures . '/divipole_coordenadas.csv', 'divipole_2023', 'real');
+comprobar('un puesto sin corporaciones las recibe y conserva el resto de su metadata', contadores($repuesto, 'puestos')['actualizados'] === 1
+    && $corporaciones('ESCUELA BUENA') === '["ALCALDE", "GOBERNACION", "CONCEJO", "ASAMBLEA"]'
+    && cuenta('puestos_votacion', "nombre = 'ESCUELA BUENA' AND JSON_EXTRACT(metadata, '\$.propio') = 1 AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '\$.codigo_sintetico')) = 'true'") === 1);
+
+// La validacion vale para todos los perfiles: aqui, esri_2026 (codigos DANE).
+$esriMalo = csvTemporal('esri_coordenadas.csv', "codigoDepartamentoMGN,nombreDepartamento,codigoMunicipioCompleto,nombreMunicipio,codigoPuesto,nombrePuesto,direccionPuesto,potencial,latitud,longitud\n"
+    . "81,ARAUCA,81794,TAME,817940201,PUESTO ESRI MALO,CL 1,100,99,-71.7\n"
+    . "81,ARAUCA,81794,TAME,817940202,PUESTO ESRI BUENO,CL 2,100,6.4,-71.7\n"
+    . "81,ARAUCA,81794,TAME,817940203,PUESTO ESRI CERO,CL 3,100,0,0\n");
+$esri = importar($esriMalo, 'esri_2026', 'real');
+comprobar('esri_2026: coordenadas fuera de Colombia (99 y 0,0) quedan NULL con aviso y la fila no se rechaza', $esri->getAttribute('resumen')['filas_con_error'] === 0
+    && ($esri->getAttribute('resumen')['advertencias_por_tipo']['coordenadas_invalidas'] ?? 0) === 2
+    && cuenta('puestos_votacion', "codigo IN ('817940201', '817940203') AND latitud IS NULL AND longitud IS NULL") === 2
+    && cuenta('puestos_votacion', "codigo = '817940202' AND latitud = 6.4 AND longitud = -71.7") === 1);
 
 limpiar();
 

@@ -92,6 +92,49 @@ return [
         'SAN ANDRES PROVIDENCIA' => '88',
         'ARCHIPIELAGO DE SAN ANDRES PROVIDENCIA Y SANTA CATALINA' => '88',
         'SAN ANDRES PROVIDENCIA Y SANTA CATALINA' => '88',
+        // El dataset divipole_2023 trunca este nombre a 12 caracteres.
+        'NORTE DE SAN' => '54',
+    ],
+
+    /**
+     * Municipios que los archivos por nombre (divipole_2023, mesas_por_puesto)
+     * escriben distinto del DANE y que no se resuelven solos (ni quitando
+     * parentesis, articulos o la parte tras un guion). Clave: codigo DANE del
+     * departamento + '|' + nombre normalizado tal como viene en el archivo;
+     * valor: codigo DANE del municipio. Se amplia al ver filas sin resolver.
+     */
+    'alias_municipios' => [
+        '05|ANTIOQUIA' => '05042',
+        '05|BOLIVAR' => '05101',
+        '05|DON MATIAS' => '05237',
+        '05|SAN ANDRES' => '05647',
+        '05|SAN PEDRO' => '05664',
+        '05|SAN VICENTE' => '05674',
+        '13|CARTAGENA' => '13001',
+        '13|ARROYO HONDO' => '13062',
+        '13|MOMPOS' => '13468',
+        '13|RIOVIEJO' => '13600',
+        '15|GUICAN' => '15332',
+        '15|VILLA DE LEIVA' => '15407',
+        '19|LOPEZ MICAY' => '19418',
+        '19|PIENDAMO' => '19548',
+        '23|PURISIMA' => '23586',
+        '25|UBATE' => '25843',
+        '27|EL CARMEN' => '27245',
+        '52|TUMACO' => '52835',
+        '52|EL TABLON' => '52258',
+        '54|CUCUTA' => '54001',
+        '68|EL CARMEN' => '68235',
+        '70|SINCE' => '70742',
+        '70|TOLU' => '70820',
+        '70|TOLUVIEJO' => '70823',
+        '73|MARIQUITA' => '73443',
+        '76|CALI' => '76001',
+        '76|BUGA' => '76111',
+        '50|SAN MARTIN DE LOS LLANOS' => '50689',
+        '50|VISTA HERMOSA' => '50711',
+        '97|MORICHAL PAPUNAGUA' => '97777',
+        '97|BUENOS AIRES PACOA' => '97511',
     ],
 
     'perfiles' => [
@@ -213,6 +256,77 @@ return [
             'firma' => ['dpto_codigo', 'mun_codigo', 'zona_codigo', 'pp', 'puesto_nombre', 'mujeres', 'hombres'],
             'requeridas' => ['dpto_codigo', 'mun_codigo', 'zona_codigo', 'pp', 'puesto_nombre'],
             'detectar' => ['dpto_codigo' => '88'],
+        ],
+
+        /*
+         * Puestos de la Registraduria SIN codigos (dataset abierto mv2e-prx5,
+         * "Divipole Elecciones Territoriales 2023 con georreferenciacion").
+         * Trae departamento, municipio, nombre del puesto, comuna (prefijo de 2
+         * digitos + nombre: '01COMUNA 1 POPULAR'), direccion y coordenadas.
+         * NO trae codigos de puesto ni numero de mesas.
+         *
+         * `tipo` = 'puestos_sin_codigo': departamento y municipio se resuelven
+         * por nombre; el puesto se empareja por municipio + nombre normalizado
+         * y, si no existe, se crea con un codigo SINTETICO estable (DANE del
+         * municipio + 'S' + 3 caracteres) y metadata {codigo_sintetico: true,
+         * fuente: divipole_2023}. Un archivo posterior con codigos reales
+         * reemplaza el sintetico por el real (reconciliacion). No crea mesas.
+         * Va despues de los perfiles con codigos para que la deteccion
+         * automatica no lo confunda con ellos.
+         */
+        'divipole_2023' => [
+            'etiqueta' => 'Divipole 2023 (puestos sin codigos)',
+            'descripcion' => 'Puestos con departamento, municipio, nombre, comuna, direccion y coordenadas, sin codigos ni mesas. Se emparejan por nombre y reciben un codigo sintetico hasta que llegue el archivo oficial.',
+            'sistema' => 'dane',
+            'tipo' => 'puestos_sin_codigo',
+            'fuente' => 'divipole_2023',
+            'exterior' => false,
+            'columnas' => [
+                'dpto_nombre' => ['DEPARTAMENTO'],
+                'mun_nombre' => ['MUNICIPIO'],
+                'puesto_nombre' => ['PUESTO', 'NOMBRE PUESTO'],
+                'barrio' => ['COMUNA', 'COMUNA LOCALIDAD'],
+                'direccion' => ['DIRECCION'],
+                'latitud' => ['LATITUD'],
+                'longitud' => ['LONGITUD'],
+                // Marcas 0/1: en el puesto se vota para esa corporacion. NO son numero de mesas
+                // (CANTIDAD ELECCIONES es su suma y tampoco se usa). Van a metadata.corporaciones.
+                'corp_alcalde' => ['ALCALDE'],
+                'corp_gobernacion' => ['GOBERNACION'],
+                'corp_concejo' => ['CONCEJO'],
+                'corp_asamblea' => ['ASAMBLEA'],
+                'corp_jal' => ['JAL'],
+            ],
+            'firma' => ['dpto_nombre', 'mun_nombre', 'puesto_nombre', 'direccion', 'latitud', 'longitud'],
+            'requeridas' => ['dpto_nombre', 'mun_nombre', 'puesto_nombre'],
+        ],
+
+        /*
+         * CSV minimo para completar las mesas de puestos que ya existen:
+         * codigo_puesto (9 caracteres, sintetico o real) o municipio +
+         * nombre_puesto (con departamento o codigo_municipio si el nombre del
+         * municipio se repite), numero_mesas y potencial (opcional).
+         * `tipo` = 'mesas_por_puesto': NO crea puestos; crea las mesas 1..N con
+         * el mismo formato de mesas.numero que los demas perfiles y actualiza
+         * votantes_habilitados y numero_mesas.
+         */
+        'mesas_por_puesto' => [
+            'etiqueta' => 'Mesas por puesto (completar mesas)',
+            'descripcion' => 'CSV minimo: codigo_puesto o municipio + nombre_puesto, numero_mesas y potencial opcional. Crea las mesas 1..N de puestos que ya existen.',
+            'sistema' => 'dane',
+            'tipo' => 'mesas_por_puesto',
+            'exterior' => false,
+            'columnas' => [
+                'puesto_codigo' => ['codigo_puesto'],
+                'dpto_nombre' => ['departamento'],
+                'mun_codigo' => ['codigo_municipio'],
+                'mun_nombre' => ['municipio'],
+                'puesto_nombre' => ['nombre_puesto'],
+                'mesas' => ['numero_mesas'],
+                'potencial' => ['potencial'],
+            ],
+            'firma' => ['mesas', ['puesto_codigo', 'puesto_nombre']],
+            'requeridas' => ['mesas', ['puesto_codigo', 'puesto_nombre']],
         ],
     ],
 ];

@@ -17,6 +17,7 @@ use App\Models\PuestoVotacion;
 use App\Models\ZonaElectoral;
 use App\Services\Divipol\FilaInvalidaException;
 use App\Services\Divipol\FilaOmitidaException;
+use App\Services\Divipol\ImportaPorNombre;
 use App\Services\Divipol\LectorTabular;
 use App\Services\Divipol\PerfilesDivipol;
 use DomainException;
@@ -55,6 +56,8 @@ use Throwable;
  */
 final class DivipolImportService
 {
+    use ImportaPorNombre;
+
     /** Entidades del resumen, en el orden en que se muestran. */
     private const ENTIDADES = ['departamentos', 'municipios', 'zonas', 'puestos', 'mesas'];
 
@@ -418,6 +421,7 @@ final class DivipolImportService
         $this->contados = [];
         $this->zonasRun = $this->puestosRun = $this->codigoPorPuesto = [];
         $this->listadas = $this->mesasPendientes = $this->mesasExistentes = $this->puestosExistentes = [];
+        $this->reiniciarPorNombre();
     }
 
     private function volcar(DivipolImportacion $importacion): void
@@ -498,6 +502,13 @@ final class DivipolImportService
      */
     private function procesarBloque(array $bloque): void
     {
+        // divipole_2023 y mesas_por_puesto no traen codigos: van por nombre.
+        if ($this->perfiles->tipo($this->perfilId) !== 'estandar') {
+            $this->procesarBloquePorNombre($bloque);
+
+            return;
+        }
+
         $registros = [];
 
         foreach ($bloque as $numero => $celdas) {
@@ -508,6 +519,7 @@ final class DivipolImportService
                 $departamento = $this->resolverDepartamento($registro);
                 $municipio = $this->resolverMunicipio($registro, $departamento);
                 $registros[] = [$numero, $registro, $municipio];
+                $this->avisarCoordenadas($numero, $registro);
             } catch (FilaInvalidaException $e) {
                 $this->registrarError($numero, $e->entidad, $e->getMessage());
             } catch (FilaOmitidaException $e) {
@@ -968,6 +980,18 @@ final class DivipolImportService
         ];
 
         $existente = $this->puestosExistentes[$codigo] ?? null;
+        $reconciliado = false;
+
+        // Un puesto cargado antes sin codigos (divipole_2023) tiene un codigo
+        // sintetico: si coincide por municipio y nombre, recibe el codigo real.
+        if ($existente === null) {
+            $existente = $this->reconciliarSintetico($codigo, $municipioId, (string) $registro['puesto_nombre']);
+            $reconciliado = $existente !== null;
+
+            if ($reconciliado) {
+                $this->puestosExistentes[$codigo] = $existente;
+            }
+        }
 
         if ($existente === null) {
             if ($this->real) {
@@ -1012,13 +1036,13 @@ final class DivipolImportService
         $this->puestosRun[$codigo] = $id;
         $this->codigoPorPuesto[$id] = $codigo;
 
-        if ($cambios === []) {
+        if ($cambios === [] && !$reconciliado) {
             $this->contar('puestos', 'sin_cambio', $id);
 
             return $id;
         }
 
-        if ($this->real) {
+        if ($this->real && $cambios !== []) {
             PuestoVotacion::hydrate($existente)->update($cambios);
         }
 

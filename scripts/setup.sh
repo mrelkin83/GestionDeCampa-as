@@ -260,6 +260,9 @@ SQL
     if [[ "${TABLAS}" -eq 0 ]]; then
         info "Base vacia: cargando schema.sql y semillas"
         mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < database/schema.sql
+        # El orden alfabetico es el correcto: 01 roles y permisos, 02 departamentos DANE,
+        # 03 los 1.122 municipios DANE (necesita los departamentos). La carpeta data/ solo
+        # trae los CSV de origen y no entra en el patron *.sql.
         for semilla in database/seeds/*.sql; do
             mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < "${semilla}"
         done

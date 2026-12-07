@@ -18,6 +18,7 @@ use App\Controllers\Api\CampanaController;
 use App\Controllers\Api\ComunicacionController;
 use App\Controllers\Api\DepartamentoController;
 use App\Controllers\Api\DivipolImportController;
+use App\Controllers\Api\EleccionController;
 use App\Controllers\Api\DonacionController;
 use App\Controllers\Api\DonanteController;
 use App\Controllers\Api\EventoController;
@@ -30,6 +31,9 @@ use App\Controllers\Api\ReporteController;
 use App\Controllers\Api\RevisionActaController;
 use App\Controllers\Api\RoleController;
 use App\Controllers\Api\SegmentoController;
+use App\Controllers\Api\TestigoController;
+use App\Controllers\Api\TestigoImportController;
+use App\Controllers\Api\TestigoReporteController;
 use App\Controllers\Api\VotanteController;
 use App\Controllers\Api\WebhookController;
 use App\Core\Dates;
@@ -103,6 +107,28 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('permission:electoral.importar');
         $router->post('/electoral/divipol/importaciones/{id}/confirmar', [DivipolImportController::class, 'confirmar'])
             ->middleware('permission:electoral.importar');
+
+        // Configuracion de elecciones, cargos y candidatos: solo con electoral.configurar.
+        $router->middleware('permission:electoral.configurar')->group(function (Router $router): void {
+            $router->get('/electoral/elecciones', [EleccionController::class, 'index']);
+            $router->post('/electoral/elecciones', [EleccionController::class, 'store']);
+            $router->get('/electoral/elecciones/{id}', [EleccionController::class, 'show']);
+            $router->put('/electoral/elecciones/{id}', [EleccionController::class, 'update']);
+            $router->delete('/electoral/elecciones/{id}', [EleccionController::class, 'destroy']);
+            $router->post('/electoral/elecciones/{id}/activar', [EleccionController::class, 'activar']);
+            $router->post('/electoral/elecciones/{id}/desactivar', [EleccionController::class, 'desactivar']);
+            $router->get('/electoral/elecciones/{id}/cargos', [EleccionController::class, 'cargos']);
+            $router->post('/electoral/elecciones/{id}/cargos', [EleccionController::class, 'storeCargo']);
+            $router->post('/electoral/elecciones/{id}/candidatos/importar', [EleccionController::class, 'importar']);
+            $router->get('/electoral/cargos/{id}', [EleccionController::class, 'showCargo']);
+            $router->put('/electoral/cargos/{id}', [EleccionController::class, 'updateCargo']);
+            $router->delete('/electoral/cargos/{id}', [EleccionController::class, 'destroyCargo']);
+            $router->get('/electoral/cargos/{id}/candidatos', [EleccionController::class, 'candidatos']);
+            $router->post('/electoral/cargos/{id}/candidatos', [EleccionController::class, 'storeCandidato']);
+            $router->get('/electoral/candidatos/plantilla', [EleccionController::class, 'plantilla']);
+            $router->put('/electoral/candidatos/{id}', [EleccionController::class, 'updateCandidato']);
+            $router->delete('/electoral/candidatos/{id}', [EleccionController::class, 'destroyCandidato']);
+        });
 
         /*
         |--------------------------------------------------------------
@@ -277,6 +303,54 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->get('/internal/preconteo/acta/{id}/revision', [RevisionActaController::class, 'revision'])
             ->middleware('permission:diad.actas.validate');
         $router->get('/internal/preconteo/evidencia/{id}/imagen', [RevisionActaController::class, 'imagen']);
+        /*
+        |--------------------------------------------------------------
+        | Testigos electorales (Fase C)
+        |--------------------------------------------------------------
+        | Ver y consultar: testigos.view. Crear, editar, importar y asignar:
+        | testigos.manage. La llegada la registra el propio testigo. Las rutas
+        | fijas van antes de '/testigos/{id}', por el orden de resolucion.
+        */
+        $router->get('/testigos', [TestigoController::class, 'index'])
+            ->middleware('permission:testigos.view');
+        $router->post('/testigos', [TestigoController::class, 'store'])
+            ->middleware('permission:testigos.manage');
+        $router->post('/testigos/llegada', [TestigoController::class, 'llegada'])
+            ->middleware('permission:diad.actas.create');
+        $router->get('/testigos/llegadas', [TestigoController::class, 'panelLlegadas'])
+            ->middleware('permission:testigos.view');
+        $router->get('/testigos/cobertura', [TestigoReporteController::class, 'cobertura'])
+            ->middleware('permission:testigos.view');
+        $router->get('/testigos/cobertura/exportar', [TestigoReporteController::class, 'coberturaExcel'])
+            ->middleware('permission:testigos.view');
+        $router->get('/testigos/exportar/registraduria', [TestigoReporteController::class, 'listadoRegistraduria'])
+            ->middleware('permission:testigos.view');
+        $router->get('/testigos/credenciales', [TestigoReporteController::class, 'credenciales'])
+            ->middleware('permission:testigos.view');
+        $router->get('/testigos/importar/plantilla', [TestigoImportController::class, 'plantilla'])
+            ->middleware('permission:testigos.manage');
+        $router->post('/testigos/importar', [TestigoImportController::class, 'importar'])
+            ->middleware('permission:testigos.manage');
+        $router->get('/testigos/importaciones', [TestigoImportController::class, 'index'])
+            ->middleware('permission:testigos.manage');
+        $router->get('/testigos/importaciones/{id}', [TestigoImportController::class, 'show'])
+            ->middleware('permission:testigos.manage');
+        $router->post('/testigos/importaciones/{id}/confirmar', [TestigoImportController::class, 'confirmar'])
+            ->middleware('permission:testigos.manage');
+        $router->get('/testigos/{id}', [TestigoController::class, 'show'])
+            ->middleware('permission:testigos.view');
+        $router->put('/testigos/{id}', [TestigoController::class, 'update'])
+            ->middleware('permission:testigos.manage');
+        $router->delete('/testigos/{id}', [TestigoController::class, 'destroy'])
+            ->middleware('permission:testigos.manage');
+        $router->post('/testigos/{id}/restablecer-clave', [TestigoController::class, 'restablecerClave'])
+            ->middleware('permission:testigos.manage');
+        $router->post('/testigos/{id}/asignaciones', [TestigoController::class, 'asignar'])
+            ->middleware('permission:testigos.manage');
+        $router->delete('/testigos/{id}/asignaciones/{asignacionId}', [TestigoController::class, 'desasignar'])
+            ->middleware('permission:testigos.manage');
+        $router->get('/testigos/{id}/credencial', [TestigoReporteController::class, 'credencial'])
+            ->middleware('permission:testigos.view');
         /*
         |--------------------------------------------------------------
         | Analitica

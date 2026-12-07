@@ -71,6 +71,7 @@ sudo bash scripts/setup.sh \
 - Sin `--db-root-defaults` se asume que la base y el usuario ya existen y que sus datos están en `.env`.
 - Si no se da `DB_PASSWORD`, se genera una aleatoria que queda solo en `.env` (permisos 640, grupo `www-data`).
 - No sobrescribe un `.env` existente salvo `--forzar` (guarda copia `.env.bak.*`).
+- Las semillas (`database/seeds/`, en orden alfabético) traen los roles y permisos (01), los 33 departamentos (02) y los **1.122 municipios DANE** (03, fuente: DIVIPOLA del DANE; ver `database/seeds/data/README.md`). El importador DIVIPOL resuelve los municipios de la Registraduría por nombre contra ellos, así que no hay que cargarlos aparte. En una base que ya tiene tablas no se cargan solas: aplique `02_departamentos_dane.sql` y `03_municipios_dane.sql` con `mysql` (son idempotentes).
 - Carga `schema.sql` y las semillas solo si la base está vacía; luego `scripts/migrar.php`. Las migraciones son idempotentes: repasar las que ya vienen dentro de `schema.sql` no tiene efecto y solo las deja registradas.
 - Para automatizar: `ADMIN_NOMBRE`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (mínimo 12 caracteres), `ADMIN_DOCUMENTO` (opcional). Más tarde: `php scripts/crear-admin.php` (idempotente por correo; también sirve para restablecer la contraseña del administrador).
 

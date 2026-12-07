@@ -82,6 +82,9 @@ final class PuestoVotacionController extends Controller
      * (latitud, longitud) -una funcion sobre la columna nunca lo usaria.
      * El resultado es el mismo y evita la ambiguedad del orden de ejes
      * que tiene SRID 4326 en MySQL.
+     *
+     * La misma formula en PHP vive en App\Support\Geo::distanciaMetros(), que usa
+     * la llegada de los testigos; esta consulta SQL se conserva tal cual.
      */
     public function cercanos(Request $request): Response
     {

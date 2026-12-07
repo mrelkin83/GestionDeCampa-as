@@ -134,7 +134,7 @@ Las columnas de llegada se usan en la Fase C. Se crean aquí para no hacer otra 
 
 #### Guia de uso
 
-1. Dar el permiso: el rol `admin_campana` y `super_admin` ya lo tienen. Aplicar `php scripts/migrar.php` y, en instalaciones nuevas, `database/seeds/01_*` y `02_*`.
+1. Dar el permiso: el rol `admin_campana` y `super_admin` ya lo tienen. Aplicar `php scripts/migrar.php` y, en instalaciones nuevas, `database/seeds/01_*`, `02_*` y `03_*` (los 1.122 municipios DANE ya vienen sembrados: el importador resuelve por nombre contra ellos).
 2. Entrar a **Importar DIVIPOL**, subir el archivo, dejar el perfil en automatico (o elegirlo) y el modo en simulacion. Revisar el resumen (creados, actualizados, sin cambio, errores, advertencias) y la lista de filas con error.
 3. Corregir el archivo si hay errores que importan y volver a simular; cuando este bien, **Confirmar e importar de verdad**. Si el archivo es grande queda en cola y la pagina sigue el progreso (hace falta el trabajador de la cola `importaciones`).
 4. Por API: `POST /api/electoral/divipol/importar` con `archivo` y `modo=simulacion`; consultar `GET .../importaciones/{id}`; confirmar con `POST .../importaciones/{id}/confirmar`.
@@ -147,6 +147,8 @@ Perfiles disponibles:
 | `esri_2026` | DANE | `codigoDepartamentoMGN`, `codigoMunicipioCompleto`, `codigoPuesto` (9), nombres, direccion, `comuna_localidad`, hombres, mujeres, potencial, `categoria` | no trae: advertencia de puesto sin mesas |
 | `detalle_mesas` | Registraduria | `DEPARTAMENTO` (`31-VALLE DEL CAUCA`), `MUNICIPIO` (`055-FLORIDA`), `ZONA VOTACION`, `PUESTO`, `NOMBRE PUESTO`, `MESA` | una fila por mesa: crea las exactas |
 | `exterior_registraduria` | Registraduria | dd, mm, zz, pp, departamento, municipio, puesto, mujeres, hombres, total | se omite todo (consulados) |
+| `divipole_2023` | DANE (por nombre) | `DEPARTAMENTO`, `MUNICIPIO`, `PUESTO`, `COMUNA`, `DIRECCION`, `LATITUD`, `LONGITUD`; sin codigos: crea el puesto con codigo sintetico | no trae: advertencia de puesto sin mesas |
+| `mesas_por_puesto` | DANE (por nombre) | `codigo_puesto` o `municipio` + `nombre_puesto`, `numero_mesas`, `potencial` opcional; no crea puestos | crea las mesas 1..N |
 
 **Como ajustar el perfil al archivo oficial cuando llegue.** El nombre real de la columna de mesas y de los demas encabezados de la Registraduria **no se pudo verificar**; los alias de `registraduria_oficial` son razonables, no confirmados. Con el archivo real:
 
@@ -156,7 +158,7 @@ Perfiles disponibles:
 4. Si el departamento o el municipio vienen como `31-VALLE DEL CAUCA` o `055-FLORIDA`, no hace falta nada: se separa el codigo y el nombre solos.
 5. Simular. Si dice que faltan columnas, el mensaje nombra el campo logico y sus alias; si algun municipio no se resuelve por nombre, agregar el municipio con codigos DANE (o un alias de departamento en `alias_departamentos`) y repetir.
 
-**Pendientes de la Fase B:** confirmar con el archivo oficial los encabezados y el nombre de la columna de mesas; sembrar los ~1.100 municipios DANE (o cargarlos con un archivo Esri); `incluir_exterior`; limpieza periodica de `storage/importaciones/` (los archivos se conservan para poder confirmar una simulacion); lanzar el trabajador de la cola `importaciones` en el despliegue (`scripts/worker.php` y la configuracion de cron viven en la Fase F1).
+**Pendientes de la Fase B:** confirmar con el archivo oficial los encabezados y el nombre de la columna de mesas; (sembrar los ~1.100 municipios DANE: hecho, ver Fase C-electoral); `incluir_exterior`; limpieza periodica de `storage/importaciones/` (los archivos se conservan para poder confirmar una simulacion); lanzar el trabajador de la cola `importaciones` en el despliegue (`scripts/worker.php` y la configuracion de cron viven en la Fase F1).
 
 ## Fase C: Módulo de testigos
 
@@ -402,6 +404,94 @@ ALTER TABLE precount_validations MODIFY tipo ENUM(
 
 ---
 
+## Fase C-electoral – Implementado / desviaciones
+
+Tres trabajos: la semilla de municipios DANE, la gestión de elecciones, cargos y candidatos, y dos perfiles nuevos del importador DIVIPOL.
+
+### 1. Semilla de municipios DANE
+
+- **Fuente:** DANE, "DIVIPOLA - Códigos municipios", dataset abierto de datos.gov.co (`gdxc-w37w`), corte al 30/12/2024, descargado el 2026-12-07. Copia en `database/seeds/data/divipola_municipios_dane_2024.csv` (ver el README de esa carpeta).
+- **Resultado:** `database/seeds/03_municipios_dane.sql` con **1.122 registros** (1.104 municipios, 1 isla —San Andrés— y 18 áreas no municipalizadas), sin códigos repetidos. Se genera con `php scripts/generar-seed-municipios.php` (solo CLI, valida cada campo y aborta ante un código repetido o mal formado); no se edita a mano.
+- **Forma:** un `INSERT ... SELECT ... ON DUPLICATE KEY UPDATE` por municipio sobre la clave única `codigo`; `departamento_id` sale de una subconsulta por código de departamento. `nombre` va en formato de título con tildes (`Medellín`, `Bogotá, D.C.`), `nombre_oficial` conserva el texto del DANE en mayúsculas y el importador DIVIPOL resuelve por nombre contra ambos. `metadata` guarda `{tipo_dane, latitud, longitud}` de la cabecera (no hay columnas de coordenadas en `municipios`). Al repetir la carga se fusiona la metadata y no se pisan `codigo_registraduria`, `poblacion` ni claves ajenas.
+- **Desviación:** `municipios.tipo` es `VARCHAR(20)` y el comentario del esquema habla de `corregimiento_departamental` (27 caracteres, no cabe). Las áreas no municipalizadas usan `corregimiento`; el tipo original del DANE queda en `metadata.tipo_dane`.
+- **Instalación:** `scripts/setup.sh` y `.github/workflows/php.yml` ya cargaban `database/seeds/*.sql` en orden alfabético (01 roles, 02 departamentos, 03 municipios): solo se dejó el orden documentado en un comentario. En una base que ya tiene tablas las semillas no se cargan; para agregar los municipios basta `mysql ... < database/seeds/02_departamentos_dane.sql` y `03_municipios_dane.sql` (idempotentes).
+- **Pruebas:** como las demás suites borran estas tablas, hay una suite propia, `tests/SemillasDaneTest.php` (22 pruebas): carga los `.sql` tal cual y verifica 33 departamentos, 1.122 municipios (> 1.100), códigos únicos y bien formados, 05001 = Medellín, 11001 = Bogotá, 88001 = San Andrés, Arauca con sus 7 municipios, idempotencia sin pisar datos propios y que el SQL versionado sea idéntico al que genera el script desde el CSV.
+
+### 2. Elecciones, cargos y candidatos
+
+**Lo que ya existía y se respetó:** `elections` (`year`, `tipo`, `fecha`, `nombre`, `activa`), `election_positions` (`tipo`, `nombre`, `nivel`) y `candidates` (`nombre`, `partido_politico`, `numero_tarjeton`, `foto_url`, `activo`). No se cambió el esquema; la única migración es de permiso.
+
+**Decisiones por lo que soporta el esquema:**
+
+- **Estado de la elección:** no hay columna `estado`; la bandera es `activa`. Es la que usan `GET /preconteo/elecciones` y el tablero del Día D (`WHERE activa = 1`). **Una sola activa a la vez:** activar una (botón, `POST .../activar`, `activa=true` al crear o al editar) desactiva las demás en la misma transacción. Desactivar es posible y deja cero activas. Las instalaciones que ya tengan varias activas no se tocan hasta que se active una.
+- **Circunscripción:** solo existe `nivel` (nacional, departamental, municipal) en el cargo. No hay cargo por municipio ni territorio: una "Alcaldía de Bogotá" es un cargo con ese nombre. Para una elección con alcaldías de todo el país habría que crear un cargo por municipio. **Pendiente de diseño** (columna de territorio en el cargo, o un cargo por corporación con candidatos por circunscripción).
+- **Voto en blanco:** hoy no es un candidato. En el E-14 es un total (`votos_blanco`) que la IA lee y la pantalla de revisión muestra, pero que `precount_records` no guarda. Se rechaza crear un candidato llamado "voto en blanco" (422). **Pendiente:** guardar `votos_blanco` en el acta (columna y captura) si se quiere sumarlo a los resultados.
+- **Listas con voto preferente:** el esquema no tiene lista ni voto preferente. Una lista se carga como un candidato más con el número de la lista como número de tarjeton; el número de candidato dentro de la lista no se puede modelar y la plantilla no lo trae.
+- **Números únicos por cargo:** `01` y `1` son el mismo número; se comprueba con el cargo bloqueado (`FOR UPDATE`) para que dos altas simultáneas no lo repitan. El número es obligatorio (sin número el lector de E-14 no puede ubicar al candidato).
+
+**Reglas (en `EleccionService`, compartidas por API y web):** número duplicado en el cargo o nombre de cargo repetido en la elección → 422; no se borra una elección o un cargo con actas (409) ni un candidato con votos o agregados (409, "desactívelo"); el candidato desactivado deja de salir en `/preconteo/candidatos`. Un cargo sin actas se borra con sus candidatos.
+
+**API** (permiso nuevo `electoral.configurar`: `admin_campana` por la migración `2026_12_07_020` y el seed 01; `super_admin` por `*`; coordinador y testigo reciben 403):
+
+| Método y ruta | Qué hace |
+|---|---|
+| `GET/POST /api/electoral/elecciones`, `GET/PUT/DELETE .../{id}` | listar (con contadores de cargos, candidatos y actas), crear, ver con sus cargos, editar, borrar |
+| `POST .../elecciones/{id}/activar`, `.../desactivar` | marcar la única activa |
+| `GET/POST .../elecciones/{id}/cargos`, `GET/PUT/DELETE /api/electoral/cargos/{id}` | cargos |
+| `GET/POST .../cargos/{id}/candidatos` (`solo_activos=1`), `PUT/DELETE /api/electoral/candidatos/{id}` | candidatos (`activo=false` los desactiva) |
+| `POST .../elecciones/{id}/candidatos/importar` | importación masiva (multipart `archivo`, `modo` = simulacion por omisión o real) |
+| `GET /api/electoral/candidatos/plantilla` | plantilla CSV |
+
+**Importación masiva** (`CandidatosImportService`, reutiliza `LectorTabular`): CSV (coma, `;` o tabulador; UTF-8 o Windows-1252) o XLSX/XLS, hasta 5 MB y 5.000 filas, en la misma petición. Columnas `cargo` (nombre o tipo de un cargo que ya existe), `numero`, `nombre` y `partido` opcional. Idempotente por (cargo, número): igual → sin cambio, distinto → actualiza, nuevo → crea. Los errores de fila (cargo inexistente o ambiguo, campos vacíos, número repetido en el archivo, voto en blanco) no abortan el resto. La simulación no escribe; el modo real aplica todo en una transacción. No crea cargos ni borra candidatos.
+
+**Web** (rutas propias con sesión, no llaman a `/api`): `/electoral/elecciones` (listado y alta) → `/electoral/elecciones/{id}` (editar, activar, cargos, importación con `assets/js/importar-candidatos.js` y plantilla) → `/electoral/cargos/{id}` (candidatos: alta, edición con `?editar=ID`, activar/desactivar, borrar). El menú lateral muestra "Elecciones" solo con `electoral.configurar`. Cada formulario manda `_form` para que, si falla la validación, solo ese formulario recupere lo escrito. CSS recompilado.
+
+**Observación (sin cambio):** el contexto que `LecturaActaService` manda a la IA incluye también los candidatos desactivados del cargo (están impresos en el tarjetón); el catálogo público del preconteo solo los activos.
+
+**Pruebas:** `tests/EleccionesTest.php` (107 pruebas): permisos, CRUD y validaciones, una sola activa, no borrar con votos ni actas, importación (simulación sin escrituras, idempotencia, CSV, CSV `;` Windows-1252 y XLSX), un acta completa con candidatos creados por la API que se valida y sale en `/preconteo/resultados`, el contexto del lector E-14 con esos candidatos, las pantallas web y la migración. Registrada en `tests/run.php`.
+
+### 3. Perfiles `divipole_2023` y `mesas_por_puesto`
+
+Fuente: dataset `mv2e-prx5` de la Registraduría ("Divipole Elecciones Territoriales 2023 con georreferenciación"), copia en `database/seeds/data/divipole_puestos_2023.csv` (12.922 filas). No trae códigos de puesto ni mesas. Código nuevo en `config/divipol.php`, `PerfilesDivipol` (campo `tipo` del perfil) y el trait `app/Services/Divipol/ImportaPorNombre.php`, que usa `DivipolImportService`.
+
+- **`divipole_2023`** (`tipo` = `puestos_sin_codigo`): departamento y municipio por nombre normalizado (con variantes: sin paréntesis, sin artículo, partes separadas por guion, y `alias_municipios` para los 31 que el DANE escribe distinto; más el alias de departamento `NORTE DE SAN`, truncado en el dataset). El puesto se empareja por **municipio + nombre normalizado**; si no existe se crea con código sintético **DANE(5) + `S` + 3 caracteres base 36** del hash del nombre normalizado (si el sufijo está ocupado se prueba el siguiente), con `metadata` `{"codigo_sintetico": true, "fuente": "divipole_2023"}`. No crea mesas y avisa `puesto_sin_mesas`. Un puesto que ya existe solo recibe lo que le falta (dirección, comuna, coordenadas). La comuna (`01COMUNA 1 POPULAR`) va a `barrio` y a una zona electoral de tipo `comuna` o `corregimiento` con código `DANE(5) + C + prefijo` (8 caracteres: la `C` evita choques con las zonas oficiales de 7).
+- **`mesas_por_puesto`** (`tipo` = `mesas_por_puesto`): CSV con `codigo_puesto` o `municipio` + `nombre_puesto` (opcionales `departamento` y `codigo_municipio`; si el nombre del municipio se repite y no hay departamento, error de fila), `numero_mesas` y `potencial` opcional. No crea puestos; crea las mesas 1..N con el mismo formato de `mesas.numero` (`001`) y actualiza `votantes_habilitados` y `numero_mesas`.
+- **Reconciliación:** cuando un archivo con códigos reales (`registraduria_oficial`, `esri_2026`, `detalle_mesas`) trae un puesto cuyo código no existe y hay uno sintético del mismo municipio con el mismo nombre normalizado, el sintético recibe el código real. Conserva el `id`, las mesas y las asignaciones; la metadata pasa a `codigo_sintetico: false` con `codigo_sintetico_anterior`. Se avisa como `puesto_reconciliado`. Reimportar `divipole_2023` después empareja con el código real y no recrea el sintético.
+- **Resultado con el archivo real (simulado y real):** 12.915 puestos y 1.019 zonas de comuna, 0 errores, 7 filas repetidas avisadas (mismo municipio y mismo nombre: se usa la primera), 1.121 de los 1.122 municipios con puestos. Segunda importación: todo "sin cambio". Simulación en ~2 s y real en ~14 s.
+- **Corporaciones:** ALCALDE, GOBERNACIÓN, CONCEJO, ASAMBLEA y JAL son marcas 0/1 (en el puesto se vota para esa corporación) y CANTIDAD ELECCIONES es su suma. El perfil **no** las usa como número de mesas: van a `puestos_votacion.metadata` como `{"corporaciones": ["ALCALDE", "GOBERNACION", ...]}` (sin tilde), y en un puesto que ya existe se fusionan sin tocar las demás claves.
+- **Coordenadas (todos los perfiles):** el rango válido es lat -4,3 a 13,6 y lon -82 a -66 (San Andrés queda dentro). Una coordenada numérica fuera de rango (por ejemplo la latitud 6196530000000000 de Tame / PUERTO SAN SALVADOR) deja latitud y longitud en NULL y registra el aviso `coordenadas_invalidas`; la fila no se rechaza y no se intenta adivinar el valor. Con el archivo real son **8 filas con coordenadas anuladas**.
+- **Límite conocido:** si el archivo oficial escribe el nombre del puesto distinto al de `divipole_2023`, no empareja y el puesto queda duplicado (uno sintético sin mesas y otro oficial). Se revisa con la simulación y los avisos `puesto_sin_mesas`.
+- **Pruebas:** sección 12 de `tests/DivipolImportTest.php` (47 pruebas nuevas, 151 en total) con fixtures `divipole_arauca.csv` (21 puestos de Arauca, más una fila repetida y un municipio inexistente), `mesas_arauca.csv`, `oficial_arauca_esri.csv` y `oficial_arauca_registraduria.csv`.
+
+**Procedimiento recomendado para Arauca** (y cualquier departamento):
+
+1. **Municipios:** ya vienen sembrados (`03_municipios_dane.sql`); no hay que hacer nada.
+2. **`divipole_2023`:** subir el CSV de la Registraduría (o solo las filas del departamento), simular y confirmar. Crea los puestos con código sintético y coordenadas.
+3. **`mesas_por_puesto`:** subir el CSV mínimo con `numero_mesas` y `potencial` por puesto. Crea las mesas y deja los puestos listos para asignar testigos.
+4. **Archivo oficial** cuando llegue (`registraduria_oficial` o `esri_2026`): simular y confirmar. Los puestos con el mismo nombre pasan a su código real sin perder mesas ni asignaciones; los que no coincidan por nombre quedan como duplicados y hay que revisarlos.
+
+**Pendientes:** el voto en blanco y el territorio del cargo (ver arriba); confirmar con el archivo oficial los encabezados de `registraduria_oficial`; decidir si se desactivan automáticamente los puestos sintéticos que el archivo oficial no reconcilió.
+
+---
+
+## Fase C – Implementado / desviaciones
+
+Implementada completa (C1 a C5). Migraciones 2026_12_07_010 a 013; suite `tests/TestigosTest.php` (190 pruebas).
+
+**Decisiones y desviaciones**
+
+- **Login por cédula:** `POST /api/auth/login` acepta `cedula` + `password` además de `email` (solo para usuarios con rol testigo; el login por correo no cambia). Si el testigo no tiene correo se crea uno técnico `<cedula>@testigos.invalid` (`users.email` es obligatorio y único). La PWA tiene un solo campo «Cédula o correo»: con «@» envía `email`, si no `cedula`.
+- **Código de acceso:** es una clave nueva aleatoria de 8 caracteres (sin 0/O/1/I/l) emitida por «restablecer clave»; invalida la anterior y cierra las sesiones. Se devuelve una sola vez. La credencial masiva con `con_codigo=1` (exige `testigos.manage`) emite un código por testigo y lo imprime.
+- **Importación masiva:** los testigos nuevos NO reciben clave conocida (comparten el hash de un secreto aleatorio descartado); el coordinador emite códigos después. Cédula repetida en el archivo = error de esa fila (prevalece la primera). La columna «municipio» es el municipio de residencia (nombre o código DANE; advertencia si no resuelve). Más de `testigos.umbral_en_linea` (2000) filas van a la cola `importaciones` (trabajo `testigos:importar`). Bitácora en `testigo_importaciones`.
+- **Desasignar:** `DELETE /api/testigos/{id}/asignaciones/{asignacionId}` (el plan decía DELETE sobre `/asignaciones`); borra la fila. Dar de baja (`DELETE /api/testigos/{id}`) conserva la historia: perfil `retirado`, `campana_user.is_active = 0` y asignaciones inactivas. Al asignar una mesa se libera una fila inactiva que bloquee el UNIQUE (campaña, mesa, tipo). El `{id}` de testigo es `testigo_perfiles.id`.
+- **Permisos:** `testigos.view` y `testigos.manage` para `admin_campana` y `coordinador` (migración 012 idempotente + seed 01). La llegada exige `diad.actas.create`.
+- **Cobertura:** una mesa cuenta como cubierta si tiene testigo principal activo directo o su puesto tiene un principal de puesto completo. Suplentes y remanentes no cuentan. Índice nuevo `testigo_asignaciones_cobertura_index`. Gestión web en `/gestion/testigos` y `/gestion/puestos/{id}` (`/testigos/*` es la PWA pública).
+- **Llegada:** `POST /api/testigos/llegada` (latitud/longitud opcionales, `puesto_id` y `registrada_at` opcionales para la cola sin conexión). Aviso `fuera_de_rango` si supera `TESTIGO_LLEGADA_RADIO_M` (300 m); la primera llegada prevalece y solo se mejora si no traía GPS. `/testigos/mis-mesas` añade `puesto_id` por mesa y `llegadas` y `radio_m` (aditivo, la PWA ignora lo que no usa). El panel cuenta por defecto asignaciones `principal`.
+- **PDF:** `PdfService::desdeVista()` extraído de `ReporteService::escribirPdf`. Credenciales A5 horizontal, una por página y por (testigo, puesto); máximo `testigos.credenciales_max` (500) por PDF.
+- **Listado Registraduría:** columnas en `config/testigos.php` (`registraduria_columnas`: cédula, nombres, apellidos, teléfono, departamento, municipio, puesto, mesa, tipo). No hay plantilla oficial: ajustar ese arreglo cuando se conozca el formato.
+- **Tablero del Día D:** widget de cobertura y llegadas (solo con `testigos.view`, limitado al departamento de la campaña si lo tiene; 10 puestos con pendientes).
+
+**Pendientes:** formato oficial de la Registraduría; envío de códigos por SMS/WhatsApp; pruebas de carga con ~120.000 mesas reales (el EXPLAIN se verificó con el fixture de prueba).
 ## Riesgos
 
 | Riesgo | Mitigación |

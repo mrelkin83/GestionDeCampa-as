@@ -1464,6 +1464,7 @@ CREATE TABLE IF NOT EXISTS `testigo_asignaciones` (
     UNIQUE KEY `testigo_asignaciones_mesa_tipo_unique` (`campana_id`, `mesa_id`, `tipo`),
     KEY `testigo_asignaciones_user_activo_index` (`user_id`, `is_active`),
     KEY `testigo_asignaciones_puesto_index` (`puesto_votacion_id`),
+    KEY `testigo_asignaciones_cobertura_index` (`campana_id`, `puesto_votacion_id`, `tipo`, `is_active`, `mesa_id`),
     KEY `testigo_asignaciones_mesa_index` (`mesa_id`),
     KEY `testigo_asignaciones_asignado_por_foreign` (`asignado_por`),
     CONSTRAINT `testigo_asignaciones_campana_id_foreign`
@@ -1502,6 +1503,62 @@ CREATE TABLE IF NOT EXISTS `divipol_importaciones` (
     KEY `divipol_importaciones_estado_index` (`estado`),
     KEY `divipol_importaciones_created_at_index` (`created_at`),
     CONSTRAINT `divipol_importaciones_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Fase C: perfil de testigo por campana y bitacora de la importacion masiva de testigos.
+CREATE TABLE IF NOT EXISTS `testigo_perfiles` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NOT NULL,
+    `cedula` VARCHAR(20) NOT NULL COMMENT 'Solo letras y numeros, sin puntos ni espacios',
+    `telefono` VARCHAR(20) NULL,
+    `correo` VARCHAR(255) NULL COMMENT 'Correo real de contacto; users.email puede ser tecnico si no hay',
+    `municipio_residencia_id` BIGINT UNSIGNED NULL,
+    `estado` ENUM('reclutado', 'capacitado', 'acreditado', 'activo', 'retirado') NOT NULL DEFAULT 'reclutado',
+    `capacitado_at` TIMESTAMP NULL DEFAULT NULL,
+    `acreditado_at` TIMESTAMP NULL DEFAULT NULL,
+    `observaciones` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `testigo_perfiles_campana_cedula_unique` (`campana_id`, `cedula`),
+    UNIQUE KEY `testigo_perfiles_campana_user_unique` (`campana_id`, `user_id`),
+    KEY `testigo_perfiles_user_id_index` (`user_id`),
+    KEY `testigo_perfiles_estado_index` (`campana_id`, `estado`),
+    KEY `testigo_perfiles_municipio_index` (`municipio_residencia_id`),
+    CONSTRAINT `testigo_perfiles_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `testigo_perfiles_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `testigo_perfiles_municipio_residencia_id_foreign`
+        FOREIGN KEY (`municipio_residencia_id`) REFERENCES `municipios` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `testigo_importaciones` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NULL,
+    `simulacion_origen_id` BIGINT UNSIGNED NULL COMMENT 'Simulacion que esta importacion real confirma',
+    `archivo_original` VARCHAR(255) NOT NULL,
+    `ruta_archivo` VARCHAR(500) NOT NULL COMMENT 'Nombre del archivo dentro de storage/importaciones',
+    `modo` ENUM('simulacion', 'real') NOT NULL DEFAULT 'simulacion',
+    `estado` ENUM('pendiente', 'procesando', 'completada', 'fallida') NOT NULL DEFAULT 'pendiente',
+    `progreso_porcentaje` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    `total_filas` INT UNSIGNED NOT NULL DEFAULT 0,
+    `resumen` JSON NULL COMMENT 'Contadores: testigos creados/actualizados, asignaciones, errores',
+    `errores_detalle` JSON NULL COMMENT 'Primeras 500 filas con error o advertencia',
+    `fecha_inicio` TIMESTAMP NULL DEFAULT NULL,
+    `fecha_fin` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `testigo_importaciones_campana_index` (`campana_id`, `id`),
+    KEY `testigo_importaciones_user_id_index` (`user_id`),
+    KEY `testigo_importaciones_estado_index` (`estado`),
+    CONSTRAINT `testigo_importaciones_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `testigo_importaciones_user_id_foreign`
         FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 

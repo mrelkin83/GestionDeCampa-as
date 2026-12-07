@@ -179,11 +179,20 @@
             // mandarlas en paralelo mezclaria las versiones.
             return actas.reduce(function (cadena, acta) {
                 return cadena.then(function () {
-                    return api.pedir('POST', '/api/internal/preconteo/acta', acta.cuerpo)
+                    var esLlegada = acta.tipo === 'llegada';
+                    var destino = esLlegada ? '/api/testigos/llegada' : '/api/internal/preconteo/acta';
+
+                    return api.pedir('POST', destino, acta.cuerpo)
                         .then(function (respuesta) {
                             if (respuesta.ok) {
                                 enviadas += 1;
 
+                                return cola.quitar(acta.id);
+                            }
+
+                            // Una llegada que el servidor rechaza (sin asignacion
+                            // activa) no tiene sentido reintentarla: se descarta.
+                            if (esLlegada && respuesta.estado === 422) {
                                 return cola.quitar(acta.id);
                             }
 
@@ -267,8 +276,10 @@
 
             lista.innerHTML = actas.map(function (acta) {
                 return '<li class="border-b border-gray-100 px-4 py-3">'
-                    + '<p class="text-sm font-medium text-gray-900">Mesa '
-                    + (acta.mesaNumero || acta.cuerpo.polling_table_id) + '</p>'
+                    + '<p class="text-sm font-medium text-gray-900">'
+                    + (acta.tipo === 'llegada'
+                        ? 'Llegada a ' + (acta.puestoNombre || 'mi puesto')
+                        : 'Mesa ' + (acta.mesaNumero || acta.cuerpo.polling_table_id)) + '</p>'
                     + '<p class="text-xs text-gray-500">Guardada ' + new Date(acta.creada).toLocaleString('es-CO')
                     + ' &middot; intentos: ' + (acta.intentos || 0) + '</p>'
                     + (acta.ultimoError
@@ -279,6 +290,133 @@
         });
     }
 
+    /* ----------------------------------------------------------------
+     * Llegada al puesto (dia D)
+     * ---------------------------------------------------------------- */
+
+    /** Posicion GPS si el telefono la da a tiempo; si no, null (la llegada se registra igual). */
+    function obtenerPosicion() {
+        return new Promise(function (resolver) {
+            if (!navigator.geolocation) {
+                resolver(null);
+
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(function (posicion) {
+                resolver({ latitud: posicion.coords.latitude, longitud: posicion.coords.longitude });
+            }, function () {
+                resolver(null);
+            }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 });
+        });
+    }
+
+    /**
+     * Marca "Llegue a mi puesto". Con red se envia ya; sin red (o si falla) la
+     * llegada queda en la misma cola de IndexedDB que las actas, con la hora
+     * real en que se toco el boton, y se manda al volver la conexion.
+     */
+    function registrarLlegada(puestoId, puestoNombre, boton) {
+        boton.disabled = true;
+
+        obtenerPosicion().then(function (posicion) {
+            var cuerpo = { puesto_id: puestoId, registrada_at: new Date().toISOString() };
+
+            if (posicion) {
+                cuerpo.latitud = posicion.latitud;
+                cuerpo.longitud = posicion.longitud;
+            }
+
+            var guardarEnCola = function () {
+                return cola.encolar({ tipo: 'llegada', puestoNombre: puestoNombre, cuerpo: cuerpo }).then(function () {
+                    mostrar('[data-aviso]', 'Sin conexion: tu llegada quedo guardada y se enviara sola cuando haya senal.', 'exito');
+
+                    return pintarPendientes();
+                });
+            };
+
+            if (!navigator.onLine) {
+                return guardarEnCola();
+            }
+
+            return api.pedir('POST', '/api/testigos/llegada', cuerpo).then(function (respuesta) {
+                if (!respuesta.ok) {
+                    mostrar('[data-aviso]', respuesta.datos.message || 'No se pudo registrar la llegada.', 'error');
+
+                    return null;
+                }
+
+                var datos = respuesta.datos.data || {};
+                var avisos = (datos.advertencias || []).map(function (a) {
+                    return a.mensaje;
+                }).join(' ');
+
+                mostrar('[data-aviso]', 'Llegada registrada. ' + avisos, datos.fuera_de_rango ? 'error' : 'exito');
+
+                return pintarMesas();
+            }).catch(guardarEnCola);
+        }).then(function () {
+            boton.disabled = false;
+        });
+    }
+
+    function pintarLlegadas(mesas, llegadas) {
+        var contenedor = document.querySelector('[data-llegadas]');
+
+        if (!contenedor) {
+            return;
+        }
+
+        var puestos = {};
+
+        mesas.forEach(function (mesa) {
+            if (mesa.puesto_id && !puestos[mesa.puesto_id]) {
+                puestos[mesa.puesto_id] = mesa.puesto;
+            }
+        });
+
+        var hechas = {};
+
+        llegadas.forEach(function (llegada) {
+            hechas[llegada.puesto_id] = llegada;
+        });
+
+        while (contenedor.firstChild) {
+            contenedor.removeChild(contenedor.firstChild);
+        }
+
+        Object.keys(puestos).forEach(function (puestoId) {
+            var caja = document.createElement('div');
+            caja.className = 'flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-3';
+
+            var texto = document.createElement('p');
+            texto.className = 'text-sm font-medium text-gray-900';
+            texto.textContent = puestos[puestoId];
+            caja.appendChild(texto);
+
+            var llegada = hechas[puestoId];
+
+            if (llegada && llegada.llegada_at) {
+                var listo = document.createElement('span');
+                listo.className = 'whitespace-nowrap rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800';
+                listo.textContent = 'Llegaste ' + String(llegada.llegada_at).slice(11, 16);
+                caja.appendChild(listo);
+            } else {
+                var boton = document.createElement('button');
+                boton.type = 'button';
+                boton.setAttribute('data-llegue', puestoId);
+                boton.className = 'whitespace-nowrap rounded-lg bg-green-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50';
+                boton.textContent = 'Llegue a mi puesto';
+                boton.addEventListener('click', function () {
+                    registrarLlegada(Number(puestoId), puestos[puestoId], boton);
+                });
+                caja.appendChild(boton);
+            }
+
+            contenedor.appendChild(caja);
+        });
+    }
+
     function pintarMesas() {
         var lista = document.querySelector('[data-mesas]');
 
@@ -286,7 +424,7 @@
             return;
         }
 
-        api.pedir('GET', '/testigos/mis-mesas').then(function (respuesta) {
+        return api.pedir('GET', '/testigos/mis-mesas').then(function (respuesta) {
             if (!respuesta.ok) {
                 lista.innerHTML = '<p class="py-8 text-center text-sm text-gray-500">'
                     + 'No se pudieron cargar las mesas. Revisa la conexion.</p>';
@@ -295,6 +433,8 @@
             }
 
             var mesas = respuesta.datos.data || [];
+
+            pintarLlegadas(mesas, respuesta.datos.llegadas || []);
 
             if (mesas.length === 0) {
                 lista.innerHTML = '<p class="py-8 text-center text-sm text-gray-500">'
@@ -388,10 +528,14 @@
 
             var datos = new FormData(formularioEntrada);
 
-            api.pedir('POST', '/api/auth/login', {
-                email: datos.get('email'),
-                password: datos.get('password')
-            }).then(function (respuesta) {
+            // Un solo campo: con "@" es un correo; si no, la cedula del testigo.
+            var usuarioEscrito = String(datos.get('email') || '').trim();
+            var credenciales = usuarioEscrito.indexOf('@') >= 0
+                ? { email: usuarioEscrito }
+                : { cedula: usuarioEscrito };
+            credenciales.password = datos.get('password');
+
+            api.pedir('POST', '/api/auth/login', credenciales).then(function (respuesta) {
                 if (!respuesta.ok) {
                     mostrar('[data-aviso]', respuesta.datos.message || 'No se pudo entrar.', 'error');
 

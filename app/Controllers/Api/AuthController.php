@@ -11,6 +11,8 @@ use App\Core\Hash;
 use App\Core\Logger;
 use App\Core\Request;
 use App\Core\Response;
+use App\Core\ValidationException;
+use App\Models\TestigoPerfil;
 use App\Models\User;
 
 /**
@@ -28,12 +30,28 @@ final class AuthController extends Controller
     public function login(Request $request): Response
     {
         $data = $this->validate($request, [
-            'email' => 'required|email',
+            'email' => 'nullable|email',
+            'cedula' => 'nullable|string|max:25',
             'password' => 'required|string',
         ]);
 
+        // El testigo puede entrar con su cedula (PWA de testigos): muchos no
+        // tienen correo. El login por cedula solo sirve para el rol testigo.
+        $cedula = TestigoPerfil::normalizarCedula((string) ($data['cedula'] ?? ''));
+        $correo = (string) ($data['email'] ?? '');
+
+        if ($correo === '' && $cedula === '') {
+            throw new ValidationException(['email' => ['Indique el correo o la cedula.']]);
+        }
+
         /** @var User|null $user */
-        $user = User::where('email', $data['email'])->first();
+        $user = $correo !== ''
+            ? User::where('email', $correo)->first()
+            : User::where('document_number', $cedula)->first();
+
+        if ($correo === '' && $user !== null && !$user->hasRole('testigo')) {
+            $user = null;
+        }
 
         // Mismo mensaje para usuario inexistente y contrasena incorrecta:
         // distinguirlos permitiria enumerar las cuentas del sistema.
@@ -41,7 +59,8 @@ final class AuthController extends Controller
         // no delatar la diferencia por temporizacion.
         if ($user === null || !Hash::check((string) $data['password'], $user->getAttribute('password'))) {
             Logger::warning('Intento de login fallido', [
-                'email' => $data['email'],
+                'email' => $correo !== '' ? $correo : null,
+                'cedula' => $cedula !== '' ? $cedula : null,
                 'ip' => $request->ip(),
             ]);
 

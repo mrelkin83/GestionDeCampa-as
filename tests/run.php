@@ -26,6 +26,9 @@ $suites = [
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
     'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
     'Importador de DIVIPOL' => __DIR__ . '/DivipolImportTest.php',
+    'Semillas DANE (departamentos y municipios)' => __DIR__ . '/SemillasDaneTest.php',
+    'Elecciones, cargos y candidatos' => __DIR__ . '/EleccionesTest.php',
+    'Testigos: gestion, cobertura y llegada' => __DIR__ . '/TestigosTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 

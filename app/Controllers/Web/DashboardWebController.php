@@ -12,6 +12,7 @@ use App\Models\ElectionPosition;
 use App\Models\PrecountValidation;
 use App\Services\AgregadosService;
 use App\Services\AnalyticsService;
+use App\Services\CoberturaService;
 use App\Services\E14\LecturaActaService;
 
 /**
@@ -27,7 +28,8 @@ final class DashboardWebController extends WebController
     public function __construct(
         private readonly AnalyticsService $analytics = new AnalyticsService(),
         private readonly AgregadosService $agregados = new AgregadosService(),
-        private readonly LecturaActaService $lecturas = new LecturaActaService()
+        private readonly LecturaActaService $lecturas = new LecturaActaService(),
+        private readonly CoberturaService $cobertura = new CoberturaService()
     ) {
     }
 
@@ -114,6 +116,7 @@ final class DashboardWebController extends WebController
 
         return $this->vista($request, 'pages/dashboard/dia-d', [
             'titulo' => 'Dia D',
+            'testigos' => $this->panelTestigos($request, $campana?->getAttribute('departamento_id')),
             'cargos' => $cargos,
             'cargoId' => $cargoId,
             'ambito' => $ambito,
@@ -125,6 +128,42 @@ final class DashboardWebController extends WebController
             'puedeRevisar' => $puedeRevisar,
             'iaPresupuestoSuperado' => $this->lecturas->habilitada() && $this->lecturas->presupuestoSuperado(),
         ]);
+    }
+
+    /**
+     * Cobertura de testigos y llegadas para el tablero (Fase C). Solo para
+     * quien tiene testigos.view; se limita al departamento de la campana si lo
+     * tiene. Cobertura: una consulta agregada; llegadas: solo los puestos con
+     * pendientes (faltan o fuera de rango), los 10 mas urgentes.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function panelTestigos(Request $request, mixed $departamentoId): ?array
+    {
+        $usuario = $request->user();
+        $campanaId = $this->campanaId($request);
+
+        if ($usuario === null || $campanaId === null
+            || ($this->nombreDelRol($usuario) !== 'super_admin' && !$usuario->hasPermission('testigos.view'))) {
+            return null;
+        }
+
+        $filtros = $departamentoId === null ? [] : ['departamento_id' => (int) $departamentoId];
+        $cobertura = $this->cobertura->cobertura($campanaId, $filtros + ['nivel' => 'departamento']);
+        $llegadas = $this->cobertura->llegadas($campanaId, $filtros);
+
+        // La consulta ya ordena por fuera de rango y por faltantes: basta quedarse con los 10 primeros pendientes.
+        $pendientes = array_values(array_filter(
+            $llegadas['puestos'],
+            static fn (array $p): bool => $p['faltan'] > 0 || $p['fuera_de_rango'] > 0
+        ));
+
+        return [
+            'cobertura' => $cobertura['totales'],
+            'llegadas_totales' => $llegadas['totales'],
+            'llegadas_pendientes' => array_slice($pendientes, 0, 10),
+            'radio_m' => $llegadas['radio_m'],
+        ];
     }
 
     /** Quien valida actas es quien puede abrir la pantalla de revision. */

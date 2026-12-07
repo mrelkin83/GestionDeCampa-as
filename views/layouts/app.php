@@ -41,8 +41,16 @@ $menu = [
         ['titulo' => 'Reportes', 'href' => '/analytics/reportes'],
     ]],
     ['titulo' => 'Dia D', 'icono' => 'bandera', 'href' => '/dia-d'],
+    // Testigos (Fase C): el menu y cada opcion solo se ven con su permiso.
+    ['titulo' => 'Testigos', 'icono' => 'usuarios', 'href' => '/gestion/testigos', 'permiso' => 'testigos.view', 'hijos' => [
+        ['titulo' => 'Listado', 'href' => '/gestion/testigos'],
+        ['titulo' => 'Importar', 'href' => '/gestion/testigos/importar', 'permiso' => 'testigos.manage'],
+        ['titulo' => 'Cobertura', 'href' => '/gestion/testigos/cobertura'],
+        ['titulo' => 'Credenciales', 'href' => '/gestion/testigos/credenciales'],
+    ]],
     // Solo se muestra a quien tiene el permiso.
     ['titulo' => 'Importar DIVIPOL', 'icono' => 'subir', 'href' => '/electoral/importar', 'permiso' => 'electoral.importar'],
+    ['titulo' => 'Elecciones', 'icono' => 'bandera', 'href' => '/electoral/elecciones', 'permiso' => 'electoral.configurar'],
 ];
 
 $menu = array_values(array_filter(
@@ -50,6 +58,17 @@ $menu = array_values(array_filter(
     static fn (array $item): bool => !isset($item['permiso'])
         || ($usuario !== null && $usuario->hasPermission($item['permiso']))
 ));
+
+// Los submenus tambien pueden exigir un permiso propio.
+foreach ($menu as $i => $item) {
+    if (isset($item['hijos'])) {
+        $menu[$i]['hijos'] = array_values(array_filter(
+            $item['hijos'],
+            static fn (array $hijo): bool => !isset($hijo['permiso'])
+                || ($usuario !== null && $usuario->hasPermission($hijo['permiso']))
+        ));
+    }
+}
 
 /** Un destino esta activo si la ruta coincide o cuelga de el. */
 $activo = static function (string $href) use ($ruta): bool {

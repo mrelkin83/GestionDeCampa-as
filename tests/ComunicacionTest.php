@@ -74,7 +74,7 @@ foreach ([
     'donaciones', 'donantes', 'gastos', 'topes_legales',
     'eventos_asistencia', 'eventos',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
-    'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
+    'testigo_importaciones', 'testigo_perfiles', 'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
     'divipol_importaciones', 'personal_access_tokens', 'users',
     'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos',
 ] as $tabla) {

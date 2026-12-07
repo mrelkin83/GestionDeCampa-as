@@ -1,0 +1,4 @@
+codigoDepartamentoMGN,nombreDepartamento,codigoMunicipioCompleto,nombreMunicipio,codigoPuesto,nombrePuesto,direccionPuesto,comuna_localidad,hombres,mujeres,potencial,categoria,mesas
+81,ARAUCA,81794,TAME,817940101,ESCUELA SAN ANTONIO,CL 13 CON KR 4,,500,600,1100,Urbano,6
+81,ARAUCA,81736,SARAVENA,817360101,IE LA FRONTERA,CLL 30 No 27-79,,700,800,1500,Urbano,4
+81,ARAUCA,81736,SARAVENA,817360102,PUESTO OFICIAL NUEVO,CALLE 1,,10,20,30,Urbano,1

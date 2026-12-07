@@ -7,9 +7,7 @@ namespace App\Services;
 use App\Core\App;
 use App\Core\Database;
 use App\Core\Dates;
-use App\Core\View;
 use App\Models\Reporte;
-use Dompdf\Dompdf;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use Throwable;
@@ -344,21 +342,11 @@ final class ReporteService
     /** @param array<string, mixed> $datos */
     private function escribirPdf(array $datos, Reporte $reporte): string
     {
-        if (!class_exists(Dompdf::class)) {
-            throw new \RuntimeException('Falta la libreria dompdf: ejecute "composer install".');
-        }
-
-        $html = View::render('reportes/pdf', [
+        // La generacion del PDF es comun con las credenciales de testigos.
+        return $this->guardar($reporte, 'pdf', PdfService::desdeVista('reportes/pdf', [
             'reporte' => $reporte,
             'datos' => $datos,
-        ]);
-
-        $dompdf = new Dompdf(['isRemoteEnabled' => false, 'defaultFont' => 'DejaVu Sans']);
-        $dompdf->loadHtml($html, 'UTF-8');
-        $dompdf->setPaper('letter');
-        $dompdf->render();
-
-        return $this->guardar($reporte, 'pdf', (string) $dompdf->output());
+        ]));
     }
 
     /** @param array<string, mixed> $datos */

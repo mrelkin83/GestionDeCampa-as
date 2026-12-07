@@ -17,8 +17,10 @@ use App\Controllers\Web\AuthWebController;
 use App\Controllers\Web\ComunicacionWebController;
 use App\Controllers\Web\CuentaWebController;
 use App\Controllers\Web\DashboardWebController;
+use App\Controllers\Web\EleccionWebController;
 use App\Controllers\Web\EventoWebController;
 use App\Controllers\Web\FinanzasWebController;
+use App\Controllers\Web\GestionTestigosWebController;
 use App\Controllers\Web\ImportacionDivipolWebController;
 use App\Controllers\Web\RevisionActaWebController;
 use App\Controllers\Web\SegmentoWebController;
@@ -79,6 +81,95 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
     $router->post('/electoral/importar/{id}/confirmar', [ImportacionDivipolWebController::class, 'confirmar'])
         ->middleware('permission:electoral.importar');
 
+    // Configuracion de elecciones, cargos y candidatos (electoral.configurar).
+    $router->get('/electoral/elecciones', [EleccionWebController::class, 'index'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones', [EleccionWebController::class, 'guardar'])
+        ->middleware('permission:electoral.configurar');
+    $router->get('/electoral/elecciones/{id}', [EleccionWebController::class, 'ver'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones/{id}', [EleccionWebController::class, 'actualizar'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones/{id}/activar', [EleccionWebController::class, 'activar'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones/{id}/desactivar', [EleccionWebController::class, 'desactivar'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones/{id}/borrar', [EleccionWebController::class, 'borrar'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones/{id}/cargos', [EleccionWebController::class, 'guardarCargo'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/elecciones/{id}/candidatos/importar', [EleccionWebController::class, 'importar'])
+        ->middleware('permission:electoral.configurar');
+    $router->get('/electoral/candidatos/plantilla', [EleccionWebController::class, 'plantilla'])
+        ->middleware('permission:electoral.configurar');
+    $router->get('/electoral/cargos/{id}', [EleccionWebController::class, 'verCargo'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/cargos/{id}', [EleccionWebController::class, 'actualizarCargo'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/cargos/{id}/borrar', [EleccionWebController::class, 'borrarCargo'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/cargos/{id}/candidatos', [EleccionWebController::class, 'guardarCandidato'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/candidatos/{id}', [EleccionWebController::class, 'actualizarCandidato'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/candidatos/{id}/estado', [EleccionWebController::class, 'cambiarEstadoCandidato'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/candidatos/{id}/borrar', [EleccionWebController::class, 'borrarCandidato'])
+        ->middleware('permission:electoral.configurar');
+
+    // Gestion de testigos (Fase C). Vive en /gestion/testigos porque /testigos es
+    // la PWA. Ver exige testigos.view; crear, importar y asignar, testigos.manage.
+    // Las rutas fijas van antes de '/gestion/testigos/{id}', por el orden de resolucion.
+    $router->get('/gestion/testigos', [GestionTestigosWebController::class, 'index'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/nuevo', [GestionTestigosWebController::class, 'crear'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos', [GestionTestigosWebController::class, 'guardar'])
+        ->middleware('permission:testigos.manage');
+    $router->get('/gestion/testigos/importar', [GestionTestigosWebController::class, 'importarPantalla'])
+        ->middleware('permission:testigos.manage');
+    $router->get('/gestion/testigos/importar/plantilla', [GestionTestigosWebController::class, 'plantilla'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/importar', [GestionTestigosWebController::class, 'importarSubir'])
+        ->middleware('permission:testigos.manage');
+    $router->get('/gestion/testigos/importar/{id}', [GestionTestigosWebController::class, 'importarEstado'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/importar/{id}/confirmar', [GestionTestigosWebController::class, 'importarConfirmar'])
+        ->middleware('permission:testigos.manage');
+    $router->get('/gestion/testigos/cobertura', [GestionTestigosWebController::class, 'coberturaPantalla'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/cobertura/exportar', [GestionTestigosWebController::class, 'coberturaExcel'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/credenciales', [GestionTestigosWebController::class, 'credencialesPantalla'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/credenciales/pdf', [GestionTestigosWebController::class, 'credencialesPdf'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/exportar/registraduria', [GestionTestigosWebController::class, 'listadoRegistraduria'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/buscar-puestos', [GestionTestigosWebController::class, 'buscarPuestos'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/testigos/{id}', [GestionTestigosWebController::class, 'ver'])
+        ->middleware('permission:testigos.view');
+    $router->post('/gestion/testigos/{id}', [GestionTestigosWebController::class, 'actualizar'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/{id}/baja', [GestionTestigosWebController::class, 'baja'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/{id}/reactivar', [GestionTestigosWebController::class, 'reactivar'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/{id}/clave', [GestionTestigosWebController::class, 'restablecerClave'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/{id}/asignaciones', [GestionTestigosWebController::class, 'asignar'])
+        ->middleware('permission:testigos.manage');
+    $router->post('/gestion/testigos/{id}/asignaciones/{asignacionId}/quitar', [GestionTestigosWebController::class, 'quitarAsignacion'])
+        ->middleware('permission:testigos.manage');
+    $router->get('/gestion/testigos/{id}/credencial', [GestionTestigosWebController::class, 'credencial'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/puestos/{id}', [GestionTestigosWebController::class, 'puesto'])
+        ->middleware('permission:testigos.view');
+    $router->get('/gestion/puestos/{id}/mesas', [GestionTestigosWebController::class, 'mesasDelPuesto'])
+        ->middleware('permission:testigos.view');
+    $router->post('/gestion/puestos/{id}/asignaciones', [GestionTestigosWebController::class, 'asignarEnPuesto'])
+        ->middleware('permission:testigos.manage');
     // Votantes
     $router->get('/votantes', [VotanteWebController::class, 'index']);
     // '/nuevo' va antes de '/{id}': el enrutador resuelve en orden de

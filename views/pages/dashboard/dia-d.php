@@ -17,6 +17,7 @@
  * @var list<string> $ambitos
  * @var bool $puedeRevisar
  * @var bool $iaPresupuestoSuperado
+ * @var array<string, mixed>|null $testigos cobertura y llegadas (null sin permiso testigos.view)
  */
 
 $this->extend('layouts/app');
@@ -34,6 +35,73 @@ $this->section('content');
     </div>
 <?php endif; ?>
 
+<?php if (!empty($testigos)): ?>
+    <?php
+    $cob = $testigos['cobertura'];
+    $lleg = $testigos['llegadas_totales'];
+    $nf = static fn (int|float $n): string => number_format((float) $n, 0, ',', '.');
+    ?>
+    <section class="mb-6 rounded-lg border border-gray-200 bg-white p-5" aria-label="Testigos">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold text-gray-900">Testigos</h2>
+            <a href="/gestion/testigos/cobertura" class="text-sm text-primary-600 hover:text-primary-700">Ver cobertura por municipio y puesto</a>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+                <p class="text-xs text-gray-500">Cobertura de mesas</p>
+                <p class="text-2xl font-semibold text-gray-900"><?= number_format((float) ($cob['porcentaje'] ?? 0), 1, ',', '.') ?> %</p>
+                <p class="text-xs text-gray-500"><?= $nf($cob['cubiertas'] ?? 0) ?> de <?= $nf($cob['total_mesas'] ?? 0) ?> mesas con testigo principal</p>
+                <p class="text-xs text-amber-700"><?= $nf($cob['sin_cobertura'] ?? 0) ?> sin cobertura</p>
+            </div>
+            <div>
+                <p class="text-xs text-gray-500">Llegaron a su puesto</p>
+                <p class="text-2xl font-semibold text-green-700"><?= $nf($lleg['llegaron'] ?? 0) ?></p>
+                <p class="text-xs text-gray-500">de <?= $nf($lleg['asignados'] ?? 0) ?> testigos principales</p>
+            </div>
+            <div>
+                <p class="text-xs text-gray-500">Faltan por llegar</p>
+                <p class="text-2xl font-semibold text-amber-700"><?= $nf($lleg['faltan'] ?? 0) ?></p>
+            </div>
+            <div>
+                <p class="text-xs text-gray-500">Fuera de rango (mas de <?= (int) $testigos['radio_m'] ?> m)</p>
+                <p class="text-2xl font-semibold text-red-700"><?= $nf($lleg['fuera_de_rango'] ?? 0) ?></p>
+                <?php if (($lleg['sin_gps'] ?? 0) > 0): ?>
+                    <p class="text-xs text-gray-500"><?= $nf($lleg['sin_gps']) ?> llegaron sin ubicacion</p>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <?php if ($testigos['llegadas_pendientes'] !== []): ?>
+            <div class="mt-5 overflow-x-auto">
+                <table class="min-w-full divide-y divide-gray-200 text-sm">
+                    <caption class="mb-2 text-left text-xs font-medium uppercase text-gray-500">Puestos con pendientes</caption>
+                    <thead class="text-left text-xs uppercase text-gray-500">
+                        <tr>
+                            <th class="py-2 pr-4">Puesto</th>
+                            <th class="px-3 py-2 text-right">Llegaron</th>
+                            <th class="px-3 py-2 text-right">Faltan</th>
+                            <th class="px-3 py-2 text-right">Fuera de rango</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-100">
+                    <?php foreach ($testigos['llegadas_pendientes'] as $p): ?>
+                        <tr>
+                            <td class="py-2 pr-4">
+                                <a href="/gestion/puestos/<?= (int) $p['puesto_id'] ?>" class="hover:text-primary-700"><?= $this->e($p['puesto']) ?></a>
+                                <span class="block text-xs text-gray-500"><?= $this->e($p['municipio']) ?></span>
+                            </td>
+                            <td class="px-3 py-2 text-right"><?= (int) $p['llegaron'] ?></td>
+                            <td class="px-3 py-2 text-right <?= $p['faltan'] > 0 ? 'font-medium text-amber-700' : '' ?>"><?= (int) $p['faltan'] ?></td>
+                            <td class="px-3 py-2 text-right <?= $p['fuera_de_rango'] > 0 ? 'font-medium text-red-700' : '' ?>"><?= (int) $p['fuera_de_rango'] ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endif; ?>
+    </section>
+<?php endif; ?>
 <form method="get" action="/dia-d" class="mb-6 grid gap-4 rounded-lg border border-gray-200 bg-white p-4 sm:grid-cols-4">
     <div>
         <label for="election_position_id" class="block text-sm font-medium text-gray-700">Cargo</label>
