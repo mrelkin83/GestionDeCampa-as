@@ -1,0 +1,182 @@
+# Manual operativo del Día D
+
+**Para:** testigos electorales, coordinadores y administradores de la instalación
+**Versión:** 1.0, 2026-12-07. Describe el comportamiento del sistema después de la Fase D y su ronda de correcciones. Las notas marcadas **[Cambia con la Fase G]** indican comportamientos que se van a mejorar.
+**Diseño de referencia:** [`DISENO-MAESTRO.md`](DISENO-MAESTRO.md)
+
+> El preconteo es **informativo y preliminar**. No es un escrutinio ni un resultado oficial. Una alerta es un indicio que hay que revisar, no una prueba de fraude.
+
+---
+
+## Parte 1: Testigo electoral
+
+### 1.1 Antes del Día D (mínimo 3 días antes)
+
+1. **Recibe tu usuario y contraseña** del coordinador. Tu rol debe ser `testigo`.
+2. **Instala la aplicación en tu celular:**
+   - Abre en el navegador (Chrome en Android, Safari en iPhone) la dirección `https://<dominio-de-tu-campaña>/testigos/`.
+   - Inicia sesión.
+   - Android: menú ⋮ y luego **"Agregar a pantalla de inicio"** o **"Instalar app"**. iPhone: botón Compartir y luego **"Agregar a inicio"**.
+   - Desde ese momento abre siempre la app desde el ícono, no desde el navegador.
+3. **Verifica "Mis mesas".** Debes ver la(s) mesa(s) que te asignaron, con puesto y municipio.
+   - Si aparece *"No tienes mesas asignadas todavía"*, avisa al coordinador **ya**. Sin asignación el sistema **rechaza tus actas**.
+   - Si te cambian de mesa, abre la app **con conexión** para que se actualice la lista. **[Cambia con la Fase G]** Hoy la lista puede quedar guardada en el celular y no mostrar el cambio. Si no ves tu nueva mesa, cierra sesión y vuelve a entrar con datos o wifi.
+4. **Haz una prueba** con el coordinador, si él habilita un entorno de práctica. No envíes actas de prueba en la instalación real.
+5. **Prepara el celular:** batería cargada, batería externa, datos móviles activos y espacio libre para fotos.
+
+### 1.2 Al cierre de la mesa: reportar el E-14
+
+Abre la app y entra en **"Capturar acta"** (`/testigos/acta`).
+
+1. **Elige el cargo** (por ejemplo Alcaldía o Concejo).
+2. **Elige la mesa.** Solo aparecen las tuyas.
+3. **Digita los votos de cada candidato** exactamente como aparecen en el E-14.
+4. **Digita los totales:**
+   - **Total de sufragantes** (obligatorio).
+   - **Votos nulos** (obligatorio; si no hay, deja 0).
+   - **Tarjetones no marcados** (obligatorio; si no hay, deja 0).
+5. **Revisa la suma antes de enviar:** *votos de candidatos + nulos + no marcados* debe ser igual a *total de sufragantes*. Si no da, revisa lo que digitaste. Si el E-14 físico de verdad no cuadra, envíalo tal cual y escríbelo en **Observaciones**; el coordinador lo revisará.
+6. **Toma la foto del E-14:**
+   - El acta completa, de frente, sin cortar bordes, con buena luz, sin sombra ni reflejo y enfocada.
+   - Que se lean el encabezado (departamento, municipio, zona, puesto, mesa) y todas las casillas.
+   - Formato JPG o PNG (la cámara del celular ya lo hace así).
+   - Hoy la app envía **una** foto por acta: escoge la mejor.
+   - La foto no es obligatoria, pero **sin foto el acta no se puede verificar**. Tómala siempre.
+7. **Observaciones:** tachones, enmendaduras, reclamaciones, acta incompleta o cualquier novedad.
+8. Pulsa **Enviar**. La app puede pedir tu ubicación; acéptala si puedes. Si la niegas, el acta se envía igual.
+
+Después del envío, la revisión (alertas, comparación con la IA y validación) la hace el coordinador. **El testigo no ve esas alertas**; si hay un problema, el coordinador te llamará.
+
+### 1.3 Sin señal o con señal intermitente
+
+- La app **guarda el acta en el celular antes de enviarla**. Si no hay señal verás *"Acta guardada en el dispositivo..."*. **No la pierdes.**
+- Entra en **"Pendientes"** (`/testigos/pendientes`). Ahí ves cada acta sin enviar con su mesa, la fecha, los intentos y el último error.
+- El reenvío ocurre:
+  - Al abrir la app.
+  - Cuando el celular recupera conexión.
+  - Al pulsar **"Enviar ahora"**.
+- **Importante [Cambia con la Fase G]:** hoy la app **solo reenvía mientras está abierta**. Si tienes pendientes, **deja la app abierta** al llegar a un sitio con señal, o pulsa "Enviar ahora", hasta que la lista de Pendientes quede vacía.
+- **No desinstales la app ni borres los datos del navegador** mientras tengas pendientes: se perderían.
+
+### 1.4 Mensajes que puedes ver
+
+| Mensaje | Qué significa | Qué hacer |
+|---|---|---|
+| *"La mesa no está asignada a este testigo"* | Esa mesa no es tuya en el sistema | Llama al coordinador para que corrija la asignación. El acta queda en Pendientes y se reenvía después |
+| *"Datos de validación incorrectos"* | Falta un campo obligatorio o un valor no es válido | Revisa los totales y los campos vacíos |
+| *"Sin conexión"* | No hay red | Normal: el acta quedó guardada. Reintenta con señal |
+| *"No se pudieron cargar las mesas. Revisa la conexión."* | Sin red al abrir Mis mesas | Busca señal y vuelve a abrir |
+| *"No tienes mesas asignadas todavía."* | No hay asignación | Avisa al coordinador |
+
+### 1.5 Reglas de oro del testigo
+
+1. **Envía cada acta una sola vez.** Si ya salió de Pendientes, ya llegó. **No la vuelvas a enviar** salvo que el coordinador te lo pida. Un reenvío crea una versión nueva que el coordinador debe revisar otra vez.
+2. Digita **lo que dice el papel**, aunque te parezca un error. Las novedades van en Observaciones.
+3. Foto siempre, completa y legible.
+4. No cierres sesión ni borres datos con actas pendientes.
+5. Ante cualquier duda, llama a tu coordinador **antes** de enviar.
+
+---
+
+## Parte 2: Coordinador
+
+Rol requerido: `coordinador`, que trae el permiso `diad.actas.validate`. También pueden actuar `admin_campana` y `super_admin`.
+
+### 2.1 Antes del Día D
+
+- [ ] **Todos los testigos tienen usuario y mesa asignada.** Un testigo sin asignación no puede reportar. **[La asignación masiva llega con la Fase C]**
+- [ ] Cada testigo instaló la app, entró y **vio sus mesas**.
+- [ ] Tienes la lista de teléfonos de tus testigos y la de mesas sin cobertura.
+- [ ] Probaste el acceso al tablero `/dia-d` desde tu computador, con tu usuario de coordinador.
+
+### 2.2 Tablero del Día D: `/dia-d`
+
+Muestra, por cargo y ámbito (mesa, puesto, municipio, departamento):
+- Mesas reportadas sobre el total.
+- Votos contados.
+- Alertas sin resolver: se ven las 10 más graves.
+- Resultados por candidato.
+
+Se actualiza solo, en tiempo real. **Solo las actas VALIDADAS entran en los resultados del tablero.**
+
+### 2.3 Revisar y validar un acta: `/dia-d/acta/{id}`
+
+Se entra con el enlace **"Revisar acta"** del tablero. **[Cambia con la Fase G]** Todavía no hay un listado web de actas pendientes; usa las alertas del tablero como lista de trabajo.
+
+En la pantalla de revisión:
+1. **Mira la foto** con zoom.
+2. **Compara** las cifras digitadas por el testigo con la foto. Si la IA está activa, verás también su lectura con la etiqueta **"Coincide"** o **"No coincide"** y las diferencias resaltadas en rojo.
+3. Decide:
+   - **"Validar acta":** las cifras corresponden a la foto. El acta entra en los resultados.
+   - **"Marcar como observada":** hay un problema. Escribe un comentario claro: qué está mal y qué se hizo, por ejemplo "llamé al testigo, corrige foto". Si el acta ya estaba validada, sus votos salen de los resultados.
+4. Si la foto está ilegible, llama al testigo y pídele otra foto. **No adivines cifras.**
+
+**Versiones nuevas de una mesa ya validada:** si llega otra versión del acta (un reenvío o una corrección), la mesa **no pierde su validación de forma automática**. La versión nueva queda pendiente hasta que la valides explícitamente.
+
+### 2.4 Estados del acta
+
+| Estado | Cuándo | ¿Cuenta en resultados? |
+|---|---|---|
+| **REPORTADA** | El testigo la envió y la suma cuadra | No: espera validación |
+| **OBSERVADA** | Hay una alerta crítica al enviarla, la IA encontró diferencias o un coordinador la observó | No |
+| **VALIDADA** | Un coordinador la validó | **Sí** |
+
+### 2.5 Alertas y qué hacer con cada una
+
+| Código | Gravedad | Significado | Acción |
+|---|---|---|---|
+| `SUMA_INVALIDA` | Crítica | Candidatos + nulos + no marcados ≠ sufragantes | Compara con la foto. Si el error es de digitación, observa y pide la corrección. Si el E-14 físico no cuadra, documéntalo en el comentario |
+| `VOTOS_SUPERAN_SUFRAGANTES` | Crítica | Hay más votos que sufragantes | Igual que la anterior; es posible material de reclamación |
+| `DISCREPANCIA_IA` | Crítica | La IA leyó cifras distintas a las digitadas | Mira la foto. Decide tú: la IA también se equivoca |
+| `MESA_NO_COINCIDE_FOTO` | Crítica | El encabezado de la foto es de otra mesa | Llama al testigo: foto equivocada o mesa equivocada |
+| `MESA_DUPLICADA` | Advertencia | Ya hay un acta validada para esa mesa y cargo | Revisa cuál es la correcta; no valides las dos |
+| `ACTA_ILEGIBLE` | Advertencia | Foto mala, más del 20 % de casillas sin leer, o la IA no pudo leer | Revisión manual. Si no se lee, pide otra foto |
+| `ENMENDADURA_DETECTADA` | Advertencia | Hay tachones en el E-14 | Revisa con cuidado; posible reclamación |
+
+**[Cambia con la Fase G]** Hoy las alertas **no se pueden marcar como resueltas** y el contador del tablero solo sube. Lleva el control con el **estado del acta**: una mesa VALIDADA ya fue revisada aunque su alerta siga visible.
+
+### 2.6 Lectura automática con IA
+
+- Es un **segundo lector**: compara la foto con lo digitado. **No reemplaza la validación humana.**
+- Corre en segundo plano unos segundos o minutos después del envío. Si la IA está apagada, caída o sin presupuesto, **la recepción de actas sigue funcionando normal**; solo falta la comparación automática. El tablero muestra un aviso cuando se agota el presupuesto diario.
+
+---
+
+## Parte 3: Administrador de la instalación
+
+### 3.1 Checklist del día anterior
+
+- [ ] Backup completo (base de datos y carpeta de actas) **y prueba de restauración** (ver `DESPLIEGUE-VPS.md`).
+- [ ] Snapshot del VPS. Si se planificó, subir el plan de CPU y RAM para la jornada.
+- [ ] Worker activo con reinicio automático en las dos colas: `scripts/worker.php` (cola `default`) y `scripts/worker.php --cola=ia`.
+- [ ] Si se usa la IA:
+  - `ANTHROPIC_E14_HABILITADA=true`.
+  - Clave cargada en `.env`.
+  - **`ANTHROPIC_E14_PRESUPUESTO_USD_DIA` con un valor mayor que 0**, porque 0 significa sin tope.
+- [ ] Migraciones al día: `php scripts/migrar.php`.
+- [ ] Todos los testigos tienen asignación, y hay cobertura revisada por municipio y puesto.
+- [ ] Usuarios coordinadores creados con el rol `coordinador`.
+- [ ] Espacio en disco suficiente para las fotos: unos 3 MB por acta como referencia conservadora.
+
+### 3.2 Durante la jornada
+
+- Vigila el worker: si se detiene, las lecturas de IA se acumulan, pero **la recepción no se afecta**.
+- Vigila el disco y la carga del VPS.
+- Si el servidor cae, las actas quedan guardadas en los celulares y se reenvían al volver. Avisa a los coordinadores para que los testigos **dejen la app abierta** cuando el servicio vuelva.
+
+### 3.3 Después de la jornada
+
+- Backup final de la base de datos y de las actas, con copia fuera del VPS.
+- Exporta los reportes necesarios.
+- Si se subió el plan del VPS, bájalo.
+- Conserva los originales según la política de retención acordada con la campaña (Ley 1581).
+
+---
+
+## Anexo: contactos de la jornada (llenar por campaña)
+
+| Rol | Nombre | Teléfono |
+|---|---|---|
+| Coordinador general | | |
+| Soporte técnico | | |
+| Administrador del VPS | | |
