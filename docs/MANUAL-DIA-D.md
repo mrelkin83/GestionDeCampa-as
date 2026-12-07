@@ -194,9 +194,12 @@ Cada E-14 trae un código QR en la esquina superior izquierda. Cuando llega un a
 | `FOTO_DUPLICADA` | Crítica | La foto es idéntica (o casi, aunque reescalada) a la de otra mesa | Foto reutilizada: no valides hasta hablar con el testigo |
 | `FOTO_EDITADA` | Advertencia | El EXIF dice que la foto pasó por un editor (Photoshop, Snapseed, etc.) | Revisa la foto con cuidado; no prueba fraude por sí sola |
 | `FOTO_FUERA_DE_JORNADA` | Advertencia | La foto se tomó fuera del día de la elección (00:00 a 06:00 del día siguiente) | Pregunta al testigo; puede ser un reloj mal puesto |
+| `FOTO_ANTIGUA` | Advertencia | La foto se tomó (o se guardó en el teléfono) más de 12 h antes del envío, o antes de que empezara la jornada | Pregunta al testigo; puede ser un envío tardío tras quedarse sin señal, o una foto vieja reutilizada |
 | `CAPTURA_LEJOS_DEL_PUESTO` | Advertencia | El GPS del envío está a más de 500 m del puesto | Puede ser que enviara después de salir; confirma con el testigo |
 | `E14_NO_COINCIDE_OFICIAL` | Crítica | El QR de la foto no es el del formulario que la Registraduría publicó para esa mesa | La foto no es del formulario oficial: reclamación |
 | `VOTOS_DIFIEREN_PUBLICACION` | Crítica | Los votos digitados no coinciden con el E-14 publicado (leído con IA) | Verifica contra el PDF oficial; si es real, hay alteración entre la mesa y la publicación: insumo para reclamación |
+
+**Los metadatos de la foto los aporta el teléfono y son indicios, no prueba.** La app del testigo recomprime cada foto antes de enviarla y en ese paso se pierde el EXIF. Por eso, *antes* de comprimir, la app lee del archivo original la fecha de captura, el programa (`Software`), la marca y el modelo, el GPS si lo trae, la fecha de modificación del archivo y si la foto se tomó con la cámara o se eligió de la galería, y lo envía junto al acta. Las alertas `FOTO_EDITADA`, `FOTO_FUERA_DE_JORNADA` y `FOTO_ANTIGUA` usan primero el EXIF del archivo guardado si lo trae y, si no, esos metadatos declarados por el teléfono (el detalle de la alerta dice cuando vienen del teléfono). Quien controle el teléfono o la petición puede alterarlos o borrarlos: una foto sin alerta no está "verificada", y una alerta sola no prueba fraude; sirve para decidir qué actas revisar primero. Si los metadatos no llegan o vienen mal formados se ignoran y el acta se recibe igual. El límite de 12 h de `FOTO_ANTIGUA` se cambia con `AUTENTICIDAD_FOTO_ANTIGUA_HORAS`.
 
 Las alertas críticas pasan el acta a **OBSERVADA**. Se resuelven igual que las demás (nota obligatoria).
 

@@ -279,3 +279,31 @@ test('enviarCola: un acta con SUMA_INVALIDA CRITICAL ofrece la reclamacion; una 
     assert.equal(resumen.enviadas, 2);
     assert.deepEqual(resumen.alertasCriticas, [{ mesaId: 8, mesaNumero: '004', cargoId: 3, recordId: 77, tipos: ['SUMA_INVALIDA'] }]);
 });
+
+test('acta: la cola conserva metadatos_imagenes y los reenvia identicos tras un fallo', async () => {
+    const metadatos = [
+        { origen: 'camara', file_last_modified: '2026-12-07T19:30:10.000Z', exif: { fecha: '2026-12-07 14:30:05', software: 'Snapseed' } },
+        {},
+    ];
+
+    await Cola.cola.encolar({
+        etiqueta: 'Alcaldia', mesaNumero: '001',
+        cuerpo: { polling_table_id: 5, imagenes_acta: ['data:image/jpeg;base64,AAAA', 'data:image/jpeg;base64,BBBB'], metadatos_imagenes: metadatos },
+    });
+
+    const guardada = (await Cola.cola.listar())[0];
+
+    assert.deepEqual(guardada.cuerpo.metadatos_imagenes, metadatos);
+
+    // Primer intento: el servidor falla (503); el segundo funciona. El cuerpo no cambia.
+    let intento = 0;
+    const f = fetchSimulado(() => (++intento === 1 ? respuesta(503, {}) : respuesta(201, { success: true, data: { record_id: 7, alertas: [] } })));
+
+    await Cola.enviarCola({ token: 'tok', fetch: f });
+    await Cola.enviarCola({ token: 'tok', fetch: f });
+
+    assert.equal(f.llamadas.length, 2);
+    assert.deepEqual(f.llamadas[0].cuerpo.metadatos_imagenes, metadatos);
+    assert.deepEqual(f.llamadas[1].cuerpo.metadatos_imagenes, metadatos);
+    assert.equal(f.llamadas[0].cuerpo.uuid_cliente, f.llamadas[1].cuerpo.uuid_cliente);
+});

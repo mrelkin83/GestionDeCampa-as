@@ -7,6 +7,7 @@ namespace App\Services\Autenticidad;
 use App\Core\Config;
 use App\Core\Database;
 use App\Core\Dates;
+use App\Core\Logger;
 use App\Core\Queue;
 use App\Models\PrecountEvidence;
 use App\Models\PrecountRecord;
@@ -115,6 +116,24 @@ final class AutenticidadService
         $phash = HuellaImagen::dhash($binario);
         $exif = HuellaImagen::exif($binario);
 
+        // La PWA recomprime la foto y el EXIF se pierde: si el archivo no trae fecha ni
+        // editor, se usa lo que el telefono declaro antes de comprimir (indicio, no prueba).
+        $cliente = $this->metadatosDeEvidencia($evidenciaId);
+        $exifCliente = is_array($cliente['exif'] ?? null) ? $cliente['exif'] : [];
+        $fuente = null;
+        $fecha = $exif['fecha'];
+        $software = $exif['software'];
+        $modelo = $exif['modelo'];
+
+        if ($fecha !== null || $software !== null) {
+            $fuente = 'exif_archivo';
+        } elseif (isset($exifCliente['fecha']) || isset($exifCliente['software'])) {
+            $fuente = 'cliente';
+            $fecha = isset($exifCliente['fecha']) ? (string) $exifCliente['fecha'] : null;
+            $software = isset($exifCliente['software']) ? (string) $exifCliente['software'] : null;
+            $modelo = $modelo ?? (isset($exifCliente['model']) ? (string) $exifCliente['model'] : null);
+        }
+
         $gps = $db->selectOne(
             'SELECT `gps_lat`, `gps_lng` FROM `precount_metadata` WHERE `precount_record_id` = ? LIMIT 1',
             [(int) $record->getKey()]
@@ -139,19 +158,68 @@ final class AutenticidadService
             'huella_formulario' => $qr['huella_formulario'],
             'huella_copia' => $qr['huella_copia'],
             'phash' => $phash,
-            'exif_fecha' => $exif['fecha'],
-            'exif_software' => $exif['software'],
-            'exif_modelo' => $exif['modelo'],
+            'exif_fecha' => $fecha,
+            'exif_software' => $software,
+            'exif_modelo' => $modelo,
             'captura_lat' => $lat,
             'captura_lng' => $lng,
             'distancia_puesto_m' => $distancia,
             'estado' => 'procesada',
             'resultado' => [
                 'qr' => ['estrategia' => $qr['estrategia'], 'ms' => $qr['ms'], 'codigo_barras' => $qr['codigo_barras']],
-                'exif' => ['disponible' => $exif['disponible'], 'nota' => $exif['nota']],
+                'exif' => [
+                    'disponible' => $exif['disponible'],
+                    'nota' => $exif['nota'],
+                    // 'exif_archivo', 'cliente' (lo declaro el telefono) o null si no hay datos.
+                    'fuente' => $fuente,
+                    'origen' => $cliente['origen'] ?? null,
+                ],
                 'phash_calculado' => $phash !== null,
             ],
         ]);
+    }
+
+    /**
+     * Guarda los metadatos que declara el telefono para una foto, ya saneados
+     * (MetadatosCliente::sanear). Deja la fila en 'pendiente' hasta que el
+     * trabajador analice la foto. Nunca lanza: los metadatos son opcionales y no
+     * pueden tumbar el envio del acta.
+     *
+     * @param array<string, mixed> $metadatos
+     */
+    public function registrarMetadatosCliente(PrecountRecord $record, int $evidenciaId, array $metadatos): void
+    {
+        try {
+            $this->guardar($evidenciaId, $record, [
+                'estado' => 'pendiente',
+                'metadatos_cliente' => json_encode($metadatos, JSON_UNESCAPED_UNICODE),
+            ]);
+        } catch (\Throwable $e) {
+            Logger::error('No se pudieron guardar los metadatos de la foto', ['evidence_id' => $evidenciaId, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Metadatos del cliente de una evidencia, o [] si no hay.
+     *
+     * @return array<string, mixed>
+     */
+    private function metadatosDeEvidencia(int $evidenciaId): array
+    {
+        $fila = Database::connection()->selectOne(
+            'SELECT `metadatos_cliente` FROM `acta_autenticidad` WHERE `precount_evidence_id` = ?',
+            [$evidenciaId]
+        );
+
+        return $this->decodificarMetadatos($fila['metadatos_cliente'] ?? null);
+    }
+
+    /** @return array<string, mixed> */
+    private function decodificarMetadatos(mixed $json): array
+    {
+        $datos = is_string($json) ? json_decode($json, true) : null;
+
+        return is_array($datos) ? $datos : [];
     }
 
     /**
@@ -170,6 +238,7 @@ final class AutenticidadService
             'phash' => null, 'exif_fecha' => null, 'exif_software' => null, 'exif_modelo' => null,
             'captura_lat' => null, 'captura_lng' => null, 'distancia_puesto_m' => null,
         ];
+        // metadatos_cliente solo se escribe si viene: reprocesar la foto no debe borrarlo.
         $fila['resultado'] = $resultado === null ? null : json_encode($resultado, JSON_UNESCAPED_UNICODE);
         $fila += [
             'precount_evidence_id' => $evidenciaId,
@@ -250,19 +319,29 @@ final class AutenticidadService
             $emitir('FOTO_DUPLICADA', 'CRITICAL', 'Esta foto ' . $duplicada . ': posible foto reutilizada.');
         }
 
-        // --- EXIF: editor de imagenes y fecha ---
+        // --- EXIF (del archivo o declarado por el telefono): editor, jornada y antiguedad ---
+        $resultadoFila = $this->decodificarMetadatos($fila['resultado'] ?? null);
+        $porCliente = ($resultadoFila['exif']['fuente'] ?? null) === 'cliente';
+        $origenDato = $porCliente
+            ? 'Los metadatos que declaró el teléfono (no verificables)'
+            : 'El EXIF de la foto';
         $software = strtolower((string) ($fila['exif_software'] ?? ''));
 
         if ($software !== '') {
             foreach ((array) Config::get('autenticidad.editores', []) as $editor) {
                 if ($editor !== '' && str_contains($software, (string) $editor)) {
-                    $emitir('FOTO_EDITADA', 'WARNING', 'El EXIF de la foto indica que pasó por un editor de imágenes: "' . $fila['exif_software'] . '".');
+                    $emitir('FOTO_EDITADA', 'WARNING', $origenDato . ' indican que la foto pasó por un editor de imágenes: "' . $fila['exif_software'] . '".');
                     break;
                 }
             }
         }
 
-        if ($fila['exif_fecha'] !== null) {
+        $cliente = $this->decodificarMetadatos($fila['metadatos_cliente'] ?? null);
+        $fechaArchivo = is_string($cliente['file_last_modified'] ?? null) ? $cliente['file_last_modified'] : null;
+        $fechaFoto = $fila['exif_fecha'] !== null ? (string) $fila['exif_fecha'] : $fechaArchivo;
+        $jornada = null;
+
+        if ($fila['exif_fecha'] !== null || $fechaFoto !== null) {
             $fecha = Database::connection()->selectOne(
                 'SELECT e.`fecha` FROM `election_positions` ep INNER JOIN `elections` e ON e.`id` = ep.`election_id` WHERE ep.`id` = ?',
                 [$cargoId]
@@ -272,15 +351,49 @@ final class AutenticidadService
                 $inicio = substr((string) $fecha['fecha'], 0, 10) . ' 00:00:00';
                 $fin = date('Y-m-d', strtotime(substr((string) $fecha['fecha'], 0, 10) . ' +1 day'))
                     . sprintf(' %02d:00:00', (int) Config::get('autenticidad.jornada_fin_hora', 6));
+                $jornada = [$inicio, $fin];
+            }
+        }
 
-                if ((string) $fila['exif_fecha'] < $inicio || (string) $fila['exif_fecha'] > $fin) {
-                    $emitir('FOTO_FUERA_DE_JORNADA', 'WARNING', sprintf(
-                        'La foto se tomó el %s, fuera de la jornada electoral (%s a %s).',
-                        $fila['exif_fecha'],
-                        $inicio,
-                        $fin
-                    ));
-                }
+        if ($fila['exif_fecha'] !== null && $jornada !== null) {
+            [$inicio, $fin] = $jornada;
+
+            if ((string) $fila['exif_fecha'] < $inicio || (string) $fila['exif_fecha'] > $fin) {
+                $emitir('FOTO_FUERA_DE_JORNADA', 'WARNING', sprintf(
+                    '%s dicen que la foto se tomó el %s, fuera de la jornada electoral (%s a %s).',
+                    $origenDato,
+                    $fila['exif_fecha'],
+                    $inicio,
+                    $fin
+                ));
+            }
+        }
+
+        // Foto tomada mucho antes del envio, o antes de que empezara la jornada. Usa la fecha del
+        // EXIF y, si no hay, la fecha de modificacion del archivo (en una foto de galeria es
+        // cuando se guardo, en una de camara casi la de captura).
+        if ($fechaFoto !== null) {
+            $tomada = strtotime($fechaFoto);
+            $creada = $record->getAttribute('created_at');
+            $envio = $creada instanceof \DateTimeInterface
+                ? $creada->getTimestamp()
+                : (is_string($creada) ? (strtotime($creada) ?: time()) : time());
+            $maxHoras = max(1, (int) Config::get('autenticidad.foto_antigua_horas', 12));
+            $motivo = null;
+
+            if ($tomada !== false && $envio - $tomada > $maxHoras * 3600) {
+                $motivo = sprintf('hace %d h respecto del envío (límite %d h)', (int) floor(($envio - $tomada) / 3600), $maxHoras);
+            } elseif ($tomada !== false && $jornada !== null && $fechaFoto < $jornada[0]) {
+                $motivo = 'antes del inicio de la jornada (' . $jornada[0] . ')';
+            }
+
+            if ($motivo !== null) {
+                $emitir('FOTO_ANTIGUA', 'WARNING', sprintf(
+                    'La foto parece antigua: se tomó o guardó el %s, %s%s.',
+                    $fechaFoto,
+                    $motivo,
+                    $fila['exif_fecha'] === null && ($cliente['origen'] ?? null) === 'galeria' ? '. Se eligió de la galería' : ''
+                ));
             }
         }
 

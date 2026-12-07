@@ -1043,7 +1043,7 @@
     }
 
     /** Comprime y agrega las fotos elegidas, de una en una para no disparar la memoria. */
-    function agregarArchivos(archivos) {
+    function agregarArchivos(archivos, porCaptura) {
         var problemas = [];
         var sobrantes = 0;
 
@@ -1073,9 +1073,16 @@
                 }
 
                 var tieneQr = null;
+                var metadatos = null;
 
                 return detectarQr(archivo).then(function (visto) {
                     tieneQr = visto;
+
+                    // El EXIF se pierde al comprimir con canvas: se lee del original antes.
+                    // Solo el acta lo envia (alertas de autenticidad); nunca bloquea.
+                    return revisarQrActa ? Cola.metadatosDeArchivo(archivo, porCaptura) : null;
+                }).then(function (leidos) {
+                    metadatos = leidos;
 
                     return comprimirImagen(archivo);
                 }).then(function (blob) {
@@ -1086,7 +1093,7 @@
                     }
 
                     secuenciaFoto += 1;
-                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob), qr: tieneQr });
+                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob), qr: tieneQr, meta: metadatos });
                 }).catch(function () {
                     problemas.push('No se pudo leer "' + archivo.name + '".');
                 });
@@ -1121,7 +1128,8 @@
             // Se vacia el campo para poder elegir de nuevo la misma foto
             // y para no retener los archivos originales.
             entrada.value = '';
-            agregarArchivos(archivos);
+            // El boton "Tomar foto" es el input con capture: es una sugerencia, el origen se contrasta con lastModified.
+            agregarArchivos(archivos, entrada.hasAttribute('capture'));
         });
     });
 
@@ -1345,6 +1353,18 @@
             }, Promise.resolve([])).then(function (urls) {
                 if (urls.length > 0) {
                     cuerpo.imagenes_acta = urls;
+
+                    // Mismo indice que imagenes_acta. Viaja dentro del cuerpo, asi que la cola
+                    // offline lo guarda y lo reenvia igual que las imagenes. Son indicios del telefono.
+                    var metadatos = fotos.map(function (foto) {
+                        return foto.meta || {};
+                    });
+
+                    if (metadatos.some(function (m) {
+                        return m.origen || m.file_last_modified || (m.exif && Object.keys(m.exif).length > 0);
+                    })) {
+                        cuerpo.metadatos_imagenes = metadatos;
+                    }
                 }
             }).then(function () {
                 if (!navigator.geolocation) {

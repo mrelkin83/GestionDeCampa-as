@@ -27,6 +27,7 @@ use App\Services\ActaImagenService;
 use App\Services\AgregadosService;
 use App\Services\Auditoria;
 use App\Services\Autenticidad\AutenticidadService;
+use App\Services\Autenticidad\MetadatosCliente;
 use App\Services\CargoTerritorioService;
 use App\Services\E14\LecturaActaService;
 
@@ -362,8 +363,24 @@ final class PrecountController extends Controller
         $imagenes = array_slice(
             array_filter((array) ($datos['imagenes_acta'] ?? []), 'is_string'),
             0,
-            self::MAX_IMAGENES
+            self::MAX_IMAGENES,
+            true // conserva el indice original: metadatos_imagenes[i] corresponde a imagenes_acta[i]
         );
+
+        // Metadatos de cada foto que declara la PWA (EXIF previo a la compresion, origen,
+        // fecha del archivo). Opcionales y solo indicios: lo malformado se descarta, jamas
+        // se rechaza el acta por esto.
+        $metadatosEntrada = $request->input('metadatos_imagenes');
+        $metadatosEntrada = is_array($metadatosEntrada) ? $metadatosEntrada : [];
+        $metadatosImagenes = [];
+
+        foreach (array_keys($imagenes) as $indice) {
+            $limpio = MetadatosCliente::sanear($metadatosEntrada[$indice] ?? null);
+
+            if ($limpio !== null) {
+                $metadatosImagenes[$indice] = $limpio;
+            }
+        }
 
         $usuario = $this->user($request);
         $gps = (array) ($datos['gps'] ?? []);
@@ -392,7 +409,7 @@ final class PrecountController extends Controller
 
         try {
             $resultado = Database::connection()->transaction(
-            function () use ($datos, $resultados, $cargoId, $uuid, $imagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
+            function () use ($datos, $resultados, $cargoId, $uuid, $imagenes, $metadatosImagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
                 $mesaId = (int) $datos['polling_table_id'];
 
                 // Cada reporte guarda su propia version: una correccion no
@@ -422,7 +439,7 @@ final class PrecountController extends Controller
                     ]);
                 }
 
-                foreach ($imagenes as $imagen) {
+                foreach ($imagenes as $indice => $imagen) {
                     // Una imagen invalida no tumba el reporte, pero se avisa.
                     $evidencia = $this->imagenes->guardar((int) $record->getKey(), $imagen);
 
@@ -430,6 +447,10 @@ final class PrecountController extends Controller
                         ++$imagenesRechazadas;
                     } elseif ($evidencia->getAttribute('imagen_url') !== 'pendiente') {
                         $evidenciasParaLeer[] = (int) $evidencia->getKey();
+
+                        if (isset($metadatosImagenes[$indice])) {
+                            $this->autenticidad->registrarMetadatosCliente($record, (int) $evidencia->getKey(), $metadatosImagenes[$indice]);
+                        }
                     }
                 }
 

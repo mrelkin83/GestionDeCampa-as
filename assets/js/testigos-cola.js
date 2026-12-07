@@ -268,6 +268,315 @@
         };
     }
 
+    /* ----------------------------------------------------------------
+     * Metadatos de la foto (EXIF) previos a la compresion
+     *
+     * La PWA recomprime cada foto con canvas y el EXIF se pierde. Antes de
+     * comprimir se lee, del archivo original, un subconjunto: fecha, software,
+     * marca, modelo y GPS. Parser JPEG/APP1 minimo, sin dependencias. Son
+     * INDICIOS que aporta el telefono, no prueba: se pueden manipular.
+     * ---------------------------------------------------------------- */
+
+    /** Bytes del archivo que se leen para buscar el EXIF (el APP1 cabe en 64 KB y va al inicio). */
+    var BYTES_EXIF = 131072;
+    /** Un archivo modificado hace menos de esto se considera recien tomado. */
+    var MS_ARCHIVO_RECIENTE = 2 * 60 * 1000;
+
+    var TAMANO_TIPO_EXIF = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
+
+    /** "YYYY:MM:DD HH:MM:SS" del EXIF a "YYYY-MM-DD HH:MM:SS" (sin zona: es hora local del telefono), o null. */
+    function fechaExif(texto) {
+        var m = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(String(texto || '').trim());
+
+        if (!m || m[1] === '0000' || m[2] === '00' || m[3] === '00') {
+            return null;
+        }
+
+        return m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6];
+    }
+
+    /**
+     * Lee de un JPEG (ArrayBuffer o Uint8Array) fecha, software, marca, modelo y GPS.
+     * Devuelve {} si no es JPEG (HEIC, PNG...), no trae EXIF o esta danado: nunca lanza.
+     * Claves posibles: fecha ('YYYY-MM-DD HH:MM:SS'), software, make, model, gps_lat, gps_lng.
+     */
+    function leerExif(entrada) {
+        try {
+            return analizarExif(entrada) || {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function analizarExif(entrada) {
+        if (!entrada) {
+            return {};
+        }
+
+        var bytes = ArrayBuffer.isView(entrada)
+            ? new Uint8Array(entrada.buffer, entrada.byteOffset, entrada.byteLength)
+            : new Uint8Array(entrada);
+        var largo = bytes.length;
+
+        if (largo < 12 || bytes[0] !== 0xFF || bytes[1] !== 0xD8) {
+            return {};
+        }
+
+        var vista = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        var pos = 2;
+
+        while (pos + 4 <= largo) {
+            if (bytes[pos] !== 0xFF) {
+                break;
+            }
+
+            var marcador = bytes[pos + 1];
+
+            if (marcador === 0xFF) {
+                pos += 1;
+                continue;
+            }
+
+            if (marcador === 0xDA || marcador === 0xD9) {
+                break;
+            }
+
+            if (marcador === 0x01 || (marcador >= 0xD0 && marcador <= 0xD7)) {
+                pos += 2;
+                continue;
+            }
+
+            var tamano = vista.getUint16(pos + 2, false);
+
+            if (tamano < 2) {
+                break;
+            }
+
+            if (marcador === 0xE1 && pos + 10 <= largo && bytes[pos + 4] === 0x45 && bytes[pos + 5] === 0x78
+                && bytes[pos + 6] === 0x69 && bytes[pos + 7] === 0x66 && bytes[pos + 8] === 0 && bytes[pos + 9] === 0) {
+                return leerTiff(vista, pos + 10, Math.min(largo, pos + 2 + tamano));
+            }
+
+            pos += 2 + tamano;
+        }
+
+        return {};
+    }
+
+    function leerTiff(vista, inicio, fin) {
+        if (inicio + 8 > fin) {
+            return {};
+        }
+
+        var orden = vista.getUint16(inicio, false);
+        var little = orden === 0x4949;
+
+        if (!little && orden !== 0x4D4D) {
+            return {};
+        }
+
+        if (vista.getUint16(inicio + 2, little) !== 42) {
+            return {};
+        }
+
+        function u16(p) {
+            return vista.getUint16(p, little);
+        }
+
+        function u32(p) {
+            return vista.getUint32(p, little);
+        }
+
+        /** Entradas de un IFD como mapa etiqueta -> { tipo, cuenta, donde }; maximo 256 por seguridad. */
+        function leerIfd(desplazamiento) {
+            var entradas = {};
+            var base = inicio + desplazamiento;
+
+            if (desplazamiento < 8 || base + 2 > fin) {
+                return entradas;
+            }
+
+            var n = Math.min(u16(base), 256);
+
+            for (var i = 0; i < n; i += 1) {
+                var e = base + 2 + i * 12;
+
+                if (e + 12 > fin) {
+                    break;
+                }
+
+                var tipo = u16(e + 2);
+                var cuenta = u32(e + 4);
+                var unidad = TAMANO_TIPO_EXIF[tipo];
+
+                if (!unidad || cuenta > 0xFFFF) {
+                    continue;
+                }
+
+                var bytesValor = unidad * cuenta;
+                var donde = bytesValor <= 4 ? e + 8 : inicio + u32(e + 8);
+
+                if (donde < inicio || donde + bytesValor > fin) {
+                    continue;
+                }
+
+                entradas[u16(e)] = { tipo: tipo, cuenta: cuenta, donde: donde };
+            }
+
+            return entradas;
+        }
+
+        function texto(entrada) {
+            if (!entrada || entrada.tipo !== 2) {
+                return null;
+            }
+
+            var salida = '';
+
+            for (var i = 0; i < entrada.cuenta; i += 1) {
+                var c = vista.getUint8(entrada.donde + i);
+
+                if (c === 0) {
+                    break;
+                }
+
+                salida += c >= 32 && c < 127 ? String.fromCharCode(c) : '';
+            }
+
+            salida = salida.trim();
+
+            return salida === '' ? null : salida.slice(0, 100);
+        }
+
+        /** Tres racionales (grados, minutos, segundos) a grados decimales, o null. */
+        function grados(entrada) {
+            if (!entrada || entrada.tipo !== 5 || entrada.cuenta < 3) {
+                return null;
+            }
+
+            var partes = [];
+
+            for (var i = 0; i < 3; i += 1) {
+                var numerador = u32(entrada.donde + i * 8);
+                var denominador = u32(entrada.donde + i * 8 + 4);
+
+                partes.push(denominador === 0 ? NaN : numerador / denominador);
+            }
+
+            var valor = partes[0] + partes[1] / 60 + partes[2] / 3600;
+
+            return isFinite(valor) ? valor : null;
+        }
+
+        var resultado = {};
+        var ifd0 = leerIfd(u32(inicio + 4));
+        var software = texto(ifd0[0x0131]);
+        var marca = texto(ifd0[0x010F]);
+        var modelo = texto(ifd0[0x0110]);
+        var fecha = null;
+
+        if (ifd0[0x8769] && ifd0[0x8769].tipo === 4) {
+            var exifIfd = leerIfd(u32(ifd0[0x8769].donde));
+
+            fecha = fechaExif(texto(exifIfd[0x9003])) || fechaExif(texto(exifIfd[0x9004]));
+        }
+
+        fecha = fecha || fechaExif(texto(ifd0[0x0132]));
+
+        if (fecha) {
+            resultado.fecha = fecha;
+        }
+
+        if (software) {
+            resultado.software = software;
+        }
+
+        if (marca) {
+            resultado.make = marca;
+        }
+
+        if (modelo) {
+            resultado.model = modelo;
+        }
+
+        if (ifd0[0x8825] && ifd0[0x8825].tipo === 4) {
+            var gps = leerIfd(u32(ifd0[0x8825].donde));
+            var lat = grados(gps[2]);
+            var lng = grados(gps[4]);
+            var refLat = texto(gps[1]);
+            var refLng = texto(gps[3]);
+
+            if (lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                resultado.gps_lat = (refLat === 'S' ? -1 : 1) * lat;
+                resultado.gps_lng = (refLng === 'W' ? -1 : 1) * lng;
+            }
+        }
+
+        return resultado;
+    }
+
+    /**
+     * Origen de la foto. 'camara' solo si se eligio con el boton "Tomar foto"
+     * (input con capture) Y el archivo es reciente (< 2 min): el atributo capture
+     * es una sugerencia que algunos navegadores ignoran y abren la galeria, asi
+     * que se contrasta con la fecha de modificacion del archivo. Todo lo demas
+     * es 'galeria' (incluida una foto reciente elegida de la galeria).
+     */
+    function clasificarOrigen(porCaptura, ultimaModificacion, ahora) {
+        var edad = (ahora === undefined ? Date.now() : ahora) - Number(ultimaModificacion);
+
+        return porCaptura && isFinite(edad) && edad >= -MS_ARCHIVO_RECIENTE && edad < MS_ARCHIVO_RECIENTE ? 'camara' : 'galeria';
+    }
+
+    function leerBytesIniciales(archivo) {
+        var trozo = archivo.slice(0, BYTES_EXIF);
+
+        if (typeof trozo.arrayBuffer === 'function') {
+            return trozo.arrayBuffer();
+        }
+
+        return new Promise(function (resolver, rechazar) {
+            var lector = new FileReader();
+
+            lector.onload = function () {
+                resolver(lector.result);
+            };
+            lector.onerror = function () {
+                rechazar(lector.error);
+            };
+            lector.readAsArrayBuffer(trozo);
+        });
+    }
+
+    /**
+     * Metadatos de una foto ANTES de comprimirla: { origen, file_last_modified (ISO), exif }.
+     * Siempre resuelve (con exif {} si no se pudo leer): nunca debe bloquear el envio.
+     */
+    function metadatosDeArchivo(archivo, porCaptura, ahora) {
+        var modificado = archivo && isFinite(Number(archivo.lastModified)) && Number(archivo.lastModified) > 0
+            ? Number(archivo.lastModified)
+            : null;
+        var base = {
+            origen: clasificarOrigen(!!porCaptura, modificado === null ? NaN : modificado, ahora),
+            file_last_modified: modificado === null ? null : new Date(modificado).toISOString(),
+            exif: {}
+        };
+
+        if (!archivo || typeof archivo.slice !== 'function') {
+            return Promise.resolve(base);
+        }
+
+        return Promise.resolve().then(function () {
+            return leerBytesIniciales(archivo);
+        }).then(function (bytes) {
+            base.exif = leerExif(bytes);
+
+            return base;
+        }).catch(function () {
+            return base;
+        });
+    }
+
     /** Texto seguro para insertar en HTML: todo dato dinamico pasa por aqui. */
     function escapar(texto) {
         return String(texto === null || texto === undefined ? '' : texto)
@@ -719,6 +1028,9 @@
         destinoDe: destinoDe,
         calcularSuma: calcularSuma,
         calcularDimensiones: calcularDimensiones,
+        leerExif: leerExif,
+        clasificarOrigen: clasificarOrigen,
+        metadatosDeArchivo: metadatosDeArchivo,
         escapar: escapar,
         cola: cola,
         avisos: avisos,

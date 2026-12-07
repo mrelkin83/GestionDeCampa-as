@@ -49,7 +49,7 @@ final class PrecountValidation extends Model
     public const TIPOS_AUTENTICIDAD = [
         'QR_NO_DETECTADO', 'QR_INVALIDO', 'QR_DUPLICADO_OTRA_MESA', 'QR_CAMBIA_EN_MESA',
         'FOTO_DUPLICADA', 'FOTO_EDITADA', 'FOTO_FUERA_DE_JORNADA', 'CAPTURA_LEJOS_DEL_PUESTO',
-        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION',
+        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA',
     ];
 
     /** Todo lo que solo ve quien valida actas: lectura de IA y autenticidad. */

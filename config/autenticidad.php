@@ -35,6 +35,13 @@ return [
     /** Hora (del dia siguiente a la eleccion) hasta la que una foto se considera "de la jornada". */
     'jornada_fin_hora' => 6,
 
+    /**
+     * Horas antes del envio (o del inicio de la jornada) a partir de las que una
+     * foto se considera antigua (alerta FOTO_ANTIGUA). Se basa en la fecha del
+     * EXIF o, si no hay, en la de modificacion del archivo que declara el telefono.
+     */
+    'foto_antigua_horas' => (int) Env::get('AUTENTICIDAD_FOTO_ANTIGUA_HORAS', 12),
+
     /** Tope de huellas perceptuales que se comparan por foto. */
     'max_comparaciones' => 100000,
 ];

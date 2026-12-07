@@ -1277,7 +1277,7 @@ CREATE TABLE IF NOT EXISTS `precount_validations` (
         'EVIDENCIA_ALTERADA', 'DISCREPANCIA_IA_DUDOSA',
         'QR_NO_DETECTADO', 'QR_INVALIDO', 'QR_DUPLICADO_OTRA_MESA', 'QR_CAMBIA_EN_MESA',
         'FOTO_DUPLICADA', 'FOTO_EDITADA', 'FOTO_FUERA_DE_JORNADA', 'CAPTURA_LEJOS_DEL_PUESTO',
-        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION'
+        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA'
     ) NOT NULL,
     `severidad` ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL DEFAULT 'WARNING',
     `mensaje` TEXT NOT NULL,
@@ -1336,7 +1336,7 @@ ALTER TABLE `precount_validations` MODIFY `tipo` ENUM(
     'EVIDENCIA_ALTERADA', 'DISCREPANCIA_IA_DUDOSA',
     'QR_NO_DETECTADO', 'QR_INVALIDO', 'QR_DUPLICADO_OTRA_MESA', 'QR_CAMBIA_EN_MESA',
     'FOTO_DUPLICADA', 'FOTO_EDITADA', 'FOTO_FUERA_DE_JORNADA', 'CAPTURA_LEJOS_DEL_PUESTO',
-    'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION'
+    'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA'
 ) NOT NULL;
 
 CREATE TABLE IF NOT EXISTS `acta_autenticidad` (
@@ -1356,6 +1356,7 @@ CREATE TABLE IF NOT EXISTS `acta_autenticidad` (
     `captura_lat` DECIMAL(10, 7) NULL,
     `captura_lng` DECIMAL(10, 7) NULL,
     `distancia_puesto_m` INT NULL,
+    `metadatos_cliente` JSON NULL COMMENT 'Metadatos de la foto que declara el telefono (EXIF previo a la compresion, origen, fecha del archivo): indicio, no prueba',
     `cotejo_estado` ENUM('sin_oficial', 'coincide', 'difiere') NULL COMMENT 'Cotejo con el E-14 publicado',
     `estado` ENUM('pendiente', 'procesada', 'fallida') NOT NULL DEFAULT 'pendiente',
     `resultado` JSON NULL COMMENT 'Resumen de los chequeos y alertas generadas',

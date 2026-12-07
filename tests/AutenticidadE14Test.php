@@ -118,7 +118,7 @@ $puesto = PuestoVotacion::create([
 /** @var array<int, Mesa> $mesas */
 $mesas = [];
 
-for ($i = 1; $i <= 16; ++$i) {
+for ($i = 1; $i <= 24; ++$i) {
     $mesas[$i] = Mesa::create(['numero' => sprintf('%03d', $i), 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 300]);
 }
 
@@ -468,12 +468,161 @@ comprobar('archivo inexistente: la fila queda fallida, sin excepcion ni alertas'
 comprobar('una evidencia que no existe devuelve null', (new AutenticidadService())->procesar(999999) === null);
 
 // =====================================================================
+echo "=== 3b. Metadatos de la foto que aporta el telefono (EXIF perdido al recomprimir) ===\n";
+
+use App\Services\Autenticidad\MetadatosCliente;
+
+/** PNG de ruido determinista por n: huella perceptual distinta en cada n (los de un solo color son todos iguales). */
+$pngRuido = static function (int $n): string {
+    mt_srand($n * 7919);
+    $im = imagecreatetruecolor(64, 64);
+
+    for ($x = 0; $x < 64; ++$x) {
+        for ($y = 0; $y < 64; ++$y) {
+            imagesetpixel($im, $x, $y, imagecolorallocate($im, mt_rand(0, 255), mt_rand(0, 255), mt_rand(0, 255)));
+        }
+    }
+
+    ob_start();
+    imagepng($im);
+
+    return (string) ob_get_clean();
+};
+$aut = static fn (int $recordId): ?array => $GLOBALS['db']->selectOne('SELECT * FROM acta_autenticidad WHERE precount_record_id = ? ORDER BY id LIMIT 1', [$recordId]);
+$resultadoDe = static fn (?array $f): array => is_array($f) ? (array) json_decode((string) $f['resultado'], true) : [];
+
+// Saneamiento: lo malformado se descarta, nunca lanza.
+$sano = MetadatosCliente::sanear([
+    'origen' => 'camara', 'file_last_modified' => '2027-10-24T19:30:10.000Z', 'hack' => 'x',
+    'exif' => ['fecha' => '2027-10-24 14:30:05', 'software' => "  Snapseed\x00\x07 ", 'make' => 'Samsung', 'model' => 'SM-A515F', 'gps_lat' => 7.0888, 'gps_lng' => -70.7591, 'otro' => 1],
+]);
+comprobar('sanear: conserva solo campos conocidos y normaliza la fecha del archivo a la zona de la app', $sano !== null
+    && array_keys($sano) === ['origen', 'file_last_modified', 'exif'] && $sano['origen'] === 'camara'
+    && $sano['file_last_modified'] === '2027-10-24 14:30:10' && $sano['exif']['software'] === 'Snapseed'
+    && array_keys($sano['exif']) === ['fecha', 'software', 'make', 'model', 'gps_lat', 'gps_lng'], json_encode($sano));
+$basura = MetadatosCliente::sanear([
+    'origen' => 'luna', 'file_last_modified' => 'ayer por la tarde', 'exif' => ['fecha' => '0000:00:00 00:00:00', 'gps_lat' => 999, 'gps_lng' => 'x', 'software' => ['a']],
+]);
+comprobar('sanear: origen invalido, fechas no parseables, GPS fuera de rango y tipos raros se descartan (queda null)', $basura === null, json_encode($basura));
+comprobar('sanear: lo que no es arreglo da null y el software se corta a 100 caracteres', MetadatosCliente::sanear('texto') === null && MetadatosCliente::sanear(null) === null
+    && mb_strlen((string) MetadatosCliente::sanear(['exif' => ['software' => str_repeat('x', 500)]])['exif']['software']) === 100);
+
+// 1. Metadatos del telefono: editor + fecha fuera de la jornada (la foto es PNG, sin EXIF).
+$m1 = $subir((int) $mesas[17]->getKey(), [$dataUrl($pngRuido(31))], 'coord', ['metadatos_imagenes' => [[
+    'origen' => 'galeria', 'file_last_modified' => '2027-10-20T10:00:00-05:00',
+    'exif' => ['fecha' => '2027-10-20 10:00:00', 'software' => 'Adobe Photoshop 24.0', 'make' => 'Samsung', 'model' => 'SM-A515F'],
+]]]);
+comprobar('acta con metadatos_imagenes: 201', $m1['status'] === 201 && count($m1['evidencias']) === 1);
+$fm1 = $aut($m1['record']);
+comprobar('antes de procesar, los metadatos ya estan guardados en acta_autenticidad (pendiente)', $fm1 !== null && $fm1['estado'] === 'pendiente'
+    && str_contains((string) $fm1['metadatos_cliente'], 'Photoshop'), json_encode($fm1));
+$correr();
+$al = $alertasDe($m1['record']);
+$fm1 = $aut($m1['record']);
+comprobar('metadatos_cliente: FOTO_EDITADA (WARNING) por el software declarado', ($al['FOTO_EDITADA'] ?? '') === 'WARNING', json_encode($al));
+comprobar('metadatos_cliente: FOTO_FUERA_DE_JORNADA (WARNING) por la fecha declarada', ($al['FOTO_FUERA_DE_JORNADA'] ?? '') === 'WARNING');
+comprobar('el resultado marca la fuente "cliente" y el origen', $fm1['estado'] === 'procesada' && ($resultadoDe($fm1)['exif']['fuente'] ?? null) === 'cliente'
+    && ($resultadoDe($fm1)['exif']['origen'] ?? null) === 'galeria', (string) $fm1['resultado']);
+comprobar('exif_fecha/exif_software/exif_modelo se rellenan con lo declarado y metadatos_cliente se conserva tras procesar', $fm1['exif_software'] === 'Adobe Photoshop 24.0'
+    && $fm1['exif_fecha'] === '2027-10-20 10:00:00' && $fm1['exif_modelo'] === 'SM-A515F' && str_contains((string) $fm1['metadatos_cliente'], 'galeria'));
+comprobar('el mensaje aclara que lo declaro el telefono (indicio, no prueba)', str_contains((string) $fila(
+    'SELECT mensaje FROM precount_validations WHERE precount_record_id = ? AND tipo = ?',
+    [$m1['record'], 'FOTO_EDITADA']
+)['mensaje'], 'teléfono'));
+comprobar('solo WARNING: el acta no pasa a OBSERVADA', $estadoDe($m1['record']) === PrecountRecord::ESTADO_REPORTADA);
+
+// 2. Metadatos limpios dentro de la jornada: ninguna alerta de foto.
+$m2 = $subir((int) $mesas[18]->getKey(), [$dataUrl($pngRuido(32))], 'coord', ['metadatos_imagenes' => [[
+    'origen' => 'camara', 'exif' => ['fecha' => '2027-10-24 14:30:00', 'software' => 'A515FXXU', 'model' => 'SM-A515F'],
+]]]);
+$correr();
+$al = $alertasDe($m2['record']);
+comprobar('metadatos limpios dentro de la jornada: sin FOTO_EDITADA, FUERA_DE_JORNADA ni ANTIGUA', !isset($al['FOTO_EDITADA']) && !isset($al['FOTO_FUERA_DE_JORNADA']) && !isset($al['FOTO_ANTIGUA']), json_encode($al));
+
+// La eleccion pasa a hace 3 dias para probar la antiguedad por horas sin que la foto quede "antes de la jornada".
+$db->affectingStatement('UPDATE elections SET fecha = ? WHERE id = ?', [date('Y-m-d', time() - 3 * 86400), $eleccion->getKey()]);
+
+// 3. FOTO_ANTIGUA por la fecha del archivo (foto de galeria sin EXIF, guardada hace 20 h).
+$m3 = $subir((int) $mesas[19]->getKey(), [$dataUrl($pngRuido(33))], 'coord', ['metadatos_imagenes' => [[
+    'origen' => 'galeria', 'file_last_modified' => date('c', time() - 20 * 3600),
+]]]);
+$correr();
+$al = $alertasDe($m3['record']);
+$msg = (string) ($fila('SELECT mensaje FROM precount_validations WHERE precount_record_id = ? AND tipo = ?', [$m3['record'], 'FOTO_ANTIGUA'])['mensaje'] ?? '');
+comprobar('FOTO_ANTIGUA (WARNING): foto de galeria guardada hace 20 h (limite 12 h)', ($al['FOTO_ANTIGUA'] ?? '') === 'WARNING' && !isset($al['FOTO_EDITADA']) && str_contains($msg, 'galería'), json_encode($al) . ' ' . $msg);
+comprobar('sin fecha EXIF no hay FOTO_FUERA_DE_JORNADA (la fecha del archivo no cuenta como captura)', !isset($al['FOTO_FUERA_DE_JORNADA']));
+comprobar('FOTO_ANTIGUA es un tipo reservado: no se ve fuera de quien valida', in_array('FOTO_ANTIGUA', PrecountValidation::TIPOS_RESERVADOS, true)
+    && in_array('FOTO_ANTIGUA', PrecountValidation::TIPOS_AUTENTICIDAD, true));
+
+// 3b. El limite es configurable.
+Config::set('autenticidad.foto_antigua_horas', 48);
+$m3b = $subir((int) $mesas[20]->getKey(), [$dataUrl($pngRuido(34))], 'coord', ['metadatos_imagenes' => [[
+    'origen' => 'galeria', 'file_last_modified' => date('c', time() - 20 * 3600),
+]]]);
+$correr();
+comprobar('con el limite en 48 h, una foto de 20 h ya no es antigua', !isset($alertasDe($m3b['record'])['FOTO_ANTIGUA']));
+
+// 3c. Antes del inicio de la jornada tambien es antigua, aunque este dentro del limite de horas.
+Config::set('autenticidad.foto_antigua_horas', 1000);
+$m3c = $subir((int) $mesas[20]->getKey(), [$dataUrl($pngRuido(38))], 'coord', ['metadatos_imagenes' => [[
+    'origen' => 'galeria', 'file_last_modified' => date('c', time() - 5 * 86400),
+]]]);
+$correr();
+$msg = (string) ($fila('SELECT mensaje FROM precount_validations WHERE precount_record_id = ? AND tipo = ?', [$m3c['record'], 'FOTO_ANTIGUA'])['mensaje'] ?? '');
+comprobar('FOTO_ANTIGUA: foto de antes del inicio de la jornada aunque este dentro del limite de horas', str_contains($msg, 'inicio de la jornada'), $msg);
+Config::set('autenticidad.foto_antigua_horas', 12);
+$db->affectingStatement('UPDATE elections SET fecha = ? WHERE id = ?', ['2027-10-24', $eleccion->getKey()]);
+
+// 4. El EXIF del archivo manda sobre lo que declara el telefono.
+$conExif = $jpegConExif($pngRuido(35), [0x0110 => 'SM-A515F', 0x0131 => 'A515FXXU', 0x0132 => '2027:10:24 14:30:00']);
+$m4 = $subir((int) $mesas[21]->getKey(), [$dataUrl($conExif, 'image/jpeg')], 'coord', ['metadatos_imagenes' => [[
+    'origen' => 'camara', 'exif' => ['fecha' => '2027-10-20 10:00:00', 'software' => 'Adobe Photoshop 24.0'],
+]]]);
+$correr();
+$al = $alertasDe($m4['record']);
+$f4 = $aut($m4['record']);
+comprobar('EXIF del archivo presente: se usa y gana al telefono (sin FOTO_EDITADA ni FUERA_DE_JORNADA)', !isset($al['FOTO_EDITADA']) && !isset($al['FOTO_FUERA_DE_JORNADA'])
+    && ($resultadoDe($f4)['exif']['fuente'] ?? null) === 'exif_archivo' && $f4['exif_software'] === 'A515FXXU', json_encode($al) . ' ' . $f4['resultado']);
+
+// 5. Indice: metadatos_imagenes[i] es de imagenes_acta[i].
+$m5 = $subir((int) $mesas[22]->getKey(), [$dataUrl($pngRuido(36)), $dataUrl($pngRuido(37))], 'coord', ['metadatos_imagenes' => [
+    1 => ['exif' => ['software' => 'GIMP 2.10']],
+]]);
+$filas5 = $db->select('SELECT precount_evidence_id, metadatos_cliente FROM acta_autenticidad WHERE precount_record_id = ? ORDER BY precount_evidence_id', [$m5['record']]);
+comprobar('solo la segunda foto lleva metadatos (mismo indice que imagenes_acta)', count($filas5) === 1 && (int) $filas5[0]['precount_evidence_id'] === $m5['evidencias'][1], json_encode($filas5));
+
+// 6. Malformados: el acta NUNCA se rechaza por metadatos.
+$malformados = [
+    'cadena en vez de arreglo' => 'esto no es un arreglo',
+    'elementos que no son objetos' => ['texto', 5, null, [1, 2]],
+    'campos con tipos raros y desconocidos' => [['origen' => ['x'], 'file_last_modified' => 12345, 'exif' => 'no', 'inyeccion' => '<script>']],
+    'valores absurdos' => [['origen' => 'luna', 'file_last_modified' => str_repeat('9', 5000), 'exif' => ['fecha' => 'mañana', 'gps_lat' => 1e9, 'gps_lng' => 'N', 'software' => str_repeat('é', 5000)]]],
+];
+$k = 40;
+
+foreach ($malformados as $nombre => $meta) {
+    $r = $subir((int) $mesas[23]->getKey(), [$dataUrl($pngRuido(++$k))], 'coord', ['metadatos_imagenes' => $meta]);
+    $correr();
+    comprobar("metadatos malformados ({$nombre}): el acta se acepta (201) y la foto se procesa", $r['status'] === 201 && count($r['evidencias']) === 1
+        && ($aut($r['record'])['estado'] ?? null) === 'procesada');
+}
+
+$ultimo = $aut($r['record']);
+comprobar('de lo absurdo solo sobrevive lo valido: software cortado a 100 y sin fecha ni GPS', $ultimo !== null
+    && mb_strlen((string) $ultimo['exif_software']) === 100 && $ultimo['exif_fecha'] === null);
+$sinMeta = $subir((int) $mesas[24]->getKey(), [$dataUrl($pngRuido(60))]);
+$correr();
+comprobar('sin metadatos_imagenes todo funciona como antes (fila procesada, metadatos_cliente nulo, fuente nula)', $sinMeta['status'] === 201
+    && array_key_exists('metadatos_cliente', $aut($sinMeta['record'])) && $aut($sinMeta['record'])['metadatos_cliente'] === null
+    && array_key_exists('fuente', $resultadoDe($aut($sinMeta['record']))['exif']) && $resultadoDe($aut($sinMeta['record']))['exif']['fuente'] === null);
+
+// =====================================================================
 echo "=== 4. Las alertas de autenticidad no se exponen ===\n";
 
 $pendientes = $cuenta('precount_validations', 'resuelta = 0 AND tipo IN (' . implode(',', array_map(static fn (string $t): string => "'{$t}'", PrecountValidation::TIPOS_AUTENTICIDAD)) . ')');
 comprobar('hay alertas de autenticidad pendientes en la base (precondicion)', $pendientes > 0, (string) $pendientes);
-comprobar('TIPOS_AUTENTICIDAD son 10 y estan dentro de TIPOS_RESERVADOS, junto con los de IA',
-    count(PrecountValidation::TIPOS_AUTENTICIDAD) === 10
+comprobar('TIPOS_AUTENTICIDAD son 11 (incluye FOTO_ANTIGUA) y estan dentro de TIPOS_RESERVADOS, junto con los de IA',
+    count(PrecountValidation::TIPOS_AUTENTICIDAD) === 11 && in_array('FOTO_ANTIGUA', PrecountValidation::TIPOS_RESERVADOS, true)
     && array_diff(PrecountValidation::TIPOS_AUTENTICIDAD, PrecountValidation::TIPOS_RESERVADOS) === []
     && array_diff(PrecountValidation::TIPOS_IA, PrecountValidation::TIPOS_RESERVADOS) === []);
 $sqlSin = PrecountValidation::sqlSinIa();
