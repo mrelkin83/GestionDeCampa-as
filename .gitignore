@@ -28,6 +28,7 @@ tmp/
 /storage/cache/*
 /storage/uploads/*
 /storage/reportes/*
+/storage/importaciones/*
 !/storage/**/.gitkeep
 
 # ================== NODE.JS ==================

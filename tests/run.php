@@ -29,6 +29,7 @@ $suites = [
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
     'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
     'Importador de DIVIPOL' => __DIR__ . '/DivipolImportTest.php',
+    'DIVIPOL: mesas oficiales de Arauca 2023' => __DIR__ . '/DivipolArauca2023Test.php',
     'Semillas DANE (departamentos y municipios)' => __DIR__ . '/SemillasDaneTest.php',
     'Elecciones, cargos y candidatos' => __DIR__ . '/EleccionesTest.php',
     'Testigos: gestion, cobertura y llegada' => __DIR__ . '/TestigosTest.php',
