@@ -68,7 +68,7 @@ INTERACTIVO=0
 [[ -t 0 && -t 1 ]] && INTERACTIVO=1
 
 TMP_FILES=()
-limpiar() { local f; for f in "${TMP_FILES[@]:-}"; do [[ -n "${f}" ]] && rm -f "${f}"; done; }
+limpiar() { local f; for f in "${TMP_FILES[@]:-}"; do [[ -n "${f}" ]] && rm -f "${f}"; done; return 0; }
 trap limpiar EXIT
 
 # Pregunta un dato si hay terminal; si no, usa el valor por defecto.
@@ -267,6 +267,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, LO
       CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER, EVENT, SHOW VIEW, CREATE VIEW
       ON \`${DB_DATABASE}\`.* TO '${DB_USERNAME}'@'${HOST_USUARIO}';
 FLUSH PRIVILEGES;
+-- MySQL 8 trae el binlog activo: sin esto un usuario sin SUPER no puede crear
+-- los triggers de auditoria (ERROR 1419) ni en schema.sql ni en migraciones.
+-- El VPS es exclusivo de la plataforma, asi que se fija de forma persistente.
+SET PERSIST log_bin_trust_function_creators = 1;
 SQL
     elif [[ "${DEV}" -eq 1 ]]; then
         CNF_APP="$(crear_cnf "${DB_HOST}" "${DB_PORT}" "${DB_USERNAME}" "${DB_PASSWORD}")"

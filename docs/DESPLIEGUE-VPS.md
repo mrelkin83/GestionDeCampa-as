@@ -68,7 +68,8 @@ sudo bash scripts/setup.sh \
     --db-root-defaults=/etc/mysql/debian.cnf
 ```
 
-- Sin `--db-root-defaults` se asume que la base y el usuario ya existen y que sus datos están en `.env`.
+- Sin `--db-root-defaults` se asume que la base y el usuario ya existen y que sus datos están en `.env`. En ese caso, antes de instalar, ejecute como administrador de MySQL `SET PERSIST log_bin_trust_function_creators = 1;`: MySQL 8 trae el binlog activo y, sin ese ajuste, el usuario de la aplicación no puede crear los triggers de auditoría (`ERROR 1419`). Con `--db-root-defaults` el script lo fija solo.
+- Requisitos previos del servidor: PHP 8.3 con `pdo_mysql`, `gd`, `mbstring`, `curl`, `xml`, `zip`, `intl` (y `exif`, recomendada), cliente y servidor MySQL 8 y `composer`. Instalación probada de punta a punta en un Ubuntu 24.04 limpio (instalación, reinstalación idempotente, login por API con token y backup).
 - Si no se da `DB_PASSWORD`, se genera una aleatoria que queda solo en `.env` (permisos 640, grupo `www-data`).
 - No sobrescribe un `.env` existente salvo `--forzar` (guarda copia `.env.bak.*`). Si el `.env` existente tiene `APP_ENV` distinto de `production` o `APP_DEBUG=true`, el script **se detiene** con un error; corrija el `.env` o ejecute con `FORZAR_ENV=1` si de verdad lo desea.
 - **`APP_KEY`**: si falta o está vacía, `setup.sh` la genera (`base64:` + 32 bytes aleatorios) y la guarda en `.env`. Cifra las claves de API guardadas en Ajustes > IA. **Nunca la cambie después de instalar** (las claves ya cifradas quedarían ilegibles) y **respáldela**: `scripts/backup.sh` incluye una copia del `.env` (`env.respaldo`, permisos 600). Una `APP_KEY` existente jamás se sobrescribe.
