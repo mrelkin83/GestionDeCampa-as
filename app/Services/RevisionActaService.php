@@ -108,9 +108,11 @@ final class RevisionActaService
         $sinComparar = $principal === null ? $this->comparar($record, [], []) : $principal['comparacion'];
 
         $alertas = $db->select(
-            'SELECT `id`, `tipo`, `severidad`, `mensaje`, `resuelta`, `created_at`'
-            . ' FROM `precount_validations` WHERE `precount_record_id` = ?'
-            . " ORDER BY CASE `severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END, `id`",
+            'SELECT v.`id`, v.`tipo`, v.`severidad`, v.`mensaje`, v.`resuelta`, v.`created_at`, v.`resuelta_at`, v.`nota_resolucion`,'
+            . ' TRIM(CONCAT(COALESCE(u.`first_name`, CHAR(32)), CHAR(32), COALESCE(u.`last_name`, CHAR(32)))) AS resuelta_por_nombre'
+            . ' FROM `precount_validations` v LEFT JOIN `users` u ON u.`id` = v.`resuelta_por`'
+            . ' WHERE v.`precount_record_id` = ?'
+            . " ORDER BY CASE v.`severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END, v.`id`",
             [$recordId]
         );
 
@@ -150,6 +152,9 @@ final class RevisionActaService
                 'severidad' => $a['severidad'],
                 'mensaje' => $a['mensaje'],
                 'resuelta' => (bool) $a['resuelta'],
+                'resuelta_at' => $a['resuelta_at'],
+                'resuelta_por' => ($a['resuelta_por_nombre'] ?? '') !== '' ? $a['resuelta_por_nombre'] : null,
+                'nota_resolucion' => $a['nota_resolucion'],
             ], $alertas),
         ];
     }

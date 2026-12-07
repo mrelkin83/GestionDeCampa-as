@@ -236,9 +236,9 @@ $alerta = PrecountValidation::find((int) $alerta->getKey());
 comprobar('coordinador con nota: 200 y queda resuelta', $res->status() === 200 && $alerta->getAttribute('resuelta') === true, $res->content());
 comprobar('guarda la nota, quien y cuando', $alerta->getAttribute('nota_resolucion') === 'Se confirmo con el testigo por llamada.'
     && (int) $alerta->getAttribute('resuelta_por') === (int) $coord->getKey() && $alerta->getAttribute('resuelta_at') !== null);
-$otra = $app->handle(Request::create('POST', $ruta, [], ['nota' => 'otra vez'], $cabCoord));
+$otra = $app->handle(Request::create('POST', $ruta, [], ['nota' => 'otra vez, ya resuelta'], $cabCoord));
 comprobar('resolverla dos veces: 409', $otra->status() === 409);
-$noExiste = $app->handle(Request::create('POST', '/api/internal/preconteo/alertas/999999/resolver', [], ['nota' => 'abc'], $cabCoord));
+$noExiste = $app->handle(Request::create('POST', '/api/internal/preconteo/alertas/999999/resolver', [], ['nota' => 'abc abc abc abc'], $cabCoord));
 comprobar('alerta inexistente: 404', $noExiste->status() === 404);
 
 echo "=== 6. Estado REEMPLAZADA ===\n";

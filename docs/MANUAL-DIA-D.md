@@ -137,7 +137,9 @@ En la pantalla de revisión:
 | `ACTA_ILEGIBLE` | Advertencia | Foto mala, más del 20 % de casillas sin leer, o la IA no pudo leer | Revisión manual. Si no se lee, pide otra foto |
 | `ENMENDADURA_DETECTADA` | Advertencia | Hay tachones en el E-14 | Revisa con cuidado; posible reclamación |
 
-**[Cambia con la Fase G]** Hoy las alertas **no se pueden marcar como resueltas** y el contador del tablero solo sube. Lleva el control con el **estado del acta**: una mesa VALIDADA ya fue revisada aunque su alerta siga visible.
+**Resolver una alerta.** En `/dia-d/acta/{id}`, cada alerta abierta tiene un botón **Resolver**. Se abre un cuadro donde debes escribir una **nota obligatoria de al menos 10 caracteres** (por ejemplo: "Se confirmó con el testigo por llamada; la foto coincide con lo digitado") y guardar. La alerta queda marcada como resuelta con **quién la resolvió, cuándo y la nota**, y esa acción queda en la auditoría. Una alerta resuelta no se puede volver a resolver. Solo coordinación (permiso de validar actas) puede hacerlo. Resolver una alerta no cambia el estado del acta: valida u observa el acta aparte.
+
+**Consultar la auditoría.** Quien tiene el permiso de auditoría (administrador de campaña) ve el ítem **Auditoría** en el menú (`/auditoria`): tabla de 50 registros por página con fecha, usuario, acción, entidad e id; filtros por rango de fechas, usuario, acción y entidad; y el detalle de cada registro se despliega al hacer clic. Es **solo lectura**: nadie puede modificar ni borrar lo registrado. Las importaciones masivas (DIVIPOL y testigos) dejan una entrada al iniciar y otra al terminar, con el archivo y los conteos de creados, actualizados y errores.
 
 ### 2.6 Lectura automática con IA
 

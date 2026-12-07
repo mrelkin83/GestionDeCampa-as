@@ -551,7 +551,7 @@ final class PrecountController extends Controller
         }
 
         $datos = $this->validate($request, [
-            'nota' => 'required|string|min:3|max:1000',
+            'nota' => 'required|string|min:10|max:1000',
         ]);
 
         if ((bool) $alerta->getAttribute('resuelta')) {

@@ -40,16 +40,41 @@ $this->section('content');
 </div>
 
 <?php if ($datos['alertas'] !== []): ?>
-    <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
+    <section class="mb-4 rounded-lg border border-gray-200 bg-white p-4" data-alertas data-csrf="<?= $this->e($csrf) ?>">
         <h2 class="mb-2 text-sm font-semibold text-gray-900">Alertas del acta</h2>
-        <ul class="space-y-2">
+        <div data-alertas-mensaje class="mb-2 hidden rounded-lg border px-3 py-2 text-sm" role="status"></div>
+        <ul class="space-y-3">
             <?php foreach ($datos['alertas'] as $alerta): ?>
-                <li class="flex items-start gap-2 text-sm text-gray-700">
-                    <?= $this->include('components/badge', [
-                        'texto' => (string) $alerta['severidad'],
-                        'variante' => $alerta['severidad'] === 'CRITICAL' ? 'error' : 'aviso',
-                    ]) ?>
-                    <span><span class="font-medium"><?= $this->e($alerta['tipo']) ?></span>: <?= $this->e($alerta['mensaje']) ?></span>
+                <li class="text-sm text-gray-700" data-alerta data-url="/dia-d/alertas/<?= (int) $alerta['id'] ?>/resolver/datos">
+                    <div class="flex items-start gap-2">
+                        <?= $this->include('components/badge', [
+                            'texto' => (string) $alerta['severidad'],
+                            'variante' => $alerta['severidad'] === 'CRITICAL' ? 'error' : 'aviso',
+                        ]) ?>
+                        <span class="flex-1"><span class="font-medium"><?= $this->e($alerta['tipo']) ?></span>: <?= $this->e($alerta['mensaje']) ?></span>
+                        <?php if (!$alerta['resuelta']): ?>
+                            <button type="button" data-resolver
+                                    class="rounded border border-gray-300 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">Resolver</button>
+                        <?php endif; ?>
+                    </div>
+                    <?php if ($alerta['resuelta']): ?>
+                        <p class="ml-1 mt-1 rounded bg-green-50 px-2 py-1 text-xs text-green-800" data-resolucion>
+                            Resuelta<?= !empty($alerta['resuelta_por']) ? ' por ' . $this->e($alerta['resuelta_por']) : '' ?><?= !empty($alerta['resuelta_at']) ? ' el ' . $this->e($alerta['resuelta_at']) : '' ?>.
+                            <?php if (!empty($alerta['nota_resolucion'])): ?>Nota: <?= $this->e($alerta['nota_resolucion']) ?><?php endif; ?>
+                        </p>
+                    <?php else: ?>
+                        <form data-form-resolver class="mt-2 hidden gap-2 sm:flex sm:items-start">
+                            <div class="flex-1">
+                                <label class="sr-only" for="nota-<?= (int) $alerta['id'] ?>">Nota de resolucion</label>
+                                <textarea id="nota-<?= (int) $alerta['id'] ?>" name="nota" rows="2" minlength="10" maxlength="1000" required
+                                          placeholder="Nota obligatoria (minimo 10 caracteres)"
+                                          class="block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></textarea>
+                                <p data-error class="mt-1 hidden text-xs text-red-700"></p>
+                            </div>
+                            <button type="submit" class="rounded-lg bg-primary-600 px-3 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:opacity-50">Guardar</button>
+                            <button type="button" data-cancelar class="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">Cancelar</button>
+                        </form>
+                    <?php endif; ?>
                 </li>
             <?php endforeach; ?>
         </ul>
@@ -232,4 +257,5 @@ $this->section('content');
 
 <?php $this->section('scripts'); ?>
 <script src="<?= asset('assets/js/revision-acta.js') ?>" defer></script>
+<script src="<?= asset('assets/js/revision-alertas.js') ?>" defer></script>
 <?php $this->endSection(); ?>

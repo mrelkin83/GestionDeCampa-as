@@ -13,8 +13,11 @@ declare(strict_types=1);
  */
 
 use App\Controllers\Api\AjustesIaController;
+use App\Controllers\Api\AuditoriaController;
+use App\Controllers\Api\PrecountController;
 use App\Controllers\Web\AjustesWebController;
 use App\Controllers\Web\AnalyticsWebController;
+use App\Controllers\Web\AuditoriaWebController;
 use App\Controllers\Web\AuthWebController;
 use App\Controllers\Web\ComunicacionWebController;
 use App\Controllers\Web\CuentaWebController;
@@ -70,8 +73,19 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
         ->middleware('permission:diad.actas.validate');
     $router->post('/dia-d/acta/{id}/validar', [RevisionActaWebController::class, 'resolver'])
         ->middleware('permission:diad.actas.validate');
+    // Resolver una alerta del acta (nota obligatoria). La usa assets/js/revision-alertas.js
+    // y comparte controlador con /api/internal/preconteo/alertas/{id}/resolver.
+    $router->post('/dia-d/alertas/{id}/resolver/datos', [PrecountController::class, 'resolverAlerta'])
+        ->middleware('permission:diad.actas.validate');
     // La foto la ve quien valida o el testigo que la subio (se comprueba dentro).
     $router->get('/dia-d/evidencia/{id}/imagen', [RevisionActaWebController::class, 'imagen']);
+
+    // Auditoria (solo lectura). /auditoria/datos lo usa assets/js/auditoria.js y comparte
+    // controlador con /api/internal/auditoria.
+    $router->get('/auditoria', [AuditoriaWebController::class, 'index'])
+        ->middleware('permission:auditoria.view');
+    $router->get('/auditoria/datos', [AuditoriaController::class, 'index'])
+        ->middleware('permission:auditoria.view');
 
     // Importar DIVIPOL (puestos y mesas). Las rutas JSON las usa el JavaScript de la pagina.
     $router->get('/electoral/importar', [ImportacionDivipolWebController::class, 'pantalla'])

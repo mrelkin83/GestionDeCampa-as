@@ -22,6 +22,8 @@ final class AuditoriaController extends Controller
             'entidad' => 'nullable|string|max:60',
             'entidad_id' => 'nullable|integer',
             'user_id' => 'nullable|integer',
+            'desde' => 'nullable|date',
+            'hasta' => 'nullable|date',
         ]);
 
         $donde = [];
@@ -32,6 +34,17 @@ final class AuditoriaController extends Controller
                 $donde[] = "a.`{$campo}` = ?";
                 $bindings[] = $datos[$campo];
             }
+        }
+
+        // Rango de fechas inclusivo por dia: [desde 00:00, dia siguiente de hasta).
+        if (!empty($datos['desde'])) {
+            $donde[] = 'a.`created_at` >= ?';
+            $bindings[] = date('Y-m-d', strtotime((string) $datos['desde'])) . ' 00:00:00';
+        }
+
+        if (!empty($datos['hasta'])) {
+            $donde[] = 'a.`created_at` < ?';
+            $bindings[] = date('Y-m-d', strtotime((string) $datos['hasta'] . ' +1 day')) . ' 00:00:00';
         }
 
         $filtro = $donde === [] ? '' : ' WHERE ' . implode(' AND ', $donde);

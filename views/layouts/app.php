@@ -52,6 +52,7 @@ $menu = [
     ['titulo' => 'Importar DIVIPOL', 'icono' => 'subir', 'href' => '/electoral/importar', 'permiso' => 'electoral.importar'],
     ['titulo' => 'Elecciones', 'icono' => 'bandera', 'href' => '/electoral/elecciones', 'permiso' => 'electoral.configurar'],
     ['titulo' => 'Ajustes de IA', 'icono' => 'editar', 'href' => '/ajustes/ia', 'permiso' => 'ajustes.ia'],
+    ['titulo' => 'Auditoria', 'icono' => 'ojo', 'href' => '/auditoria', 'permiso' => 'auditoria.view'],
 ];
 
 $menu = array_values(array_filter(
