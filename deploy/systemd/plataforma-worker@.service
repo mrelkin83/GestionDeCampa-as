@@ -1,0 +1,57 @@
+# Trabajador de cola de la Plataforma Electoral (plantilla de systemd).
+#
+# La instancia (%i) es el nombre de la cola, con sufijo numerico opcional
+# para tener varios trabajadores de la misma cola (deploy/bin/worker.sh lo
+# quita):
+#
+#   plataforma-worker@mensajes.service      cola 'mensajes'
+#   plataforma-worker@default.service       cola 'default'
+#   plataforma-worker@importaciones.service cola 'importaciones'
+#   plataforma-worker@ia-1.service          cola 'ia' (trabajador 1)
+#   plataforma-worker@ia-2.service          cola 'ia' (trabajador 2)
+#
+# Instalacion (ajuste WorkingDirectory/ExecStart si la app no esta en /var/www/plataforma):
+#   cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now plataforma-worker@mensajes plataforma-worker@default plataforma-worker@importaciones
+#   systemctl enable --now plataforma-worker@ia-{1..4}        # N trabajadores de IA
+#
+# Todos a la vez:   systemctl restart 'plataforma-worker@*'
+# Logs:             journalctl -u 'plataforma-worker@*' -f
+
+[Unit]
+Description=Plataforma Electoral - trabajador de cola (%i)
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/plataforma
+ExecStart=/bin/bash /var/www/plataforma/deploy/bin/worker.sh %i
+# worker.php termina el trabajo en curso al recibir SIGTERM.
+KillSignal=SIGTERM
+TimeoutStopSec=190
+Restart=always
+RestartSec=3
+# Evita bucles de reinicio infinitos si algo esta roto de verdad.
+StartLimitIntervalSec=300
+StartLimitBurst=20
+
+# Limites de recursos: un trabajador desbocado no debe tumbar el VPS.
+MemoryMax=512M
+TasksMax=64
+LimitNOFILE=4096
+Nice=5
+
+# Endurecimiento
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/www/plataforma/storage
+# Si ACTAS_PATH apunta fuera de storage/, anada esa ruta a ReadWritePaths.
+
+[Install]
+WantedBy=multi-user.target

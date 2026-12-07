@@ -1,9 +1,22 @@
 # Plataforma Electoral - front controller en la raiz
+#
+# Este archivo solo lo usa Apache. Con nginx la misma politica esta en
+# deploy/nginx/plataforma.conf. Requiere AllowOverride All en el VirtualHost
+# (ver deploy/apache/plataforma.conf).
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
-    # Forzar HTTPS en produccion (desactivado en local por APP_ENV)
+    # --- HTTPS ---------------------------------------------------------
+    # En produccion el VirtualHost del puerto 80 ya redirige a HTTPS
+    # (deploy/apache/plataforma.conf). Si no puede hacerlo alli, descomente
+    # estas tres lineas. Estan comentadas a proposito para no romper el
+    # desarrollo local en http://localhost. Detras de un proxy inverso que
+    # termina TLS, cambie la condicion por:
+    #   RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+    #
     # RewriteCond %{HTTPS} off
+    # RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:\d+)?$
     # RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
     # Quitar barra final (salvo directorios reales)
@@ -19,27 +32,74 @@
     RewriteRule ^ index.php [L]
 </IfModule>
 
-# Bloquear acceso directo a carpetas internas del proyecto
+# ---------------------------------------------------------------------
+# Rutas que jamas deben servirse (responden 404, no 403, para no
+# confirmar que existen).
+# ---------------------------------------------------------------------
+
+# Codigo y datos internos de la aplicacion
 RedirectMatch 404 ^/(app|config|routes|views|storage|database|tests|vendor)(/|$)
-RedirectMatch 404 ^/\.env
+
+# Operacion, documentacion y herramientas
+RedirectMatch 404 ^/(scripts|docs|monitoring|deploy|node_modules|infrastructure)(/|$)
+
+# Directorios del stack anterior y de herramientas de desarrollo
+RedirectMatch 404 ^/(backend-core|backend-diad|frontend-web|app-movil-testigos|pwa-testigos|\.agents|\.claude|\.git|\.github)(/|$)
+
+# Cualquier archivo u directorio oculto (.env, .git, .htaccess...), salvo
+# .well-known, que necesitan Let's Encrypt y otros estandares.
+RedirectMatch 404 ^/\.(?!well-known(/|$))
+
+# Archivos de configuracion, respaldos y registros por extension
+RedirectMatch 404 (?i)\.(md|sql|sh|log|bak|dist|swp|yml|yaml)$
 RedirectMatch 404 ^/composer\.(json|lock)$
+RedirectMatch 404 ^/package(-lock)?\.json$
+RedirectMatch 404 ^/tailwind\.config\.cjs$
+RedirectMatch 404 ^/phpunit\.xml
+RedirectMatch 404 ^/skills-lock\.json$
+
+# El unico PHP ejecutable por web es el front controller
+RedirectMatch 404 ^/(?!index\.php$).+\.php(/|$)
 
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
     Header always set X-Frame-Options "SAMEORIGIN"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    # La PWA de testigos usa GPS y camara; el resto de capacidades se niega.
+    Header always set Permissions-Policy "geolocation=(self), camera=(self), microphone=(), payment=(), usb=()"
     Header always unset X-Powered-By
+
+    # HSTS solo cuando la peticion llego por HTTPS (en http seria ignorado
+    # y en local molestaria). Sin 'preload' a proposito: es irreversible.
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" "expr=%{HTTPS} == 'on'"
+
+    # Content-Security-Policy en modo SOLO REPORTE.
+    # Motivo: views/pages/dashboard/dia-d.php emite un <script> en linea
+    # (window.preconteoVivo) y varias vistas usan atributos style="...".
+    # Con 'unsafe-inline' la politica no rompe nada y ya impide cargar
+    # recursos de terceros; aun asi se deja en Report-Only hasta verificar en
+    # la consola del navegador que no hay violaciones. Para ponerla en
+    # vigor: cambie el nombre de la cabecera a Content-Security-Policy.
+    # Endurecimiento posterior: mover el script en linea a un atributo
+    # data-* y quitar 'unsafe-inline' de script-src.
+    # Si se activa el mapa de Google, anadir https://maps.googleapis.com y
+    # https://maps.gstatic.com a script-src, img-src y connect-src.
+    # EventSource (/api/preconteo/stream) es del mismo origen: lo cubre connect-src 'self'.
+    Header always set Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
 </IfModule>
 
 <IfModule mod_deflate.c>
     AddOutputFilterByType DEFLATE text/html text/css application/javascript application/json image/svg+xml
 </IfModule>
 
+# Los recursos de /assets/ se piden con ?v=<fecha de modificacion> (helper
+# asset()), por eso pueden cachearse un ano sin riesgo de servir versiones viejas.
 <IfModule mod_expires.c>
     ExpiresActive On
     ExpiresByType text/css "access plus 1 year"
     ExpiresByType application/javascript "access plus 1 year"
     ExpiresByType image/svg+xml "access plus 1 month"
+    ExpiresByType image/png "access plus 1 month"
 </IfModule>
 
 DirectoryIndex index.php

@@ -1,61 +1,330 @@
 #!/usr/bin/env bash
 #
-# Puesta en marcha de la plataforma.
+# Instalacion de la plataforma.
 #
-# Sustituye al script del stack anterior, que levantaba cinco
-# aplicaciones con Docker, PostgreSQL y Redis. Ahora hace falta PHP 8.2 o
-# superior y MySQL 8; nada mas.
+#   bash scripts/setup.sh                  # instalacion de PRODUCCION en un VPS
+#   bash scripts/setup.sh --dev            # desarrollo local (php -S, sin cambios de permisos)
 #
-#   bash scripts/setup.sh
+# Opciones:
+#   --forzar                   sobrescribe un .env existente (por defecto se respeta)
+#   --url=https://dominio      APP_URL (o variable APP_URL)
+#   --db-host=H --db-port=P    servidor MySQL           (DB_HOST, DB_PORT; por defecto 127.0.0.1:3306)
+#   --db-name=N --db-user=U    base y usuario de la app (DB_DATABASE, DB_USERNAME)
+#   --db-root-defaults=ARCHIVO archivo --defaults-extra-file con credenciales de un usuario
+#                              MySQL con permiso para crear bases y usuarios (MYSQL_ROOT_DEFAULTS).
+#                              Con el, el script crea la base y el usuario con permisos minimos.
+#                              En Ubuntu como root puede usarse /etc/mysql/debian.cnf.
+#   --sin-admin                no crea el super_admin al final
+#   --ayuda
 #
+# Variables de entorno equivalentes (para automatizar): APP_URL, DB_HOST, DB_PORT,
+# DB_DATABASE, DB_USERNAME, DB_PASSWORD, MYSQL_ROOT_DEFAULTS, ADMIN_NOMBRE,
+# ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_DOCUMENTO.
+#
+# La contrasena de la base de datos nunca se pasa por la linea de comandos:
+# si no la da (DB_PASSWORD), se genera una aleatoria y queda solo en .env.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+APP="$(pwd)"
 
-echo "==> Comprobando requisitos"
-command -v php >/dev/null || { echo "Falta PHP 8.2 o superior."; exit 1; }
-command -v mysql >/dev/null || echo "Aviso: no se encontro el cliente de mysql; crea la base a mano."
+DEV=0
+FORZAR=0
+SIN_ADMIN=0
+APP_URL="${APP_URL:-}"
+DB_HOST="${DB_HOST:-}"
+DB_PORT="${DB_PORT:-}"
+DB_DATABASE="${DB_DATABASE:-}"
+DB_USERNAME="${DB_USERNAME:-}"
+DB_PASSWORD="${DB_PASSWORD:-}"
+MYSQL_ROOT_DEFAULTS="${MYSQL_ROOT_DEFAULTS:-}"
 
-php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' || { echo "Se necesita PHP 8.2 o superior."; exit 1; }
+paso() { printf '\n==> %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
+aviso() { printf '    AVISO: %s\n' "$*" >&2; }
+fallar() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
-for extension in pdo_mysql mbstring json curl gd; do
-    php -m | grep -qi "^${extension}$" || echo "Aviso: falta la extension de PHP '${extension}'."
+for arg in "$@"; do
+    case "${arg}" in
+        --dev) DEV=1 ;;
+        --forzar) FORZAR=1 ;;
+        --sin-admin) SIN_ADMIN=1 ;;
+        --url=*) APP_URL="${arg#*=}" ;;
+        --db-host=*) DB_HOST="${arg#*=}" ;;
+        --db-port=*) DB_PORT="${arg#*=}" ;;
+        --db-name=*) DB_DATABASE="${arg#*=}" ;;
+        --db-user=*) DB_USERNAME="${arg#*=}" ;;
+        --db-root-defaults=*) MYSQL_ROOT_DEFAULTS="${arg#*=}" ;;
+        --ayuda|-h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) fallar "Opcion desconocida: ${arg} (use --ayuda)" ;;
+    esac
 done
 
-echo "==> Configuracion"
-if [ ! -f .env ]; then
-    cp .env.example .env
-    echo "    .env creado desde el ejemplo: ajusta las credenciales de MySQL."
+INTERACTIVO=0
+[[ -t 0 && -t 1 ]] && INTERACTIVO=1
+
+TMP_FILES=()
+limpiar() { local f; for f in "${TMP_FILES[@]:-}"; do [[ -n "${f}" ]] && rm -f "${f}"; done; }
+trap limpiar EXIT
+
+# Pregunta un dato si hay terminal; si no, usa el valor por defecto.
+# uso: preguntar VARIABLE "Texto" "valor por defecto"
+preguntar() {
+    local var="$1" texto="$2" defecto="${3:-}" actual
+    actual="${!var:-}"
+    if [[ -n "${actual}" ]]; then return 0; fi
+    if [[ "${INTERACTIVO}" -eq 1 ]]; then
+        read -r -p "    ${texto}${defecto:+ [${defecto}]}: " actual
+    fi
+    printf -v "${var}" '%s' "${actual:-${defecto}}"
+}
+
+# Escribe CLAVE=valor en .env (reemplaza la linea o la anade). El valor
+# viaja por entorno para que simbolos como \ o & no se interpreten.
+fijar_env() {
+    local clave="$1" valor="$2" tmp
+    tmp="$(mktemp)"
+    TMP_FILES+=("${tmp}")
+    CLAVE="${clave}" VALOR="${valor}" awk '
+        BEGIN { k = ENVIRON["CLAVE"]; v = ENVIRON["VALOR"]; hecho = 0 }
+        index($0, k "=") == 1 { print k "=" v; hecho = 1; next }
+        { print }
+        END { if (!hecho) print k "=" v }
+    ' .env > "${tmp}"
+    cat "${tmp}" > .env
+}
+
+leer_env() {
+    local valor
+    valor="$(grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true)"
+    valor="${valor%$'\r'}"
+    if [[ "${valor}" =~ ^\"(.*)\"$ || "${valor}" =~ ^\'(.*)\'$ ]]; then valor="${BASH_REMATCH[1]}"; fi
+    printf '%s' "${valor}"
+}
+
+aleatorio() {
+    if command -v openssl >/dev/null 2>&1; then openssl rand -hex 16
+    else head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
+}
+
+# Crea un archivo de credenciales (600) para pasar usuario y clave al cliente
+# mysql sin exponerlos en `ps`.
+crear_cnf() {
+    local f; f="$(mktemp)"
+    TMP_FILES+=("${f}")
+    chmod 600 "${f}"
+    {
+        echo "[client]"
+        echo "host=\"$1\""
+        echo "port=$2"
+        echo "user=\"$3\""
+        echo "password=\"$4\""
+    } > "${f}"
+    printf '%s' "${f}"
+}
+
+# ---------------------------------------------------------------------
+paso "Comprobando requisitos"
+command -v php >/dev/null || fallar "Falta PHP 8.2 o superior."
+php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' || fallar "Se necesita PHP 8.2 o superior (hay $(php -r 'echo PHP_VERSION;'))."
+info "PHP $(php -r 'echo PHP_VERSION;')"
+
+FALTAN=()
+for ext in pdo_mysql mbstring json curl gd; do
+    php -m | grep -qix "${ext}" || FALTAN+=("${ext}")
+done
+if [[ "${#FALTAN[@]}" -gt 0 ]]; then
+    if [[ "${DEV}" -eq 1 ]]; then
+        aviso "faltan extensiones de PHP: ${FALTAN[*]}"
+    else
+        fallar "Faltan extensiones de PHP: ${FALTAN[*]}  (Ubuntu: apt install php8.3-mysql php8.3-mbstring php8.3-curl php8.3-gd php8.3-xml php8.3-zip)"
+    fi
+fi
+php -m | grep -qix exif || aviso "falta la extension 'exif' (recomendada: corrige la orientacion de las fotos de actas; apt install php8.3-exif / php-common)."
+
+HAY_MYSQL=1
+command -v mysql >/dev/null || HAY_MYSQL=0
+if [[ "${HAY_MYSQL}" -eq 0 ]]; then
+    [[ "${DEV}" -eq 1 ]] && aviso "no se encontro el cliente mysql; cree la base a mano." \
+        || fallar "Falta el cliente de MySQL (apt install mysql-client)."
 fi
 
-echo "==> Base de datos"
-DB_NAME="$(grep -E '^DB_DATABASE=' .env | cut -d= -f2-)"
-DB_USER="$(grep -E '^DB_USERNAME=' .env | cut -d= -f2-)"
-
-if command -v mysql >/dev/null; then
-    mysql -u "${DB_USER}" -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-    mysql -u "${DB_USER}" "${DB_NAME}" < database/schema.sql
-    mysql -u "${DB_USER}" "${DB_NAME}" < database/seeds/01_roles_permissions.sql
-    echo "    Esquema y semillas aplicados."
+HAY_COMPOSER=1
+command -v composer >/dev/null || HAY_COMPOSER=0
+if [[ "${HAY_COMPOSER}" -eq 0 && "${DEV}" -eq 0 ]]; then
+    fallar "Falta composer (necesario para los reportes PDF y Excel)."
 fi
 
-echo "==> Dependencias de PHP (dompdf y PhpSpreadsheet, para los reportes)"
-if command -v composer >/dev/null; then
-    composer install --no-dev --no-interaction
+# ---------------------------------------------------------------------
+paso "Configuracion (.env)"
+if [[ -f .env && "${FORZAR}" -eq 0 ]]; then
+    info ".env ya existe: se respeta (use --forzar para regenerarlo)."
 else
-    echo "    Composer no esta instalado. La aplicacion arranca igual;"
-    echo "    sin vendor/ solo dejan de funcionar los reportes en PDF y Excel."
+    [[ -f .env.example ]] || fallar "No se encontro .env.example."
+    [[ -f .env && "${FORZAR}" -eq 1 ]] && { cp .env ".env.bak.$(date +%s)"; info "Copia del .env anterior guardada como .env.bak.*"; }
+    cp .env.example .env
+
+    if [[ "${DEV}" -eq 1 ]]; then
+        info ".env creado desde el ejemplo (modo desarrollo): ajuste las credenciales de MySQL."
+    else
+        preguntar APP_URL "URL publica de la aplicacion (https://...)" ""
+        [[ "${APP_URL}" =~ ^https?://[^[:space:]]+$ ]] || fallar "APP_URL no es valida (ejemplo: https://campana.ejemplo.com). Use --url=..."
+        preguntar DB_HOST "Servidor MySQL" "127.0.0.1"
+        preguntar DB_PORT "Puerto MySQL" "3306"
+        preguntar DB_DATABASE "Nombre de la base de datos" "plataforma"
+        preguntar DB_USERNAME "Usuario de la base de datos" "plataforma"
+        [[ -n "${DB_PASSWORD}" ]] || { DB_PASSWORD="$(aleatorio)"; info "Contrasena de base de datos generada (queda solo en .env)."; }
+
+        [[ "${DB_DATABASE}" =~ ^[A-Za-z0-9_]+$ ]] || fallar "DB_DATABASE solo admite letras, numeros y guion bajo."
+        [[ "${DB_USERNAME}" =~ ^[A-Za-z0-9_]+$ ]] || fallar "DB_USERNAME solo admite letras, numeros y guion bajo."
+        [[ "${DB_PORT}" =~ ^[0-9]+$ ]] || fallar "DB_PORT debe ser numerico."
+        # Estos caracteres romperian el .env o el SQL de creacion del usuario.
+        case "${DB_PASSWORD}" in
+            *\"*|*\'*|*\\*|*\$*|*\`*|*$'\n'*) fallar "DB_PASSWORD no puede contener comillas, barra invertida, \$ ni saltos de linea." ;;
+        esac
+
+        fijar_env APP_ENV production
+        fijar_env APP_DEBUG false
+        fijar_env APP_URL "${APP_URL}"
+        fijar_env DB_HOST "${DB_HOST}"
+        fijar_env DB_PORT "${DB_PORT}"
+        fijar_env DB_DATABASE "${DB_DATABASE}"
+        fijar_env DB_USERNAME "${DB_USERNAME}"
+        fijar_env DB_PASSWORD "\"${DB_PASSWORD}\""
+        info ".env creado con APP_ENV=production y APP_DEBUG=false."
+    fi
 fi
 
-echo "==> Permisos de escritura"
-mkdir -p storage/{logs,cache,uploads,reportes}
-chmod -R 775 storage 2>/dev/null || true
+# Permisos del .env: solo el propietario y el grupo del servidor web.
+chmod 640 .env 2>/dev/null || true
+if [[ "${DEV}" -eq 0 && "$(id -u)" -eq 0 ]] && id www-data >/dev/null 2>&1; then
+    chown root:www-data .env
+fi
 
-echo
-echo "Listo. Para levantar el servidor de desarrollo:"
-echo "    php -S localhost:8000"
-echo
-echo "Y en otra terminal, el proceso trabajador de la cola:"
-echo "    php scripts/worker.php"
-echo
-echo "Si vas a editar las vistas, recompila el CSS con:  npm install && npm run css"
+# A partir de aqui se usan SIEMPRE los valores del .env (existente o nuevo).
+DB_HOST="$(leer_env DB_HOST)"; DB_HOST="${DB_HOST:-127.0.0.1}"
+DB_PORT="$(leer_env DB_PORT)"; DB_PORT="${DB_PORT:-3306}"
+DB_DATABASE="$(leer_env DB_DATABASE)"
+DB_USERNAME="$(leer_env DB_USERNAME)"
+DB_PASSWORD="$(leer_env DB_PASSWORD)"
+[[ -n "${DB_DATABASE}" && -n "${DB_USERNAME}" ]] || fallar "DB_DATABASE o DB_USERNAME estan vacios en .env."
+
+# ---------------------------------------------------------------------
+paso "Dependencias de PHP"
+if [[ "${HAY_COMPOSER}" -eq 1 ]]; then
+    if [[ "${DEV}" -eq 1 ]]; then
+        composer install --no-dev --no-interaction
+    else
+        composer install --no-dev --optimize-autoloader --no-interaction
+    fi
+else
+    info "Composer no esta instalado. La aplicacion arranca igual; sin vendor/"
+    info "solo dejan de funcionar los reportes en PDF y Excel."
+fi
+
+# ---------------------------------------------------------------------
+paso "Base de datos"
+if [[ "${HAY_MYSQL}" -eq 0 ]]; then
+    info "Sin cliente mysql: se omite la creacion de la base de datos."
+else
+    if [[ -n "${MYSQL_ROOT_DEFAULTS}" ]]; then
+        [[ -r "${MYSQL_ROOT_DEFAULTS}" ]] || fallar "No se puede leer ${MYSQL_ROOT_DEFAULTS}."
+        [[ "${DB_PASSWORD}" != *\'* && "${DB_PASSWORD}" != *\\* ]] || fallar "DB_PASSWORD contiene caracteres no admitidos."
+        case "${DB_HOST}" in
+            127.0.0.1|localhost|::1) HOST_USUARIO="localhost" ;;
+            *) HOST_USUARIO="${DB_USER_HOST:-%}" ;;
+        esac
+        info "Creando base '${DB_DATABASE}' y usuario '${DB_USERNAME}'@'${HOST_USUARIO}' con permisos minimos"
+        # El SQL viaja por stdin: la contrasena no aparece en `ps`.
+        mysql --defaults-extra-file="${MYSQL_ROOT_DEFAULTS}" <<SQL
+CREATE DATABASE IF NOT EXISTS \`${DB_DATABASE}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS '${DB_USERNAME}'@'${HOST_USUARIO}' IDENTIFIED BY '${DB_PASSWORD}';
+ALTER USER '${DB_USERNAME}'@'${HOST_USUARIO}' IDENTIFIED BY '${DB_PASSWORD}';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, LOCK TABLES,
+      CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER, EVENT, SHOW VIEW, CREATE VIEW
+      ON \`${DB_DATABASE}\`.* TO '${DB_USERNAME}'@'${HOST_USUARIO}';
+FLUSH PRIVILEGES;
+SQL
+    elif [[ "${DEV}" -eq 1 ]]; then
+        CNF_APP="$(crear_cnf "${DB_HOST}" "${DB_PORT}" "${DB_USERNAME}" "${DB_PASSWORD}")"
+        mysql --defaults-extra-file="${CNF_APP}" -e "CREATE DATABASE IF NOT EXISTS \`${DB_DATABASE}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+    else
+        info "Sin --db-root-defaults: se asume que la base y el usuario ya existen."
+    fi
+
+    CNF_APP="$(crear_cnf "${DB_HOST}" "${DB_PORT}" "${DB_USERNAME}" "${DB_PASSWORD}")"
+    mysql --defaults-extra-file="${CNF_APP}" "${DB_DATABASE}" -e "SELECT 1" >/dev/null 2>&1 \
+        || fallar "No se pudo conectar a MySQL con las credenciales de .env (${DB_USERNAME}@${DB_HOST}:${DB_PORT}/${DB_DATABASE})."
+
+    TABLAS="$(mysql --defaults-extra-file="${CNF_APP}" -N -B "${DB_DATABASE}" -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")"
+    if [[ "${TABLAS}" -eq 0 ]]; then
+        info "Base vacia: cargando schema.sql y semillas"
+        mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < database/schema.sql
+        for semilla in database/seeds/*.sql; do
+            mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < "${semilla}"
+        done
+        info "Esquema y semillas aplicados."
+    else
+        info "La base ya tiene ${TABLAS} tablas: no se carga schema.sql ni las semillas."
+    fi
+
+    # schema.sql ya trae el contenido de las migraciones, pero no las deja
+    # registradas en schema_migrations. Las migraciones son idempotentes
+    # (IF NOT EXISTS, MODIFY, guardas JSON_CONTAINS...), asi que migrar.php
+    # las repasa una vez sin efecto y las registra.
+    paso "Migraciones"
+    php scripts/migrar.php
+fi
+
+# ---------------------------------------------------------------------
+paso "Directorios y permisos de storage/"
+mkdir -p storage/logs storage/cache/throttle storage/uploads/actas storage/reportes
+if [[ "${DEV}" -eq 1 ]]; then
+    chmod -R 775 storage 2>/dev/null || true
+elif [[ "$(id -u)" -eq 0 ]] && id www-data >/dev/null 2>&1; then
+    chown -R www-data:www-data storage
+    find storage -type d -exec chmod 2775 {} +
+    find storage -type f -exec chmod 664 {} +
+    info "storage/ pertenece a www-data."
+else
+    chmod -R ug+rwX storage 2>/dev/null || true
+    aviso "no se ejecuto como root: ajuste a mano  chown -R www-data:www-data storage"
+fi
+
+# ---------------------------------------------------------------------
+if [[ "${SIN_ADMIN}" -eq 0 && "${HAY_MYSQL}" -eq 1 ]]; then
+    paso "Usuario administrador (super_admin)"
+    if [[ "${INTERACTIVO}" -eq 1 || ( -n "${ADMIN_EMAIL:-}" && -n "${ADMIN_PASSWORD:-}" ) ]]; then
+        php scripts/crear-admin.php
+    else
+        info "Sin terminal ni ADMIN_EMAIL/ADMIN_PASSWORD: ejecute despues  php scripts/crear-admin.php"
+    fi
+fi
+
+# ---------------------------------------------------------------------
+if [[ "${DEV}" -eq 1 ]]; then
+    cat <<EOF
+
+Listo (modo desarrollo). Para levantar el servidor:
+    php -S localhost:8000
+Y en otra terminal, el trabajador de la cola:
+    php scripts/worker.php
+Si edita las vistas, recompile el CSS con:  npm install && npm run css
+EOF
+else
+    cat <<EOF
+
+Instalacion terminada en ${APP}
+
+Siguientes pasos (guia completa: docs/DESPLIEGUE-VPS.md):
+  1. Servidor web: nginx  (deploy/nginx/plataforma.conf)  o  Apache (deploy/apache/plataforma.conf)
+  2. PHP-FPM:      deploy/php-fpm/plataforma.conf y deploy/php-fpm/opcache.ini
+  3. HTTPS:        certbot certonly --webroot -w /var/www/certbot -d SU.DOMINIO
+  4. Trabajadores: cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
+                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@ia-1
+  5. Cron:         cp deploy/cron/plataforma /etc/cron.d/plataforma
+  6. Logrotate:    cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
+  7. Backups:      bash scripts/backup.sh   (compruebe una restauracion de prueba)
+  8. Verifique:    curl -fsS ${APP_URL:-https://SU.DOMINIO}/api/health
+EOF
+fi

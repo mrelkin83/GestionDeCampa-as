@@ -1,0 +1,76 @@
+name: PHP
+
+on:
+  push:
+    branches: [main, develop, migracion-php-mvc]
+  pull_request:
+
+jobs:
+  pruebas:
+    name: Sintaxis y pruebas (PHP 8.3, MySQL 8)
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: gestion_campanas_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      # Las pruebas usan la conexion 'testing' de config/database.php.
+      DB_CONNECTION: testing
+      DB_TEST_HOST: 127.0.0.1
+      DB_TEST_PORT: 3306
+      DB_TEST_DATABASE: gestion_campanas_test
+      DB_TEST_USERNAME: root
+      DB_TEST_PASSWORD: root
+      APP_ENV: testing
+      MYSQL_PWD: root
+
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Preparar PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, mbstring, curl, gd, exif, zip, xml
+          coverage: none
+          tools: composer:v2
+
+      - name: Instalar dependencias
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Revisar sintaxis (php -l)
+        run: |
+          fallos=0
+          while IFS= read -r archivo; do
+            php -l "$archivo" > /dev/null || fallos=1
+          done < <(find app scripts config routes tests views index.php -name '*.php')
+          exit $fallos
+
+      - name: Cargar esquema y semillas
+        run: |
+          mysql -h 127.0.0.1 -u root gestion_campanas_test < database/schema.sql
+          for semilla in database/seeds/*.sql; do
+            mysql -h 127.0.0.1 -u root gestion_campanas_test < "$semilla"
+          done
+
+      - name: Aplicar migraciones
+        run: php scripts/migrar.php
+
+      - name: Revisar scripts de shell
+        run: |
+          for f in scripts/*.sh deploy/bin/*.sh; do bash -n "$f"; done
+
+      - name: Ejecutar pruebas
+        run: php tests/run.php

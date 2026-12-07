@@ -9,11 +9,18 @@ declare(strict_types=1);
  *   php scripts/worker.php --cola=default       # otra cola
  *   php scripts/worker.php --una-pasada         # un lote y termina (cron)
  *   php scripts/worker.php --lote=50            # trabajos por pasada
+ *   php scripts/worker.php --cola=ia            # lectura de E-14 con IA (varios procesos)
  *
  * Sustituye al demonio de colas de Laravel y al de bull. En un hosting
  * sin procesos persistentes, '--una-pasada' desde cron cada minuto da el
  * mismo resultado con un minuto de latencia.
  */
+
+// Solo por consola: nunca debe poder ejecutarse desde el servidor web.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
 
 $base = dirname(__DIR__);
 

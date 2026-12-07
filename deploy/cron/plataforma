@@ -1,0 +1,28 @@
+# Tareas programadas de la Plataforma Electoral.
+# Instalacion:  cp deploy/cron/plataforma /etc/cron.d/plataforma
+#               chmod 644 /etc/cron.d/plataforma
+# (los archivos de /etc/cron.d llevan el usuario en la sexta columna; no
+# deben ser escribibles por nadie mas que root). Ajuste APP si no usa
+# /var/www/plataforma.
+
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APP=/var/www/plataforma
+# MAILTO=admin@ejemplo.com    # cron envia aqui la salida de los fallos
+
+# Backup diario de la base de datos y de las fotos de actas, 03:30.
+# Destino y retencion se configuran con variables de entorno
+# (BACKUP_DIR, RETENCION_DIAS, ACTAS_PATH, RSYNC_DESTINO); ver scripts/backup.sh.
+# Corre como root para poder leer .env y escribir en /var/backups.
+30 3 * * * root /bin/bash $APP/scripts/backup.sh >> /var/log/plataforma-backup.log 2>&1
+
+# Limpieza del contador de intentos (throttle): archivos de mas de 1 dia.
+15 * * * * www-data find $APP/storage/cache/throttle -type f -mtime +1 -delete 2>/dev/null
+
+# Reportes PDF/Excel generados hace mas de 30 dias (se regeneran al pedirlos).
+# Descomente si el disco es limitado.
+#45 3 * * * www-data find $APP/storage/reportes -type f -mtime +30 -delete 2>/dev/null
+
+# Respaldo del trabajador de cola si no se usa systemd: una pasada por minuto.
+# NO lo active junto con los servicios plataforma-worker@*.
+#* * * * * www-data php $APP/scripts/worker.php --una-pasada >> /dev/null 2>&1

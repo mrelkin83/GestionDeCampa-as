@@ -19,6 +19,12 @@ declare(strict_types=1);
  * y no se registra; al corregirla se vuelve a ejecutar completa.
  */
 
+// Solo por consola: nunca debe poder ejecutarse desde el servidor web.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 $base = dirname(__DIR__);
 
 require $base . '/app/Core/Autoloader.php';

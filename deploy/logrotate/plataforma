@@ -1,0 +1,28 @@
+# Rotacion de los registros de la aplicacion.
+# Instalacion:  cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
+#
+# La aplicacion ya escribe un archivo por dia (app-AAAA-MM-DD.log); logrotate
+# comprime los antiguos y borra los de mas de 30 dias. copytruncate evita
+# tener que avisar a PHP-FPM de que reabra el archivo.
+/var/www/plataforma/storage/logs/*.log {
+    daily
+    rotate 30
+    maxage 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    dateext
+    create 0640 www-data www-data
+}
+
+/var/log/plataforma-backup.log /var/log/php8.3-fpm-plataforma.log /var/log/php8.3-fpm-plataforma-slow.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
