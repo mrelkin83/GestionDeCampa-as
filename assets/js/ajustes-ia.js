@@ -39,7 +39,8 @@
 
     var ESTILOS = {
         exito: 'border-green-200 bg-green-50 text-green-800',
-        error: 'border-red-200 bg-red-50 text-red-800'
+        error: 'border-red-200 bg-red-50 text-red-800',
+        aviso: 'border-amber-200 bg-amber-50 text-amber-800'
     };
 
     function avisar(tipo, texto) {
@@ -318,7 +319,13 @@
 
                 return pedir(url, 'GET').then(function (estado) {
                     aplicarEstado(estado.cuerpo.data, id);
-                    avisar('exito', creando ? 'Proveedor creado.' : 'Proveedor guardado.');
+                    var aviso = r.cuerpo.data.aviso;
+
+                    if (typeof aviso === 'string' && aviso !== '') {
+                        avisar('aviso', 'Proveedor guardado. ' + aviso);
+                    } else {
+                        avisar('exito', creando ? 'Proveedor creado.' : 'Proveedor guardado.');
+                    }
                 });
             });
         });

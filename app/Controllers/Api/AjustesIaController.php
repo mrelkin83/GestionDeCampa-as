@@ -70,7 +70,13 @@ final class AjustesIaController extends Controller
             Auditoria::registrar('ia.proveedor.actualizar', 'ia_proveedor', $id, ['campos' => $cambios]);
         }
 
-        return $this->success(['proveedor' => $this->proveedores->obtenerPublico($id)], 'Proveedor actualizado.');
+        $datosRespuesta = ['proveedor' => $this->proveedores->obtenerPublico($id)];
+
+        if (in_array(ProveedorIaService::CAMBIO_CLAVE_BORRADA_POR_URL, $cambios, true)) {
+            $datosRespuesta['aviso'] = ProveedorIaService::AVISO_URL_CAMBIO;
+        }
+
+        return $this->success($datosRespuesta, 'Proveedor actualizado.');
     }
 
     public function activar(Request $request, string $id): Response

@@ -30,13 +30,16 @@ use App\Core\Session;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\E14\ClaudeLectorE14;
+use App\Services\E14\LectorE14Exception;
 use App\Services\E14\LecturaActaService;
+use App\Services\E14\TransporteSinRedirecciones;
 use App\Services\ProveedorIaException;
 use App\Services\ProveedorIaService;
 
 $app = App::boot($base);
 $db = Database::connection();
 Config::set('app.env', 'local');
+$APP_KEY_REAL = (string) Config::get('app.key', '');
 
 $pasa = 0;
 $falla = 0;
@@ -358,7 +361,7 @@ comprobar('un proveedor desactivado se ignora (vuelve al .env)', $cfg['base_url'
 comprobar('activar un proveedor desactivado se rechaza', falla(static fn () => $servicio->activar($GLOBALS['ID_ANTHROPIC'])) !== null);
 $servicio->actualizar($ID_ANTHROPIC, ['activo' => true]);
 
-Config::set('app.key', 'una-llave-nueva-que-no-descifra');
+Config::set('app.key', 'una-llave-nueva-que-no-descifra-nada');
 $servicio->activar($ID_ONE);
 $cfg = $servicio->configuracion();
 comprobar('si APP_KEY cambio la clave queda vacia (no revienta) y se avisa al listar', $cfg['api_key'] === '');
@@ -614,6 +617,186 @@ comprobar('admin_campana tiene ajustes.ia', in_array('ajustes.ia', (array) $rol-
 comprobar('coordinador y testigo no lo tienen', !in_array('ajustes.ia', (array) Role::where('name', 'coordinador')->first()->getAttribute('permissions'), true)
     && !in_array('ajustes.ia', (array) Role::where('name', 'testigo')->first()->getAttribute('permissions'), true));
 comprobar('existe la fila del permiso', (int) $db->selectOne("SELECT COUNT(*) AS n FROM `permissions` WHERE `name` = 'ajustes.ia'")['n'] === 1);
+
+// =====================================================================
+echo "=== 11. Endurecimiento (revision de seguridad del commit 4b2e7af) ===\n";
+
+// --- Punto 1: el lector no sigue redirecciones -----------------------------
+$dnsVivo = ['otro.example.com' => ['93.184.216.34'], 'rebind.example.com' => ['93.184.216.34'], 'malo.example.com' => ['10.0.0.5'],
+    'api.anthropic.com' => ['160.79.104.10'], 'api.oneprovider.dev' => ['104.18.20.20']];
+$resolvedorVivo = static function (string $host) use (&$dnsVivo): array {
+    return $dnsVivo[$host] ?? [];
+};
+ProveedorIaService::forzarRed($transporte, $resolvedorVivo);
+
+$redirector = new class () implements Psr\Http\Client\ClientInterface {
+    public int $llamadas = 0;
+
+    public function sendRequest(Psr\Http\Message\RequestInterface $request): Psr\Http\Message\ResponseInterface
+    {
+        ++$this->llamadas;
+
+        return new GuzzleHttp\Psr7\Response(302, ['Location' => 'https://169.254.169.254/latest/meta-data']);
+    }
+};
+$excRedir = null;
+
+try {
+    (new ClaudeLectorE14(['transporter' => $redirector, 'api_key' => 'sk-ant-falsa-12345', 'base_url' => 'https://otro.example.com']))->leer($png, 'image/png', $contexto);
+} catch (LectorE14Exception $e) {
+    $excRedir = $e;
+}
+
+comprobar('P1: un 302 del proveedor no se sigue (una sola peticion, nunca llega al destino de la redireccion)', $redirector->llamadas === 1 && $excRedir !== null, (string) $redirector->llamadas);
+comprobar('P1: y es un error definitivo (no se reintenta)', $excRedir !== null && $excRedir->reintentable === false && str_contains($excRedir->getMessage(), 'redireccion'), (string) $excRedir?->getMessage());
+
+$reflexion = new ReflectionMethod(ClaudeLectorE14::class, 'cliente');
+$lectorGuzzle = new ClaudeLectorE14(['api_key' => 'sk-ant-falsa-12345', 'base_url' => 'https://otro.example.com/']);
+$clienteGuzzle = $reflexion->invoke($lectorGuzzle);
+$opcionesSdk = (new ReflectionProperty(Anthropic\Core\BaseClient::class, 'options'))->getValue($clienteGuzzle);
+$envoltorio = $opcionesSdk->transporter;
+$guzzle = (new ReflectionProperty($envoltorio, 'interno'))->getValue($envoltorio);
+$curlOpts = (array) $guzzle->getConfig('curl');
+comprobar('P1: el transporte del lector es un decorador sin redirecciones sobre Guzzle', $envoltorio instanceof TransporteSinRedirecciones && $guzzle instanceof GuzzleHttp\Client);
+comprobar('P1: Guzzle con allow_redirects false', $guzzle->getConfig('allow_redirects') === false);
+comprobar('P1/P3: IP validada fijada con CURLOPT_RESOLVE', ($curlOpts[CURLOPT_RESOLVE] ?? []) === ['otro.example.com:443:93.184.216.34'], json_encode($curlOpts));
+comprobar('P4: CURLOPT_NOPROXY = * junto al RESOLVE (lector)', ($curlOpts[CURLOPT_NOPROXY] ?? null) === '*');
+$curlServicio = ProveedorIaService::opcionesCurl('https://api.oneprovider.dev', ['104.18.20.20']);
+comprobar('P4: el servicio usa las mismas opciones (RESOLVE + NOPROXY)', ($curlServicio[CURLOPT_RESOLVE] ?? []) === ['api.oneprovider.dev:443:104.18.20.20'] && ($curlServicio[CURLOPT_NOPROXY] ?? null) === '*');
+$fuenteServicio = (string) file_get_contents(dirname(__DIR__) . '/app/Services/ProveedorIaService.php');
+comprobar('P4: sin ext-curl falla cerrado (excepcion, no se omite el RESOLVE)', str_contains($fuenteServicio, "!extension_loaded('curl')") && str_contains($fuenteServicio, 'no se envia la peticion')
+    && !str_contains($fuenteServicio, "&& extension_loaded('curl')"));
+
+// --- Punto 3: revalidacion en cada llamada (DNS rebinding) -----------------
+$mock->peticiones = [];
+$rebind = new ClaudeLectorE14(['transporter' => $mock, 'api_key' => 'sk-ant-falsa-12345', 'base_url' => 'https://rebind.example.com']);
+$rebind->leer($png, 'image/png', $contexto);
+comprobar('P3: con DNS publico el lector llama normalmente', count($mock->peticiones) === 1);
+$dnsVivo['rebind.example.com'] = ['10.0.0.5'];
+$excRebind = null;
+
+try {
+    $rebind->leer($png, 'image/png', $contexto);
+} catch (LectorE14Exception $e) {
+    $excRebind = $e;
+}
+
+comprobar('P3: si el DNS pasa a una IP interna, el lector de larga vida lo rechaza sin llamar (no transitorio, mensaje claro)', $excRebind !== null && $excRebind->reintentable === false
+    && count($mock->peticiones) === 1 && str_contains($excRebind->getMessage(), 'URL base'), (string) $excRebind?->getMessage());
+$excMalo = null;
+
+try {
+    (new ClaudeLectorE14(['transporter' => $mock, 'api_key' => 'sk-ant-falsa-12345', 'base_url' => 'https://malo.example.com']))->leer($png, 'image/png', $contexto);
+} catch (LectorE14Exception $e) {
+    $excMalo = $e;
+}
+
+comprobar('P3: una base_url de la BD que resuelve a IP privada se rechaza al ejecutar', $excMalo !== null && $excMalo->reintentable === false && count($mock->peticiones) === 1);
+
+// --- Punto 2: cambio de origen sin clave nueva borra la clave --------------
+$idCambio = (int) ($llamar('POST', $B . '/proveedores', $cabAdmin, ['nombre' => 'Cambio de URL', 'formato' => 'anthropic', 'base_url' => 'https://otro.example.com', 'api_key' => $CLAVE])->decoded()['data']['proveedor']['id'] ?? 0);
+$clave_de = static fn (int $id): ?string => $GLOBALS['db']->selectOne('SELECT `api_key_cifrada` AS c FROM `ia_proveedores` WHERE `id` = ?', [$id])['c'];
+comprobar('P2: el proveedor de prueba nace con clave', $idCambio > 0 && $clave_de($idCambio) !== null);
+
+$soloRuta = $llamar('PUT', $B . "/proveedores/{$idCambio}", $cabAdmin, ['base_url' => 'https://otro.example.com/v2']);
+comprobar('P2: cambiar solo la ruta (mismo origen) conserva la clave y no avisa', $soloRuta->status() === 200 && $clave_de($idCambio) !== null && !isset($soloRuta->decoded()['data']['aviso']), $soloRuta->content());
+
+$cambioHost = $llamar('PUT', $B . "/proveedores/{$idCambio}", $cabAdmin, ['base_url' => 'https://api.oneprovider.dev']);
+$fila = $db->selectOne('SELECT `api_key_cifrada` AS c, `api_key_ultimos4` AS u FROM `ia_proveedores` WHERE `id` = ?', [$idCambio]);
+comprobar('P2: cambiar el host sin clave nueva borra la clave cifrada y los ultimos 4', $cambioHost->status() === 200 && $fila['c'] === null && $fila['u'] === null, $cambioHost->content());
+comprobar('P2: la respuesta avisa que hay que volver a escribirla', ($cambioHost->decoded()['data']['aviso'] ?? '') === 'La URL cambió: vuelva a escribir la clave.' && ($cambioHost->decoded()['data']['proveedor']['tiene_clave'] ?? true) === false, $cambioHost->content());
+$llamadas = [];
+$sinClaveModelos = falla(static fn () => $GLOBALS['servicio']->listarModelos($GLOBALS['idCambio'], true));
+comprobar('P2: modelos/probar no mandan nada al host nuevo (no hay clave que enviar)', $sinClaveModelos !== null && str_contains($sinClaveModelos, 'no tiene clave') && $llamadas === [], (string) $sinClaveModelos);
+comprobar('P2: la auditoria registra el borrado de la clave por cambio de URL', str_contains((string) json_encode($db->select("SELECT `datos` FROM `auditoria` WHERE `accion` = 'ia.proveedor.actualizar'")), ProveedorIaService::CAMBIO_CLAVE_BORRADA_POR_URL));
+
+$llamar('PUT', $B . "/proveedores/{$idCambio}", $cabAdmin, ['api_key' => $CLAVE]);
+$cambioPuerto = $llamar('PUT', $B . "/proveedores/{$idCambio}", $cabAdmin, ['base_url' => 'https://api.oneprovider.dev:8443']);
+comprobar('P2: cambiar solo el puerto tambien es otro origen: borra la clave', $cambioPuerto->status() === 200 && $clave_de($idCambio) === null && isset($cambioPuerto->decoded()['data']['aviso']), $cambioPuerto->content());
+
+$llamar('PUT', $B . "/proveedores/{$idCambio}", $cabAdmin, ['api_key' => $CLAVE]);
+$conClaveNueva = $llamar('PUT', $B . "/proveedores/{$idCambio}", $cabAdmin, ['base_url' => 'https://otro.example.com', 'api_key' => 'sk-' . str_repeat('9e9e9e9e', 8)]);
+comprobar('P2: si el cambio de URL trae clave nueva, se guarda esa y no hay aviso', $conClaveNueva->status() === 200 && $clave_de($idCambio) !== null
+    && Cifrado::descifrar((string) $clave_de($idCambio)) === 'sk-' . str_repeat('9e9e9e9e', 8) && !isset($conClaveNueva->decoded()['data']['aviso']), $conClaveNueva->content());
+
+$js = (string) file_get_contents(dirname(__DIR__) . '/assets/js/ajustes-ia.js');
+comprobar('P2: el JS muestra el aviso del servidor con textContent (sin innerHTML)', str_contains($js, 'data.aviso') && str_contains($js, "avisar('aviso'") && !str_contains($js, 'innerHTML'));
+
+// --- Punto 5: esquema de autenticacion explicito ---------------------------
+$servicio->actualizar($ID_ONE, ['api_key' => $CLAVE, 'soporta_saldo' => true, 'formato' => 'anthropic']);
+$rutas = ['/v1/models' => $ok200(['data' => [['id' => 'm-1']]]), '/dashboard/balance' => $ok200(['balance_usd' => 4.5])];
+$llamadas = [];
+$probado = $servicio->probar($ID_ONE);
+$llamModelos = array_values(array_filter($llamadas, static fn (array $l): bool => str_contains($l['url'], '/models')))[0]['cabeceras'] ?? [];
+$llamSaldo = array_values(array_filter($llamadas, static fn (array $l): bool => str_contains($l['url'], '/dashboard/balance')))[0]['cabeceras'] ?? [];
+comprobar('P5: probar devuelve modelos y saldo', $probado['ok'] === true && $probado['saldo'] === 4.5, json_encode($probado));
+comprobar('P5: los modelos de formato anthropic envian x-api-key (sin Bearer)', ($llamModelos['x-api-key'] ?? '') === $CLAVE && !isset($llamModelos['Authorization']) && isset($llamModelos['anthropic-version']), json_encode(array_keys($llamModelos)));
+comprobar('P5: el saldo envia Authorization: Bearer (sin x-api-key)', ($llamSaldo['Authorization'] ?? '') === 'Bearer ' . $CLAVE && !isset($llamSaldo['x-api-key']), json_encode(array_keys($llamSaldo)));
+comprobar('P5: ya no hay el truco de forzar el formato en la fila', !str_contains($fuenteServicio, "['formato' => 'openai'] + \$fila"));
+
+// --- Punto 6: rangos IP ----------------------------------------------------
+$deberianRechazarse = ['64:ff9b::7f00:1', '64:ff9b::a00:1', '2002:7f00:1::1', '2002:c0a8:101::1', 'fec0::1', 'fe80::1', 'fc00::1', 'fd12:3456::1', '::1', '::', '::ffff:10.0.0.1',
+    '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255', '100.64.0.1', '100.127.255.254', '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255',
+    '192.168.1.1', '169.254.169.254', '0.0.0.0', 'ff02::1', 'no-es-ip'];
+$malRechazadas = array_values(array_filter($deberianRechazarse, static fn (string $ip): bool => ProveedorIaService::esIpPublica($ip)));
+comprobar('P6: rechaza NAT64, 6to4, fec0::/10, multicast, 240/4, broadcast, privadas y loopback', $malRechazadas === [], json_encode($malRechazadas));
+$deberianPasar = ['93.184.216.34', '160.79.104.10', '8.8.8.8', '172.32.0.1', '100.128.0.1', '223.255.255.255', '2606:4700:4700::1111', '2001:4860:4860::8888', '::ffff:8.8.8.8'];
+$malAceptadas = array_values(array_filter($deberianPasar, static fn (string $ip): bool => !ProveedorIaService::esIpPublica($ip)));
+comprobar('P6: sigue aceptando IPv4/IPv6 publicas (incluidos los bordes de los rangos)', $malAceptadas === [], json_encode($malAceptadas));
+
+// --- Punto 7: mensajes de APP_KEY ------------------------------------------
+Config::set('app.key', '');
+$msgFalta = falla(static fn () => $GLOBALS['servicio']->listarModelos($GLOBALS['ID_ONE'], true));
+comprobar('P7: sin APP_KEY el mensaje dice que falta (no que cambio)', $msgFalta !== null && str_contains($msgFalta, 'Falta APP_KEY en .env') && !str_contains($msgFalta, 'cambió'), (string) $msgFalta);
+Config::set('app.key', 'base64:' . base64_encode(str_repeat('z', 32)));
+$msgCambio = falla(static fn () => $GLOBALS['servicio']->listarModelos($GLOBALS['ID_ONE'], true));
+comprobar('P7: con otra APP_KEY dice que no se puede descifrar (¿cambió APP_KEY?)', $msgCambio !== null && str_contains($msgCambio, 'no se puede descifrar') && str_contains($msgCambio, '¿cambió APP_KEY?'), (string) $msgCambio);
+Config::set('app.key', 'base64:' . base64_encode(str_repeat('k', 32)));
+
+// --- Punto 8: APP_KEY y sodium ---------------------------------------------
+comprobar('P8: sodium esta cargado (Cifrado lo exige)', extension_loaded('sodium'));
+Config::set('app.key', 'corta-123');
+$msgCorta = falla(static fn () => Cifrado::cifrar('x'));
+comprobar('P8: una APP_KEY cruda de menos de 32 bytes se rechaza con RuntimeException clara', $msgCorta !== null && str_contains($msgCorta, 'demasiado corta') && str_contains($msgCorta, '32'), (string) $msgCorta);
+Config::set('app.key', 'base64:' . base64_encode(str_repeat('a', 16)));
+comprobar('P8: base64: de solo 16 bytes tambien se rechaza (se cuentan los bytes decodificados)', str_contains((string) falla(static fn () => Cifrado::cifrar('x')), 'demasiado corta'));
+Config::set('app.key', 'base64:%%%no-es-base64%%%');
+comprobar('P8: base64: invalido se rechaza', str_contains((string) falla(static fn () => Cifrado::cifrar('x')), 'base64'));
+Config::set('app.key', str_repeat('x', 32));
+comprobar('P8: una APP_KEY cruda de 32 bytes es valida', Cifrado::descifrar(Cifrado::cifrar('hola-secreto')) === 'hola-secreto');
+Config::set('app.key', 'base64:' . base64_encode(random_bytes(32)));
+comprobar('P8: base64: de 32 bytes es valida', Cifrado::descifrar(Cifrado::cifrar('hola-secreto')) === 'hola-secreto');
+Config::set('app.key', $APP_KEY_REAL);
+comprobar('P8: la APP_KEY real del .env sigue siendo valida (o no hay .env)', $APP_KEY_REAL === '' || Cifrado::descifrar(Cifrado::cifrar('hola-secreto')) === 'hola-secreto');
+Config::set('app.key', 'base64:' . base64_encode(str_repeat('k', 32)));
+
+// --- Punto 9: lectura completa del cuerpo con tope de 2 MB -----------------
+$goteo = new class (GuzzleHttp\Psr7\Utils::streamFor(str_repeat('abcdefghij', 30))) implements Psr\Http\Message\StreamInterface {
+    use GuzzleHttp\Psr7\StreamDecoratorTrait;
+
+    private Psr\Http\Message\StreamInterface $stream;
+
+    public function __construct(Psr\Http\Message\StreamInterface $stream)
+    {
+        $this->stream = $stream;
+    }
+
+    public function read($length): string
+    {
+        return $this->stream->read(min((int) $length, 7));
+    }
+};
+$leido = ProveedorIaService::leerCuerpoLimitado($goteo, 2_000_000);
+comprobar('P9: lee en bucle hasta EOF aunque cada read() devuelva poco', $leido === str_repeat('abcdefghij', 30), (string) strlen($leido));
+comprobar('P9: un cuerpo justo en el limite pasa', strlen(ProveedorIaService::leerCuerpoLimitado(GuzzleHttp\Psr7\Utils::streamFor(str_repeat('a', 2_000_000)), 2_000_000)) === 2_000_000);
+$msgGrande = falla(static fn () => ProveedorIaService::leerCuerpoLimitado(GuzzleHttp\Psr7\Utils::streamFor(str_repeat('a', 2_000_001)), 2_000_000));
+comprobar('P9: un cuerpo de mas de 2 MB devuelve un error claro', $msgGrande !== null && str_contains($msgGrande, 'supera el limite de 2 MB'), (string) $msgGrande);
+$rutas = [];
+$enorme = new ProveedorIaService(static fn (): array => ['status' => 200, 'body' => ProveedorIaService::leerCuerpoLimitado(GuzzleHttp\Psr7\Utils::streamFor(str_repeat('a', 3_000_000)), 2_000_000)], $resolvedorVivo);
+$msgEnorme = falla(static fn () => $GLOBALS['enorme']->listarModelos($GLOBALS['ID_ONE'], true));
+comprobar('P9: el error del tope llega tal cual al admin (no se disfraza de fallo de red)', $msgEnorme !== null && str_contains($msgEnorme, 'supera el limite') && !str_contains($msgEnorme, 'No se pudo conectar'), (string) $msgEnorme);
+
+ProveedorIaService::forzarRed($transporte, $resolvedor);
 
 // Limpieza: deja la base como la dejan las migraciones.
 ProveedorIaService::forzarRed(null, null);

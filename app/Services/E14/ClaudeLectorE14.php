@@ -10,6 +10,7 @@ use Anthropic\Core\Exceptions\APIException;
 use Anthropic\Core\Exceptions\APIStatusException;
 use App\Core\Config;
 use App\Core\Worker;
+use App\Services\ProveedorIaException;
 use App\Services\ProveedorIaService;
 use GuzzleHttp\Client as GuzzleClient;
 use Throwable;
@@ -92,7 +93,9 @@ final class ClaudeLectorE14 implements LectorE14
                 : $cliente->messages->create(...$parametros);
         } catch (APIException $e) {
             throw new LectorE14Exception(
-                'Error de la API de Anthropic: ' . $e->getMessage(),
+                $e->getPrevious() instanceof RedireccionBloqueadaException
+                    ? 'El proveedor respondio con una redireccion; no se sigue. Revisa la URL base en Ajustes > IA.'
+                    : 'Error de la API de Anthropic: ' . $e->getMessage(),
                 self::esTransitorio($e),
                 $e
             );
@@ -384,6 +387,11 @@ final class ClaudeLectorE14 implements LectorE14
 
     private static function esTransitorio(APIException $e): bool
     {
+        // Una redireccion bloqueada es un error de configuracion: reintentar no la arregla.
+        if ($e->getPrevious() instanceof RedireccionBloqueadaException) {
+            return false;
+        }
+
         if ($e instanceof APIConnectionException) {
             return true;
         }
@@ -430,14 +438,30 @@ final class ClaudeLectorE14 implements LectorE14
         // (ANTHROPIC_BASE_URL o https://api.anthropic.com), como antes de G3.
         $baseUrl = $this->opcion('base_url', null);
         $baseUrl = is_string($baseUrl) && $baseUrl !== '' ? $baseUrl : null;
+        $ips = [];
 
-        // El worker puede vivir horas: si cambian la clave o la URL en Ajustes,
-        // el cliente se reconstruye.
-        $huella = hash('sha256', $clave . '|' . ($baseUrl ?? '') . '|' . $timeout);
+        // La URL viene de la BD y el DNS puede haber cambiado desde que se
+        // guardo (DNS rebinding): se revalida en cada llamada y se fija la IP.
+        if ($baseUrl !== null) {
+            try {
+                $valida = ($this->proveedores ?? new ProveedorIaService())->validarBaseUrl($baseUrl);
+            } catch (ProveedorIaException $e) {
+                throw new LectorE14Exception('La URL base del proveedor de IA no es segura o no es valida: ' . $e->getMessage(), false, $e);
+            }
+
+            $baseUrl = $valida['url'];
+            $ips = $valida['ips'];
+        }
+
+        // El worker puede vivir horas: si cambian la clave, la URL o la IP
+        // validada, el cliente se reconstruye.
+        $huella = hash('sha256', $clave . '|' . ($baseUrl ?? '') . '|' . ($ips[0] ?? '') . '|' . $timeout);
 
         if ($this->cliente !== null && $this->huellaCliente === $huella) {
             return $this->cliente;
         }
+
+        $transporte = $this->config['transporter'] ?? $this->transporteGuzzle($baseUrl, $ips, $timeout);
 
         $this->huellaCliente = $huella;
 
@@ -448,10 +472,30 @@ final class ClaudeLectorE14 implements LectorE14
             requestOptions: [
                 'timeout' => $timeout,
                 'maxRetries' => 0,
-                'transporter' => $this->config['transporter']
-                    ?? new GuzzleClient(['timeout' => $timeout, 'connect_timeout' => 15]),
+                'transporter' => new TransporteSinRedirecciones($transporte),
             ]
         );
+    }
+
+    /**
+     * Guzzle endurecido: sin redirecciones; con base_url explicita, la IP
+     * validada fijada (CURLOPT_RESOLVE) y sin proxy. Sin ext-curl falla cerrado.
+     *
+     * @param list<string> $ips
+     */
+    private function transporteGuzzle(?string $baseUrl, array $ips, float $timeout): GuzzleClient
+    {
+        $opciones = ['timeout' => $timeout, 'connect_timeout' => 15, 'allow_redirects' => false];
+
+        if ($baseUrl !== null) {
+            try {
+                $opciones['curl'] = ProveedorIaService::opcionesCurl($baseUrl, $ips);
+            } catch (ProveedorIaException $e) {
+                throw new LectorE14Exception($e->getMessage(), false, $e);
+            }
+        }
+
+        return new GuzzleClient($opciones);
     }
 
     private function opcion(string $clave, mixed $porDefecto): mixed

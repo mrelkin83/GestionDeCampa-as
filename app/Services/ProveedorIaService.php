@@ -12,6 +12,7 @@ use App\Core\Dates;
 use App\Core\Logger;
 use Closure;
 use GuzzleHttp\Client as GuzzleClient;
+use Psr\Http\Message\StreamInterface;
 use PDOException;
 use RuntimeException;
 use Throwable;
@@ -42,6 +43,11 @@ final class ProveedorIaService
     public const AJUSTE_ACTIVO = 'ia.proveedor_activo_id';
     public const AJUSTE_HABILITADA = 'ia.e14_habilitada';
     public const AJUSTE_TOPE = 'ia.tope_diario_usd';
+
+    /** Marca en la lista de cambios: la clave se borro porque la URL base cambio de origen. */
+    public const CAMBIO_CLAVE_BORRADA_POR_URL = 'clave_borrada_por_cambio_de_url';
+
+    public const AVISO_URL_CAMBIO = 'La URL cambió: vuelva a escribir la clave.';
 
     private const FORMATOS = ['anthropic', 'openai'];
     private const MAX_PAGINAS = 5;
@@ -244,6 +250,7 @@ final class ProveedorIaService
         $sets = [];
         $bindings = [];
         $cambios = [];
+        $origenCambio = false;
 
         $formato = array_key_exists('formato', $datos) ? $this->formatoValido((string) $datos['formato']) : (string) $fila['formato'];
 
@@ -260,6 +267,7 @@ final class ProveedorIaService
                 $sets[] = '`base_url` = ?';
                 $bindings[] = $url;
                 $cambios[] = 'base_url';
+                $origenCambio = self::origenDe($url) !== self::origenDe((string) $fila['base_url']);
             }
         }
 
@@ -306,6 +314,11 @@ final class ProveedorIaService
                 $bindings[] = Cifrado::cifrar($clave);
                 $bindings[] = substr($clave, -4);
                 $cambios[] = 'clave_reemplazada';
+            } elseif ($origenCambio && (string) ($fila['api_key_cifrada'] ?? '') !== '') {
+                // La clave guardada no puede viajar a un host que el admin eligio sin conocerla.
+                $sets[] = '`api_key_cifrada` = NULL';
+                $sets[] = '`api_key_ultimos4` = NULL';
+                $cambios[] = self::CAMBIO_CLAVE_BORRADA_POR_URL;
             }
         }
 
@@ -552,7 +565,16 @@ final class ProveedorIaService
         return ['url' => $normalizada, 'host' => $host, 'port' => $puerto, 'ips' => $ips, 'avisos' => $avisos];
     }
 
-    /** True si la IP es publica (no privada, loopback, link-local, reservada ni CGNAT). */
+    /** Origen (esquema, host y puerto) de una URL base, para saber si un cambio la manda a otro servidor. */
+    private static function origenDe(string $url): string
+    {
+        $partes = parse_url($url) ?: [];
+
+        return strtolower((string) ($partes['scheme'] ?? '')) . '://'
+            . strtolower(trim((string) ($partes['host'] ?? ''), '[]')) . ':' . (int) ($partes['port'] ?? 443);
+    }
+
+    /** True si la IP es publica (no privada, loopback, link-local, multicast, reservada, CGNAT ni de transicion IPv6). */
     public static function esIpPublica(string $ip): bool
     {
         $binaria = @inet_pton($ip);
@@ -563,18 +585,51 @@ final class ProveedorIaService
 
         // IPv4 mapeada en IPv6 (::ffff:a.b.c.d): se juzga la IPv4 de adentro.
         if (strlen($binaria) === 16 && str_starts_with($binaria, str_repeat("\0", 10) . "\xff\xff")) {
-            $ip = (string) inet_ntop(substr($binaria, 12));
             $binaria = substr($binaria, 12);
         }
 
-        if (strlen($binaria) === 4) {
-            // 100.64.0.0/10 (CGNAT) no lo cubre el filtro de PHP.
-            if (ord($binaria[0]) === 100 && (ord($binaria[1]) & 0xC0) === 64) {
+        $rangos = strlen($binaria) === 4
+            ? [
+                ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+                ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+                ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4], ['255.255.255.255', 32],
+            ]
+            : [
+                ['::', 96], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 32], ['2001:db8::', 32],
+                ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+            ];
+
+        foreach ($rangos as [$red, $bits]) {
+            if (self::enRango($binaria, (string) inet_pton($red), $bits)) {
                 return false;
             }
         }
 
-        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        return true;
+    }
+
+    /** True si los primeros $bits bits de $binaria y $red (ambas de inet_pton) coinciden. */
+    private static function enRango(string $binaria, string $red, int $bits): bool
+    {
+        if (strlen($binaria) !== strlen($red)) {
+            return false;
+        }
+
+        $bytes = intdiv($bits, 8);
+
+        if ($bytes > 0 && substr($binaria, 0, $bytes) !== substr($red, 0, $bytes)) {
+            return false;
+        }
+
+        $resto = $bits % 8;
+
+        if ($resto === 0) {
+            return true;
+        }
+
+        $mascara = (0xFF << (8 - $resto)) & 0xFF;
+
+        return (ord($binaria[$bytes]) & $mascara) === (ord($red[$bytes]) & $mascara);
     }
 
     // -----------------------------------------------------------------
@@ -681,9 +736,11 @@ final class ProveedorIaService
             $guardada = (string) ($fila['api_key_cifrada'] ?? '') !== '';
 
             throw new ProveedorIaException(
-                $guardada
-                    ? 'No se pudo descifrar la clave guardada (APP_KEY cambio). Vuelve a escribirla.'
-                    : 'Este proveedor no tiene clave guardada.',
+                match (true) {
+                    !$guardada => 'Este proveedor no tiene clave guardada.',
+                    !Cifrado::disponible() => 'Falta APP_KEY en .env: sin ella no se puede descifrar la clave guardada.',
+                    default => 'La clave guardada no se puede descifrar (¿cambió APP_KEY?). Vuelve a escribirla.',
+                },
                 422
             );
         }
@@ -846,7 +903,13 @@ final class ProveedorIaService
                 ? '?limit=1000' . ($despues === null ? '' : '&after_id=' . rawurlencode($despues))
                 : '';
 
-            $json = $this->pedirJson($url, $fila, $clave, $base['ips']);
+            $json = $this->pedirJson(
+                $url,
+                $fila,
+                $clave,
+                $base['ips'],
+                (string) $fila['formato'] === 'anthropic' ? 'x-api-key' : 'bearer'
+            );
 
             foreach (self::parsearModelos($json) as $m) {
                 $todos[$m['id']] ??= $m;
@@ -873,7 +936,7 @@ final class ProveedorIaService
     {
         $base = $this->validarBaseUrl((string) $fila['base_url'], (string) $fila['formato']);
         $ruta = (string) $fila['formato'] === 'openai' ? '/dashboard/balance' : '/v1/dashboard/balance';
-        $json = $this->pedirJson($base['url'] . $ruta, ['formato' => 'openai'] + $fila, $clave, $base['ips']);
+        $json = $this->pedirJson($base['url'] . $ruta, $fila, $clave, $base['ips'], 'bearer');
 
         $saldo = is_array($json) && isset($json['balance_usd']) && is_numeric($json['balance_usd']) ? (float) $json['balance_usd'] : null;
         $expira = is_array($json) && isset($json['expires_at']) && is_scalar($json['expires_at']) ? (string) $json['expires_at'] : null;
@@ -882,19 +945,23 @@ final class ProveedorIaService
     }
 
     /**
-     * GET con la clave segun el formato; traduce los errores al espanol.
+     * GET con la clave segun el esquema de autenticacion pedido ('x-api-key'
+     * o 'bearer'); traduce los errores al espanol.
      *
      * @param array<string, mixed> $fila
      * @param list<string> $ips
+     * @param 'x-api-key'|'bearer' $esquema
      */
-    private function pedirJson(string $url, array $fila, string $clave, array $ips): mixed
+    private function pedirJson(string $url, array $fila, string $clave, array $ips, string $esquema): mixed
     {
-        $cabeceras = (string) $fila['formato'] === 'anthropic'
+        $cabeceras = $esquema === 'x-api-key'
             ? ['x-api-key' => $clave, 'anthropic-version' => self::VERSION_ANTHROPIC, 'Accept' => 'application/json']
             : ['Authorization' => 'Bearer ' . $clave, 'Accept' => 'application/json'];
 
         try {
             $respuesta = ($this->transporte)('GET', $url, $cabeceras, $ips);
+        } catch (ProveedorIaException $e) {
+            throw $e;
         } catch (Throwable $e) {
             Logger::warning('Fallo de red al consultar el proveedor de IA', ['url' => $url, 'error' => $this->sinClave($e->getMessage(), $clave)]);
 
@@ -988,6 +1055,67 @@ final class ProveedorIaService
     }
 
     /**
+     * Opciones de cURL del transporte endurecido: la IP ya validada fijada con
+     * CURLOPT_RESOLVE (un cambio de DNS posterior no puede llevar la peticion a
+     * una direccion interna) y sin proxy. Sin ext-curl falla cerrado: sin el
+     * no hay forma de fijar la IP.
+     *
+     * @param list<string> $ips IPs validadas del host (vacio: solo se desactiva el proxy)
+     * @return array<int, mixed>
+     * @throws ProveedorIaException
+     */
+    public static function opcionesCurl(string $url, array $ips): array
+    {
+        if (!extension_loaded('curl')) {
+            throw new ProveedorIaException('Falta la extension curl de PHP: sin ella no se puede fijar la IP validada del proveedor, y no se envia la peticion.', 500);
+        }
+
+        $curl = [CURLOPT_NOPROXY => '*'];
+
+        if ($ips !== []) {
+            $partes = parse_url($url);
+            $host = (string) ($partes['host'] ?? '');
+            $puerto = (int) ($partes['port'] ?? 443);
+
+            if ($host !== '' && filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) === false) {
+                $curl[CURLOPT_RESOLVE] = [sprintf('%s:%d:%s', $host, $puerto, $ips[0])];
+            }
+        }
+
+        return $curl;
+    }
+
+    /**
+     * Lee el cuerpo completo (en bucle hasta EOF: un read() puede devolver
+     * menos de lo pedido) con un tope de bytes.
+     *
+     * @throws ProveedorIaException si el cuerpo excede el tope
+     */
+    public static function leerCuerpoLimitado(StreamInterface $cuerpo, int $maximo): string
+    {
+        $datos = '';
+
+        while (!$cuerpo->eof()) {
+            $trozo = $cuerpo->read(65536);
+
+            if ($trozo === '' && $cuerpo->eof()) {
+                break;
+            }
+
+            $datos .= $trozo;
+
+            if (strlen($datos) > $maximo) {
+                throw new ProveedorIaException(
+                    sprintf('La respuesta del proveedor supera el limite de %d MB; revisa la URL base.', intdiv($maximo, 1_000_000)),
+                    502
+                );
+            }
+        }
+
+        return $datos;
+    }
+
+    /**
      * Transporte real: Guzzle sin redirecciones, con la IP ya validada fijada
      * (CURLOPT_RESOLVE) para que un cambio de DNS entre la validacion y la
      * llamada no pueda llevar la peticion a una direccion interna.
@@ -1004,20 +1132,11 @@ final class ProveedorIaService
             'allow_redirects' => false,
             'timeout' => 20,
             'connect_timeout' => 8,
+            'curl' => self::opcionesCurl($url, $ips),
         ];
-
-        if ($ips !== [] && extension_loaded('curl')) {
-            $partes = parse_url($url);
-            $host = (string) ($partes['host'] ?? '');
-            $puerto = (int) ($partes['port'] ?? 443);
-
-            if ($host !== '' && filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) === false) {
-                $opciones['curl'] = [CURLOPT_RESOLVE => [sprintf('%s:%d:%s', $host, $puerto, $ips[0])]];
-            }
-        }
 
         $respuesta = (new GuzzleClient())->request($metodo, $url, $opciones);
 
-        return ['status' => $respuesta->getStatusCode(), 'body' => $respuesta->getBody()->read(self::MAX_CUERPO)];
+        return ['status' => $respuesta->getStatusCode(), 'body' => self::leerCuerpoLimitado($respuesta->getBody(), self::MAX_CUERPO)];
     }
 }
