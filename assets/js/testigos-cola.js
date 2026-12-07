@@ -91,13 +91,14 @@
      *  - 'sesion':     token vencido o ausente (401): se detiene el envio.
      *  - 'reintentar': fallo pasajero (5xx, 408, 429).
      *
-     * @param {string} tipo   'acta' o 'llegada'
+     * @param {string} tipo   'acta', 'llegada', 'incidencia' o 'reclamacion'
      * @param {number} estado codigo HTTP
      * @param {object} datos  cuerpo JSON de la respuesta
      */
     function clasificarRespuesta(tipo, estado, datos) {
         var cuerpo = datos && typeof datos === 'object' ? datos : {};
         var mensaje = typeof cuerpo.message === 'string' ? cuerpo.message : '';
+        var esNovedad = tipo === 'incidencia' || tipo === 'reclamacion';
 
         if (estado === 200 || estado === 201) {
             var contenido = cuerpo.data && typeof cuerpo.data === 'object' ? cuerpo.data : {};
@@ -113,7 +114,9 @@
         if (estado === 409) {
             return {
                 accion: 'definitivo',
-                motivo: mensaje || 'Esta acta pertenece a otro usuario y no se puede enviar.',
+                motivo: mensaje || (esNovedad
+                    ? 'Este envio pertenece a otro usuario y no se puede enviar.'
+                    : 'Esta acta pertenece a otro usuario y no se puede enviar.'),
                 duplicada: false
             };
         }
@@ -129,6 +132,16 @@
         if (estado === 422) {
             if (tipo === 'llegada') {
                 return { accion: 'descartar', motivo: mensaje, duplicada: false };
+            }
+
+            // Una incidencia o reclamacion rechazada NO se descarta en silencio:
+            // queda en Pendientes con el motivo (primer error del servidor) a la vista.
+            if (esNovedad) {
+                return {
+                    accion: 'definitivo',
+                    motivo: primerError(cuerpo) || mensaje || 'Datos de validacion incorrectos.',
+                    duplicada: false
+                };
             }
 
             return {
@@ -147,6 +160,51 @@
         }
 
         return { accion: 'reintentar', motivo: mensaje || 'Error ' + estado, duplicada: false };
+    }
+
+    /** Primer mensaje de error por campo de una respuesta 422 ({errors: {campo: [mensaje]}}), o ''. */
+    function primerError(cuerpo) {
+        var errores = cuerpo && typeof cuerpo.errors === 'object' && cuerpo.errors ? cuerpo.errors : {};
+        var campos = Object.keys(errores);
+
+        for (var i = 0; i < campos.length; i++) {
+            var lista = errores[campos[i]];
+
+            if (Array.isArray(lista) && lista.length > 0) {
+                return String(lista[0]);
+            }
+
+            if (typeof lista === 'string' && lista !== '') {
+                return lista;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Alertas CRITICAL que el servidor devolvio al registrar un acta
+     * (p. ej. SUMA_INVALIDA), para ofrecer al testigo registrar una
+     * reclamacion. null si no hubo ninguna.
+     *
+     * @returns {{recordId: number|null, tipos: string[]}|null}
+     */
+    function alertasCriticas(datos) {
+        var contenido = datos && datos.data && typeof datos.data === 'object' ? datos.data : {};
+        var alertas = Array.isArray(contenido.alertas) ? contenido.alertas : [];
+        var tipos = alertas.filter(function (alerta) {
+            return alerta && alerta.severidad === 'CRITICAL';
+        }).map(function (alerta) {
+            return String(alerta.tipo || '');
+        });
+
+        if (tipos.length === 0) {
+            return null;
+        }
+
+        var recordId = Math.floor(Number(contenido.record_id));
+
+        return { recordId: isFinite(recordId) && recordId > 0 ? recordId : null, tipos: tipos };
     }
 
     /** Numero de imagenes que el servidor no acepto; admite el campo en la raiz o dentro de data. */
@@ -297,9 +355,9 @@
 
     var cola = {
         /**
-         * Guarda un acta o una llegada. Un acta lleva su uuid_cliente desde
-         * aqui y no cambia en ningun reintento: es lo que hace idempotente
-         * el envio.
+         * Guarda un acta, una incidencia, una reclamacion o una llegada. Todo
+         * lo que no es llegada lleva su uuid_cliente desde aqui y no cambia en
+         * ningun reintento: es lo que hace idempotente el envio.
          */
         encolar: function (acta) {
             acta.creada = new Date().toISOString();
@@ -456,8 +514,22 @@
      * Envio de la cola
      * ---------------------------------------------------------------- */
 
+    var DESTINOS = {
+        llegada: '/api/testigos/llegada',
+        incidencia: '/api/testigos/incidencias',
+        reclamacion: '/api/testigos/reclamaciones',
+        acta: '/api/internal/preconteo/acta'
+    };
+
+    /** Clase de envio de un elemento de la cola: 'llegada', 'incidencia', 'reclamacion' o 'acta'. */
+    function tipoDeEnvio(acta) {
+        var tipo = acta && acta.tipo;
+
+        return tipo === 'llegada' || tipo === 'incidencia' || tipo === 'reclamacion' ? tipo : 'acta';
+    }
+
     function destinoDe(acta) {
-        return acta.tipo === 'llegada' ? '/api/testigos/llegada' : '/api/internal/preconteo/acta';
+        return DESTINOS[tipoDeEnvio(acta)];
     }
 
     function enviarUna(acta, token, peticionar) {
@@ -485,6 +557,7 @@
             duplicadas: 0,
             rechazadas: [],
             avisosNuevos: 0,
+            alertasCriticas: [],
             sinSesion: false,
             sesionVencida: false,
             pendientes: 0,
@@ -515,7 +588,7 @@
                             return null;
                         }
 
-                        var tipo = acta.tipo === 'llegada' ? 'llegada' : 'acta';
+                        var tipo = tipoDeEnvio(acta);
 
                         return enviarUna(acta, token, peticionar).then(function (respuesta) {
                             var decision = clasificarRespuesta(tipo, respuesta.estado, respuesta.datos);
@@ -538,6 +611,29 @@
                                         cargo: acta.cargoNombre || null,
                                         cantidad: rechazadas
                                     });
+                                } else if ((tipo === 'incidencia' || tipo === 'reclamacion') && rechazadas > 0) {
+                                    // La foto de la reclamacion es la evidencia clave: no se pierde en silencio.
+                                    resumen.avisosNuevos += 1;
+                                    registro = avisos.agregar({
+                                        tipo: tipo,
+                                        mesaId: acta.cuerpo.mesa_id || null,
+                                        mesaNumero: acta.mesaNumero || null,
+                                        cargo: null,
+                                        cantidad: rechazadas
+                                    });
+                                }
+
+                                // Un acta con alertas CRITICAL (p. ej. suma invalida) ofrece registrar una reclamacion.
+                                var criticas = tipo === 'acta' ? alertasCriticas(respuesta.datos) : null;
+
+                                if (criticas) {
+                                    resumen.alertasCriticas.push({
+                                        mesaId: acta.cuerpo.polling_table_id,
+                                        mesaNumero: acta.mesaNumero || null,
+                                        cargoId: acta.cuerpo.election_position_id || null,
+                                        recordId: criticas.recordId,
+                                        tipos: criticas.tipos
+                                    });
                                 }
 
                                 return registro.then(function () {
@@ -552,6 +648,7 @@
                             if (decision.accion === 'definitivo') {
                                 resumen.rechazadas.push({
                                     id: acta.id,
+                                    tipo: tipo,
                                     mesaNumero: acta.mesaNumero || null,
                                     motivo: decision.motivo
                                 });
@@ -616,6 +713,10 @@
         esperaSegundos: esperaSegundos,
         clasificarRespuesta: clasificarRespuesta,
         leerImagenesRechazadas: leerImagenesRechazadas,
+        primerError: primerError,
+        alertasCriticas: alertasCriticas,
+        tipoDeEnvio: tipoDeEnvio,
+        destinoDe: destinoDe,
         calcularSuma: calcularSuma,
         calcularDimensiones: calcularDimensiones,
         escapar: escapar,

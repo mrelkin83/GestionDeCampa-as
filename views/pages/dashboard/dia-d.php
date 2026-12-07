@@ -18,6 +18,7 @@
  * @var bool $puedeRevisar
  * @var bool $iaPresupuestoSuperado
  * @var array<string, mixed>|null $testigos cobertura y llegadas (null sin permiso testigos.view)
+ * @var array<string, mixed>|null $novedades contadores de incidencias y reclamaciones (null sin permisos .view)
  */
 
 $this->extend('layouts/app');
@@ -100,6 +101,42 @@ $this->section('content');
                 </table>
             </div>
         <?php endif; ?>
+    </section>
+<?php endif; ?>
+<?php if (!empty($novedades)): ?>
+    <?php $nfN = static fn (int|float $n): string => number_format((float) $n, 0, ',', '.'); ?>
+    <section class="mb-6 rounded-lg border border-gray-200 bg-white p-5" aria-label="Incidencias y reclamaciones">
+        <h2 class="mb-4 text-sm font-semibold text-gray-900">Incidencias y reclamaciones</h2>
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <?php if (!empty($novedades['incidencias'])): ?>
+                <div>
+                    <p class="text-xs text-gray-500">Incidencias abiertas</p>
+                    <p class="text-2xl font-semibold text-gray-900"><?= $nfN($novedades['incidencias_abiertas_total']) ?></p>
+                    <p class="text-xs text-gray-500">
+                        <?= $nfN($novedades['incidencias_abiertas']['critica']) ?> críticas ·
+                        <?= $nfN($novedades['incidencias_abiertas']['alta']) ?> altas ·
+                        <?= $nfN($novedades['incidencias_abiertas']['media']) ?> medias ·
+                        <?= $nfN($novedades['incidencias_abiertas']['baja']) ?> bajas
+                    </p>
+                </div>
+                <div>
+                    <p class="text-xs text-gray-500">Críticas sin atender</p>
+                    <p class="text-2xl font-semibold <?= $novedades['criticas_sin_atender'] > 0 ? 'text-red-700' : 'text-gray-900' ?>"><?= $nfN($novedades['criticas_sin_atender']) ?></p>
+                    <a href="/dia-d/incidencias?gravedad=critica&amp;estado=abierta" class="text-xs text-primary-600 hover:text-primary-700">Ver incidencias</a>
+                </div>
+            <?php endif; ?>
+            <?php if (!empty($novedades['reclamaciones'])): ?>
+                <div>
+                    <p class="text-xs text-gray-500">Reclamaciones abiertas</p>
+                    <p class="text-2xl font-semibold text-gray-900"><?= $nfN($novedades['reclamaciones_abiertas']) ?></p>
+                </div>
+                <div>
+                    <p class="text-xs text-gray-500">Pendientes de respuesta del jurado</p>
+                    <p class="text-2xl font-semibold <?= $novedades['reclamaciones_pendientes_respuesta'] > 0 ? 'text-amber-700' : 'text-gray-900' ?>"><?= $nfN($novedades['reclamaciones_pendientes_respuesta']) ?></p>
+                    <a href="/dia-d/reclamaciones?respuesta_jurado=pendiente" class="text-xs text-primary-600 hover:text-primary-700">Ver reclamaciones</a>
+                </div>
+            <?php endif; ?>
+        </div>
     </section>
 <?php endif; ?>
 <form method="get" action="/dia-d" class="mb-6 grid gap-4 rounded-lg border border-gray-200 bg-white p-4 sm:grid-cols-4">

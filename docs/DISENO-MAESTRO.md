@@ -139,7 +139,8 @@ Fuente: revisión de solo lectura del código, `schema.sql`, migraciones, rutas,
 | Bandeja de revisión humana | PAR | Hay vista y rutas; sin cola priorizada | G |
 | Consolidación y tablero SSE | IMP | `precount_aggregates` y `PreconteoStreamController` | — |
 | Alertas con resolución | PAR | **Nada marca `resuelta = 1`** | G |
-| Incidencias del testigo | AUS | | E |
+| Incidencias del testigo | IMP | Fase E: `incidencias_mesa` con fotos, gravedad por tipo, pantalla en la PWA, bandeja y tarjeta en el tablero | E |
+| Reclamaciones ante jurados | IMP | Fase E: `reclamaciones_mesa` (Decreto 2241 de 1986, arts. 122 y 192), rol `juridico`, Excel y ficha PDF. Los escrutinios (E-24/E-26) siguen fuera | E |
 | Auditoría de acciones | AUS | Solo hay logs de texto | G |
 
 ### Subsistema A: Gestión de campaña
@@ -186,7 +187,7 @@ Las fases 0, A, B, C, D, D2, E y F1 son las del plan vigente. Este diseño agreg
 | P0 | **G** | **Blindaje del Día D:** clave de idempotencia en `storeActa`, `sync.register` en la PWA, verificación del hash y escritura sin sobrescribir, resolución de alertas (`resuelta`, quién, cuándo, nota), tabla `auditoria` de solo inserción, cola de revisión priorizada | Nueva |
 | P0 | D2 | Confianza por campo, banco de 50+ fotos reales de E-14, medición de precisión | Requiere fotos reales |
 | P0 | **J** | **Prueba de carga y simulacro:** script de carga (miles de envíos simultáneos), simulacro de caída del proveedor de IA, de sincronización masiva y de restauración de respaldo | Nueva, antes del piloto |
-| P1 | E | Incidencias del testigo y sincronización avanzada | Pendiente |
+| P1 | E | Incidencias del testigo y reclamaciones ante jurados (la sincronización avanzada quedó en G) | Implementada |
 | P1 | **H** | **Ley 1581:** aplicar el opt-out en los envíos, registrar el consentimiento (fecha y medio), exigir consentimiento explícito para `intencion_voto`, controlar las exportaciones | Nueva |
 | P1 | **I** | **Logística y módulos:** transporte (conductores, vehículos, rutas), combustible, préstamo de recursos (estados: disponible, asignado, prestado, devuelto, no devuelto, dañado, perdido), equipos, `MODULOS_ACTIVOS` | Nueva |
 | P2 | — | Segundo proveedor de IA como alternativa (fallback), detección estadística de anomalías, observabilidad de costos | Futuro |

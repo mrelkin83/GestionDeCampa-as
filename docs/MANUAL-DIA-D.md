@@ -72,6 +72,35 @@ Después del envío, la revisión (alertas, comparación con la IA y validación
 | *"No se pudieron cargar las mesas. Revisa la conexión."* | Sin red al abrir Mis mesas | Busca señal y vuelve a abrir |
 | *"No tienes mesas asignadas todavía."* | No hay asignación | Avisa al coordinador |
 
+### 1.4b Novedades: incidencias y reclamaciones
+
+Abre **Novedades** en el menú de abajo. Hay dos formularios (los dos botones de arriba). Todo se guarda primero en el teléfono y sale solo cuando hay señal, igual que las actas.
+
+**Reportar una incidencia** (algo que pasa en la mesa o en el puesto y que tu coordinador debe saber):
+1. Elige la mesa o «Todo el puesto», y el tipo: mesa no instalada, faltan jurados, apertura tardía, compra de votos, constreñimiento al votante, suplantación, intimidación a testigos, orden público, etc.
+2. Describe lo que ves (mínimo 10 caracteres) y agrega fotos. La app guarda tu ubicación si el teléfono lo permite.
+3. Las más graves (compra de votos, constreñimiento, suplantación, intimidación, orden público) entran como **críticas**: llama además a tu coordinador.
+
+**Registrar una reclamación** (cuando el acta o el conteo no están bien):
+1. **La reclamación se presenta POR ESCRITO a los jurados de votación, antes de firmar el acta.** La app no la presenta por ti: solo la registra para que los abogados le hagan seguimiento.
+2. Pide que te reciban el escrito y **fotografía tu copia recibida o firmada**. Esa foto es la prueba clave.
+3. En la app elige la mesa, el cargo, la causal, cuenta los hechos, lo que pediste (por ejemplo, recuento de votos) y qué respondieron los jurados.
+
+Causales:
+
+| Causal | Cuándo usarla |
+|---|---|
+| Votantes de más | Votaron más personas que las inscritas en la mesa |
+| Las sumas no cuadran | Votos, nulos y no marcados no suman el total de sufragantes |
+| Recuento negado | Pediste recontar y los jurados no aceptaron |
+| Faltan firmas | El acta no tiene las firmas de los jurados |
+| Datos erróneos en el acta | Mesa, zona, cargo u otros datos mal diligenciados |
+| Votos mal asignados | Hay votos contados a quien no corresponde |
+| Tachaduras o enmendaduras | El acta tiene tachones sin salvar |
+| Otra causal | Cualquier otro hecho: descríbelo bien |
+
+Si al enviar un acta la app te avisa de una **alerta crítica** (por ejemplo, la suma no cuadra), aparece el botón **Registrar reclamación por esta mesa**, con la mesa y la causal ya puestas. En «Mis novedades» ves el estado de cada una; lo que aún no salió aparece como «Pendiente de enviar».
+
 ### 1.5 Reglas de oro del testigo
 
 1. **Envía cada acta una sola vez.** Si ya salió de Pendientes, ya llegó. **No la vuelvas a enviar** salvo que el coordinador te lo pida. Un reenvío crea una versión nueva que el coordinador debe revisar otra vez.
@@ -117,6 +146,16 @@ En la pantalla de revisión:
 
 **Versiones nuevas de una mesa ya validada:** si llega otra versión del acta (un reenvío o una corrección), la mesa **no pierde su validación de forma automática**. La versión nueva queda pendiente hasta que la valides explícitamente.
 
+### 2.3b Atender incidencias críticas: `/dia-d/incidencias`
+
+Rol requerido: `diad.incidencias.manage` (coordinador y administrador). El analista las ve pero no las cambia.
+
+1. En el tablero `/dia-d` la tarjeta **Incidencias y reclamaciones** muestra las incidencias abiertas por gravedad y cuántas críticas siguen **sin atender**. Entra por «Ver incidencias».
+2. La lista pone primero las críticas abiertas. Filtra por estado, gravedad, tipo o municipio. Abre una para ver la descripción, las fotos, la ubicación y el historial.
+3. **Atiéndela:** pásala a «En revisión», asígnala a quien la resuelve y, si no es tan grave como parece (o es más grave), cambia la gravedad.
+4. Para **resolver o descartar** escribe una nota de al menos 10 caracteres (qué se hizo y con quién se habló). Queda guardada con tu nombre y la hora.
+5. Si es de orden público o intimidación, escálala («Escalada») y avisa a la dirección de la campaña. Todo cambio queda en la auditoría.
+
 ### 2.4 Estados del acta
 
 | Estado | Cuándo | ¿Cuenta en resultados? |
@@ -158,6 +197,18 @@ Pantalla: **Ajustes de IA** (`/ajustes/ia`), solo con el permiso `ajustes.ia` (a
 6. En "Lectura del E-14" marque habilitada y fije el tope diario en USD (0 = sin tope).
 
 Notas: lo guardado en Ajustes tiene prioridad sobre el `.env`; sin nada guardado todo funciona como antes. En OneProvider la URL base es `https://api.oneprovider.dev` (sin `/v1`) con formato Anthropic. Si el proveedor no soporta el respaldo beta o la salida estructurada, desmarque esas capacidades: la lectura sigue funcionando sin ellas. Cada cambio queda en la auditoría (sin la clave). Pruebe siempre con una sola foto antes del Día D, porque cada lectura cuesta dinero.
+
+---
+
+### 2.8 Abogados y apoderados: reclamaciones ante jurados
+
+Rol requerido: `juridico` (también `coordinador` y `administrador`). El abogado ve las reclamaciones y las incidencias, y solo gestiona las reclamaciones.
+
+1. Entra a **Día D > Reclamaciones** (`/dia-d/reclamaciones`). Las que **no tienen respuesta del jurado** salen primero. Filtra por estado, respuesta del jurado, causal o municipio.
+2. Abre una reclamación: hechos, petición, causal, la **foto del escrito recibido por los jurados**, el acta vinculada (con sus votos y su revisión) y el historial.
+3. Asígnate como abogado, actualiza la respuesta del jurado y si se hizo recuento, y escribe la **nota jurídica**. Estados: abierta, en revisión jurídica, escalada y cerrada (cerrar exige la nota jurídica).
+4. **Exportar:** «Exportar a Excel» baja el listado filtrado (mesa, puesto, municipio, causal, hechos, petición, respuesta del jurado, estado, abogado). «Ficha en PDF» baja la ficha de esa reclamación para el expediente, con los datos de la mesa, el acta, las fotos en miniatura y el historial.
+5. Esta herramienta no presenta nada ante las comisiones escrutadoras: es el insumo para quien lo haga.
 
 ---
 

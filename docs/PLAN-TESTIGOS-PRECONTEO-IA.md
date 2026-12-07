@@ -8,7 +8,7 @@
 - **Validar actas:** el permiso `diad.actas.validate` pasa a `coordinador` y `admin_campana` (se implementa en la Fase A).
 - **Modelo de IA:** Claude Opus 5.5 por defecto. Se confirma con el banco de pruebas.
 
-**Alcance:** la fase de testigos y el preconteo del día D. **Los escrutinios (E-24, E-26, reclamaciones y comisiones) quedan fuera de este plan**, por decisión del 2026-12-07.
+**Alcance:** la fase de testigos y el preconteo del día D. **Los escrutinios (E-24, E-26 y comisiones escrutadoras) quedan fuera de este plan**, por decisión del 2026-12-07. Las **reclamaciones ante los jurados de votación** (Decreto 2241 de 1986, arts. 122 y 192) SÍ están en alcance desde la Fase E: se registran desde la mesa y luego las usan los abogados; el trámite posterior ante las comisiones escrutadoras sigue fuera.
 
 | Fase | Qué resuelve | Tamaño | Depende de |
 |---|---|---|---|
@@ -397,9 +397,49 @@ ALTER TABLE precount_validations MODIFY tipo ENUM(
 
 **Prellenado:** con conexión, la PWA mostraría la lectura de la IA para que el testigo solo confirme. Queda fuera de la primera versión porque rompe la independencia de las dos lecturas: el testigo tendería a aceptar lo que proponga la IA. Se puede ofrecer solo a los coordinadores.
 
-## Fase E (opcional, después de C): Incidencias y sincronización
+## Fase E: Incidencias del testigo y reclamaciones ante jurados (implementada)
 
-- Tabla `incidencias_mesa` (falta de jurados, mesa cerrada, irregularidad, intimidación u otra), con foto y GPS. Pantalla en la PWA y alerta en el tablero.
+Plan original: tabla `incidencias_mesa` con foto y GPS, pantalla en la PWA y alerta en el tablero. La sincronización con `sync.register` ya quedó en la Fase G.
+
+### Fase E — implementada
+
+**Alcance.** El testigo reporta *incidencias* (mesa no instalada, falta de jurados, compra de votos, intimidación, orden público...) y registra las *reclamaciones* que presentó por escrito a los jurados de votación. Coordinación atiende las incidencias; los abogados reciben las reclamaciones. Los escrutinios (E-24/E-26, comisiones) **no** están en esta fase.
+
+**Tablas** (migración `2026_12_08_020_incidencias_reclamaciones.sql`, reflejada en `schema.sql`):
+- `incidencias_mesa`: puesto (obligatorio), mesa (NULL = incidencia de todo el puesto), `tipo` (13 valores), `gravedad` (`baja`, `media`, `alta`, `critica`), descripción, `ocurrida_at`, `latitud`/`longitud`, `uuid_cliente` UNIQUE, `estado` (`abierta`, `en_revision`, `escalada`, `resuelta`, `descartada`), `asignada_a`, `resuelta_por`/`resuelta_at`, `nota_resolucion`.
+- `reclamaciones_mesa`: mesa, acta vinculada y cargo (opcionales), `causal` (8 valores), `hechos`, `peticion`, `presentada_at`, `respuesta_jurado` (`pendiente`, `aceptada`, `rechazada`, `no_recibida`), `detalle_respuesta`, `recuento_realizado`, `uuid_cliente` UNIQUE, `estado` (`abierta`, `en_revision_juridica`, `escalada`, `cerrada`), `abogado_id`, `nota_juridica`, `cerrada_at`/`cerrada_por`.
+- `novedad_evidencias`: fotos de ambas (máximo 5 por novedad), con `sha256`, MIME y tamaño. Viven en la subcarpeta `novedades` del almacén de actas y solo se entregan por el controlador, con guarda.
+
+**Gravedad por defecto** (la fija el servidor según el tipo; el coordinador puede cambiarla): `compra_votos`, `constrenimiento_votante`, `suplantacion_votante`, `intimidacion_testigo` y `orden_publico` = crítica; `irregularidad_conteo`, `mesa_no_instalada` y `falta_jurados` = alta; el resto, media.
+
+**Endpoints** (`NovedadController`):
+
+| Método y ruta | Permiso | Qué hace |
+|---|---|---|
+| `POST /api/testigos/incidencias` | `diad.actas.create` | Crea una incidencia (mesa con asignación, o puesto con asignación en él). Idempotente por `uuid_cliente` (200 `duplicada` si ya existía). Fotos en base64 (`imagenes`, máx. 5) |
+| `POST /api/testigos/reclamaciones` | `diad.actas.create` | Crea una reclamación de una mesa asignada. Valida causal, hechos (10-4000), que el acta sea de esa mesa y que el cargo aplique al territorio |
+| `GET /api/testigos/novedades` | `diad.actas.create` | Las incidencias y reclamaciones propias, con su estado |
+| `GET /api/internal/incidencias`, `/{id}` | `diad.incidencias.view` | Lista paginada (filtros `estado`, `gravedad`, `tipo`, `municipio_id`, `puesto_id`, `mesa_id`) y detalle con fotos e historial |
+| `PATCH /api/internal/incidencias/{id}` | `diad.incidencias.manage` | Estado, gravedad, `asignada_a` y `nota`. Resolver o descartar exige nota de 10 o más caracteres y registra `resuelta_por` y `resuelta_at` |
+| `GET /api/internal/reclamaciones`, `/{id}` | `diad.reclamaciones.view` | Igual, con filtros `estado`, `respuesta_jurado`, `causal`, `abogado_id` |
+| `PATCH /api/internal/reclamaciones/{id}` | `diad.reclamaciones.manage` | Estado, `abogado_id`, `nota_juridica`, `respuesta_jurado`, `detalle_respuesta`, `recuento_realizado`. Cerrar exige nota jurídica |
+| `GET /api/internal/{incidencias,reclamaciones}/exportar` | `.view` | Excel del listado filtrado |
+| `GET /api/internal/reclamaciones/{id}/pdf` | `diad.reclamaciones.view` | Ficha PDF para el abogado: mesa, acta vinculada con sus votos, fotos en miniatura e historial |
+| `GET /api/internal/novedades/evidencias/{id}` | dueño de la novedad o `.view` | Foto, con verificación del hash (409 si fue alterada) |
+
+**Web**: `/dia-d/incidencias` y `/dia-d/reclamaciones` (tabla filtrable, detalle con fotos, cambio de estado/gravedad/asignación/nota, exportar), con rutas gemelas de las de la API porque la web usa sesión. El tablero `/dia-d` suma una tarjeta con las incidencias abiertas por gravedad, las críticas sin atender y las reclamaciones abiertas y pendientes de respuesta del jurado.
+
+**Permisos y rol.** Nuevos: `diad.incidencias.view`, `diad.incidencias.manage`, `diad.reclamaciones.view`, `diad.reclamaciones.manage` (migración `2026_12_08_021_permisos_incidencias_reclamaciones.sql` y semilla de roles). `admin_campana` y `coordinador` reciben los cuatro; `analista`, los dos `.view`; `testigo`, ninguno (crea con `diad.actas.create` y solo ve lo suyo). Rol nuevo `juridico` (Abogado / apoderado): `diad.reclamaciones.view` y `.manage`, `diad.incidencias.view`, `diad.actas.view` y `diad.tablero.view`; no puede cambiar incidencias.
+
+**PWA del testigo.** Pantalla `/testigos/novedades` (tercer ítem de un menú que pasó a cinco): un formulario con dos modos, *Reportar incidencia* y *Registrar reclamación*, fotos comprimidas, GPS automático en las incidencias y la lista «Mis novedades» (estado del servidor más lo pendiente de envío). Sale por la misma cola offline que las actas (tipos `incidencia` y `reclamacion`, siempre con `uuid_cliente`); un 422 queda en Pendientes como rechazo visible, no se descarta. Si un acta enviada devuelve alertas CRITICAL (p. ej. `SUMA_INVALIDA`), la pantalla del acta ofrece «Registrar reclamación por esta mesa» con la mesa, el cargo, el acta y la causal `error_aritmetico` ya cargados.
+
+**Decisiones y límites.**
+- Las incidencias no usan `precount_validations`: su ruta de alertas es pública y exige un acta.
+- La llegada sigue sin `uuid_cliente` (su endpoint no es idempotente por uuid).
+- La reclamación se presenta por escrito a los jurados *antes de firmar el acta*; la aplicación solo la registra con la foto de la copia recibida como evidencia.
+- No hay filtro por campaña: el despliegue es una instalación por campaña.
+
+**Pruebas:** `tests/DiaDETest.php` (permisos, asignación, idempotencia, validaciones, fotos y guarda, gestión por rol, auditoría, exportaciones, alertas públicas e interfaz web) y `tests/js/testigos-novedades.test.js` (cola con IndexedDB simulado).
 - Sincronización: registrar `sync.register('enviar-actas')` en el cliente. El listener del service worker ya existe pero nadie lo dispara. Agregar reintento automático con backoff mientras la app esté abierta.
 
 ---

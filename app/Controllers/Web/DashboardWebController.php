@@ -14,6 +14,7 @@ use App\Services\AgregadosService;
 use App\Services\AnalyticsService;
 use App\Services\CoberturaService;
 use App\Services\E14\LecturaActaService;
+use App\Services\NovedadService;
 
 /**
  * Tablero general y tablero del dia D.
@@ -117,6 +118,7 @@ final class DashboardWebController extends WebController
         return $this->vista($request, 'pages/dashboard/dia-d', [
             'titulo' => 'Dia D',
             'testigos' => $this->panelTestigos($request, $campana?->getAttribute('departamento_id')),
+            'novedades' => $this->panelNovedades($request->user()),
             'cargos' => $cargos,
             'cargoId' => $cargoId,
             'ambito' => $ambito,
@@ -171,6 +173,28 @@ final class DashboardWebController extends WebController
     {
         return $usuario !== null
             && ($this->nombreDelRol($usuario) === 'super_admin' || $usuario->hasPermission('diad.actas.validate'));
+    }
+
+    /**
+     * Contadores de incidencias y reclamaciones para la tarjeta del tablero (Fase E).
+     * Cada bloque solo se llena si el usuario tiene el permiso .view correspondiente.
+     *
+     * @return array<string, mixed>|null null si no puede ver ninguno de los dos
+     */
+    private function panelNovedades(?\App\Core\Model $usuario): ?array
+    {
+        if ($usuario === null) {
+            return null;
+        }
+
+        $verIncidencias = $usuario->hasPermission('diad.incidencias.view');
+        $verReclamaciones = $usuario->hasPermission('diad.reclamaciones.view');
+
+        if (!$verIncidencias && !$verReclamaciones) {
+            return null;
+        }
+
+        return ['incidencias' => $verIncidencias, 'reclamaciones' => $verReclamaciones] + (new NovedadService())->resumen();
     }
 
     /**

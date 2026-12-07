@@ -23,7 +23,7 @@
  */
 importScripts('/assets/js/testigos-cola.js?v=__VERSION__');
 
-var VERSION = 'testigos-v2-__VERSION__';
+var VERSION = 'testigos-v3-__VERSION__';
 
 /** Si la red tarda mas que esto y hay copia guardada, se responde con la copia. */
 var ESPERA_RED_MS = 8000;
@@ -31,6 +31,7 @@ var ESPERA_RED_MS = 8000;
 var ARMAZON = [
     '/testigos/',
     '/testigos/acta',
+    '/testigos/novedades',
     '/testigos/pendientes',
     '/testigos/perfil',
     '/assets/css/app.css',

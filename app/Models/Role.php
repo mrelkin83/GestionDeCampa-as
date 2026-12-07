@@ -9,7 +9,7 @@ use App\Core\Relations\HasMany;
 
 /**
  * Rol del sistema: super_admin, admin_campana, coordinador,
- * operador_call_center, testigo.
+ * operador_call_center, testigo, juridico.
  *
  * Los permisos viven en la columna JSON `permissions` como arreglo de
  * cadenas, y admiten comodin por modulo ("donaciones.*").

@@ -20,11 +20,11 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
- '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage"]', 1, NOW(), NOW()),
 
 ('operador_call_center', 'Operador Call Center',
  'Registro de contactos y actualizacion de votantes',
@@ -32,11 +32,15 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('analista', 'Analista',
  'Solo visualizacion de datos y reportes',
- '["*.view","reportes.*","diad.tablero.view"]', 1, NOW(), NOW()),
+ '["*.view","reportes.*","diad.tablero.view","diad.incidencias.view","diad.reclamaciones.view"]', 1, NOW(), NOW()),
 
 ('testigo', 'Testigo Electoral',
  'Acceso solo a la aplicacion de Dia D para reportar actas',
- '["diad.actas.create","diad.actas.view"]', 1, NOW(), NOW());
+ '["diad.actas.create","diad.actas.view"]', 1, NOW(), NOW()),
+
+('juridico', 'Abogado / Apoderado',
+ 'Gestiona las reclamaciones presentadas ante los jurados de votacion',
+ '["diad.reclamaciones.view","diad.reclamaciones.manage","diad.incidencias.view","diad.actas.view","diad.tablero.view"]', 1, NOW(), NOW());
 
 INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`, `created_at`, `updated_at`) VALUES
 -- CRM
@@ -64,6 +68,10 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 ('diad', 'create', 'actas', 'diad.actas.create', 'Crear o reportar actas', NOW(), NOW()),
 ('diad', 'validate', 'actas', 'diad.actas.validate', 'Validar actas', NOW(), NOW()),
 ('diad', 'view', 'tablero', 'diad.tablero.view', 'Ver el tablero del dia D', NOW(), NOW()),
+('diad', 'view', 'incidencias', 'diad.incidencias.view', 'Ver las incidencias reportadas por los testigos', NOW(), NOW()),
+('diad', 'manage', 'incidencias', 'diad.incidencias.manage', 'Atender, asignar y resolver incidencias', NOW(), NOW()),
+('diad', 'view', 'reclamaciones', 'diad.reclamaciones.view', 'Ver y exportar las reclamaciones ante jurados', NOW(), NOW()),
+('diad', 'manage', 'reclamaciones', 'diad.reclamaciones.manage', 'Gestionar reclamaciones: abogado, nota juridica y cierre', NOW(), NOW()),
 -- Electoral
 ('electoral', 'importar', 'divipol', 'electoral.importar', 'Importar la division politica electoral (DIVIPOL)', NOW(), NOW()),
 ('electoral', 'configurar', 'elecciones', 'electoral.configurar', 'Configurar elecciones, cargos y candidatos', NOW(), NOW()),

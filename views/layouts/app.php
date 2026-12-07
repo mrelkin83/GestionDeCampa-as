@@ -40,7 +40,11 @@ $menu = [
         ['titulo' => 'Financiero', 'href' => '/analytics/financiero'],
         ['titulo' => 'Reportes', 'href' => '/analytics/reportes'],
     ]],
-    ['titulo' => 'Dia D', 'icono' => 'bandera', 'href' => '/dia-d'],
+    ['titulo' => 'Dia D', 'icono' => 'bandera', 'href' => '/dia-d', 'hijos' => [
+        ['titulo' => 'Tablero', 'href' => '/dia-d'],
+        ['titulo' => 'Incidencias', 'href' => '/dia-d/incidencias', 'permiso' => 'diad.incidencias.view'],
+        ['titulo' => 'Reclamaciones', 'href' => '/dia-d/reclamaciones', 'permiso' => 'diad.reclamaciones.view'],
+    ]],
     // Testigos (Fase C): el menu y cada opcion solo se ven con su permiso.
     ['titulo' => 'Testigos', 'icono' => 'usuarios', 'href' => '/gestion/testigos', 'permiso' => 'testigos.view', 'hijos' => [
         ['titulo' => 'Listado', 'href' => '/gestion/testigos'],

@@ -26,6 +26,7 @@ use App\Controllers\Api\DonanteController;
 use App\Controllers\Api\EventoController;
 use App\Controllers\Api\GastoController;
 use App\Controllers\Api\MunicipioController;
+use App\Controllers\Api\NovedadController;
 use App\Controllers\Api\PrecountController;
 use App\Controllers\Api\PreconteoStreamController;
 use App\Controllers\Api\PuestoVotacionController;
@@ -326,6 +327,35 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->get('/internal/preconteo/acta/{id}/revision', [RevisionActaController::class, 'revision'])
             ->middleware('permission:diad.actas.validate');
         $router->get('/internal/preconteo/evidencia/{id}/imagen', [RevisionActaController::class, 'imagen']);
+
+        /*
+        |--------------------------------------------------------------
+        | Incidencias y reclamaciones ante jurados - gestion (Fase E)
+        |--------------------------------------------------------------
+        | Ver: diad.incidencias.view / diad.reclamaciones.view. Atender,
+        | asignar, resolver y cerrar: los .manage. Las rutas fijas
+        | (exportar, evidencias) van antes de '/{id}'.
+        */
+        $router->get('/internal/incidencias', [NovedadController::class, 'indexIncidencias'])
+            ->middleware('permission:diad.incidencias.view');
+        $router->get('/internal/incidencias/exportar', [NovedadController::class, 'exportIncidencias'])
+            ->middleware('permission:diad.incidencias.view');
+        $router->get('/internal/incidencias/{id}', [NovedadController::class, 'showIncidencia'])
+            ->middleware('permission:diad.incidencias.view');
+        $router->patch('/internal/incidencias/{id}', [NovedadController::class, 'updateIncidencia'])
+            ->middleware('permission:diad.incidencias.manage');
+        $router->get('/internal/reclamaciones', [NovedadController::class, 'indexReclamaciones'])
+            ->middleware('permission:diad.reclamaciones.view');
+        $router->get('/internal/reclamaciones/exportar', [NovedadController::class, 'exportReclamaciones'])
+            ->middleware('permission:diad.reclamaciones.view');
+        $router->get('/internal/reclamaciones/{id}', [NovedadController::class, 'showReclamacion'])
+            ->middleware('permission:diad.reclamaciones.view');
+        $router->get('/internal/reclamaciones/{id}/pdf', [NovedadController::class, 'pdfReclamacion'])
+            ->middleware('permission:diad.reclamaciones.view');
+        $router->patch('/internal/reclamaciones/{id}', [NovedadController::class, 'updateReclamacion'])
+            ->middleware('permission:diad.reclamaciones.manage');
+        // La foto la ve quien la subio o quien tiene el permiso .view (se comprueba dentro).
+        $router->get('/internal/novedades/evidencias/{id}', [NovedadController::class, 'evidencia']);
         /*
         |--------------------------------------------------------------
         | Testigos electorales (Fase C)
@@ -360,6 +390,14 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('permission:testigos.manage');
         $router->post('/testigos/importaciones/{id}/confirmar', [TestigoImportController::class, 'confirmar'])
             ->middleware('permission:testigos.manage');
+        // Incidencias y reclamaciones ante jurados (Fase E): las crea el testigo con
+        // diad.actas.create (idempotentes por uuid_cliente). Van antes de '/testigos/{id}'.
+        $router->post('/testigos/incidencias', [NovedadController::class, 'storeIncidencia'])
+            ->middleware('permission:diad.actas.create');
+        $router->post('/testigos/reclamaciones', [NovedadController::class, 'storeReclamacion'])
+            ->middleware('permission:diad.actas.create');
+        $router->get('/testigos/novedades', [NovedadController::class, 'misNovedades'])
+            ->middleware('permission:diad.actas.create');
         $router->get('/testigos/{id}', [TestigoController::class, 'show'])
             ->middleware('permission:testigos.view');
         $router->put('/testigos/{id}', [TestigoController::class, 'update'])

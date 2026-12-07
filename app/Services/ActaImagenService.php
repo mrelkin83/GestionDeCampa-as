@@ -84,7 +84,7 @@ final class ActaImagenService
     }
 
     /** Decodifica el base64, con o sin prefijo de tipo de dato. */
-    private function decodificar(string $valor): ?string
+    public function decodificar(string $valor): ?string
     {
         $valor = trim($valor);
 
@@ -108,7 +108,7 @@ final class ActaImagenService
     }
 
     /** Extension segun el tipo real del contenido, no segun lo que diga el cliente. */
-    private function extension(string $crudo): ?string
+    public function extension(string $crudo): ?string
     {
         if (!function_exists('getimagesizefromstring')) {
             return 'jpg';

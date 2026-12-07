@@ -180,6 +180,9 @@
     var fallosSeguidos = 0;
     var temporizador = null;
 
+    /** Lo define la pantalla de novedades: se llama cada vez que se repinta la cola. */
+    var repintarNovedades = null;
+
     function sincronizar() {
         if (sincronizando) {
             return sincronizando;
@@ -211,14 +214,49 @@
         }
 
         if (resultado.rechazadas && resultado.rechazadas.length > 0) {
+            var primera = resultado.rechazadas[0];
+            var cosa = primera.tipo === 'incidencia' ? 'una incidencia'
+                : (primera.tipo === 'reclamacion' ? 'una reclamacion' : 'un acta');
+
             mostrar('[data-aviso]', resultado.rechazadas.length === 1
-                ? 'El servidor rechazo un acta: ' + resultado.rechazadas[0].motivo + ' Revisa "Pendientes".'
-                : 'El servidor rechazo ' + resultado.rechazadas.length + ' actas. Revisa "Pendientes".', 'error');
+                ? 'El servidor rechazo ' + cosa + ': ' + primera.motivo + ' Revisa "Pendientes".'
+                : 'El servidor rechazo ' + resultado.rechazadas.length + ' envios. Revisa "Pendientes".', 'error');
         } else if (resultado.avisosNuevos > 0) {
             mostrar('[data-aviso]', 'El servidor no acepto algunas fotos. Revisa "Pendientes" y reenvia la foto.', 'error');
         } else if (resultado.sesionVencida) {
-            mostrar('[data-aviso]', 'Tu sesion vencio. Sal y vuelve a entrar para enviar las actas guardadas.', 'error');
+            mostrar('[data-aviso]', 'Tu sesion vencio. Sal y vuelve a entrar para enviar lo guardado.', 'error');
         }
+
+        pintarEnlacesReclamar(resultado.alertasCriticas);
+    }
+
+    /**
+     * Si un acta enviada quedo con alertas CRITICAL (p. ej. la suma no cuadra),
+     * ofrece registrar una reclamacion por esa mesa con los datos precargados.
+     */
+    function pintarEnlacesReclamar(criticas) {
+        var contenedor = document.querySelector('[data-reclamar-avisos]');
+
+        if (!contenedor || !criticas || criticas.length === 0) {
+            return;
+        }
+
+        contenedor.innerHTML = criticas.map(function (critica) {
+            var enlace = '/testigos/novedades?reclamar=1&mesa=' + encodeURIComponent(critica.mesaId)
+                + '&numero=' + encodeURIComponent(critica.mesaNumero || '')
+                + (critica.cargoId ? '&cargo=' + encodeURIComponent(critica.cargoId) : '')
+                + (critica.recordId ? '&acta=' + encodeURIComponent(critica.recordId) : '')
+                + (critica.tipos.indexOf('SUMA_INVALIDA') >= 0 ? '&causal=error_aritmetico' : '');
+
+            return '<div class="rounded-xl border border-red-300 bg-red-50 p-3">'
+                + '<p class="text-sm font-medium text-red-900">El acta de la mesa ' + escapar(critica.mesaNumero || critica.mesaId)
+                + ' quedo con una alerta critica (' + escapar(critica.tipos.join(', ')) + ').</p>'
+                + '<p class="mt-1 text-xs text-red-900">Si los jurados no la corrigieron, presenta tu reclamacion por escrito '
+                + 'antes de firmar el acta y registrala aqui.</p>'
+                + '<a href="' + escapar(enlace) + '" class="mt-2 inline-block rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white">'
+                + 'Registrar reclamacion por esta mesa</a></div>';
+        }).join('');
+        contenedor.classList.remove('hidden');
     }
 
     /**
@@ -315,18 +353,26 @@
             }
 
             contenedor.innerHTML = lista.map(function (aviso) {
-                var destino = aviso.mesaId
-                    ? '/testigos/acta?mesa=' + encodeURIComponent(aviso.mesaId)
-                        + '&numero=' + encodeURIComponent(aviso.mesaNumero || '')
-                    : '/testigos/acta';
+                var esNovedad = aviso.tipo === 'incidencia' || aviso.tipo === 'reclamacion';
+                var destino = esNovedad
+                    ? '/testigos/novedades'
+                    : (aviso.mesaId
+                        ? '/testigos/acta?mesa=' + encodeURIComponent(aviso.mesaId)
+                            + '&numero=' + encodeURIComponent(aviso.mesaNumero || '')
+                        : '/testigos/acta');
+                var sujeto = aviso.tipo === 'incidencia' ? 'La incidencia'
+                    : (aviso.tipo === 'reclamacion' ? 'La reclamacion' : 'El acta');
 
                 return '<div class="rounded-xl border border-amber-300 bg-amber-50 p-3">'
                     + '<p class="text-sm font-medium text-amber-900">Fotos no aceptadas</p>'
-                    + '<p class="mt-1 text-sm text-amber-900">El acta de la mesa ' + escapar(aviso.mesaNumero || aviso.mesaId || '')
+                    + '<p class="mt-1 text-sm text-amber-900">' + escapar(sujeto)
+                    + (aviso.mesaNumero || aviso.mesaId ? ' de la mesa ' + escapar(aviso.mesaNumero || aviso.mesaId) : '')
                     + (aviso.cargo ? ' (' + escapar(aviso.cargo) + ')' : '')
                     + ' se envio, pero el servidor no acepto ' + escapar(aviso.cantidad)
                     + (Number(aviso.cantidad) === 1 ? ' foto' : ' fotos')
-                    + '. Debes reenviar la foto: vuelve a capturar el acta con las fotos.</p>'
+                    + (esNovedad
+                        ? '. Debes reenviar la foto: vuelve a registrarla con la foto.</p>'
+                        : '. Debes reenviar la foto: vuelve a capturar el acta con las fotos.</p>')
                     + '<div class="mt-2 flex gap-2">'
                     + '<a href="' + escapar(destino) + '" class="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white">Reenviar foto</a>'
                     + '<button type="button" data-aviso-entendido="' + escapar(aviso.id) + '"'
@@ -334,6 +380,22 @@
                     + '</div></div>';
             }).join('');
         });
+    }
+
+    /** Titulo de un elemento de la cola: acta, llegada, incidencia o reclamacion. */
+    function tituloDeCola(acta) {
+        if (acta.tipo === 'llegada') {
+            return 'Llegada a ' + (acta.puestoNombre || 'mi puesto');
+        }
+
+        if (acta.tipo === 'incidencia' || acta.tipo === 'reclamacion') {
+            return (acta.tipo === 'incidencia' ? 'Incidencia' : 'Reclamacion')
+                + (acta.etiqueta ? ' - ' + acta.etiqueta : '')
+                + (acta.mesaNumero ? ' (mesa ' + acta.mesaNumero + ')' : '');
+        }
+
+        return 'Mesa ' + (acta.mesaNumero || acta.cuerpo.polling_table_id)
+            + (acta.cargoNombre ? ' - ' + acta.cargoNombre : '');
     }
 
     function pintarPendientes() {
@@ -344,6 +406,10 @@
         return cola.listar().then(function (actas) {
             if (contador) {
                 contador.textContent = String(actas.length);
+            }
+
+            if (repintarNovedades) {
+                repintarNovedades(actas);
             }
 
             if (!lista) {
@@ -358,10 +424,7 @@
             }
 
             lista.innerHTML = actas.map(function (acta) {
-                var titulo = acta.tipo === 'llegada'
-                    ? 'Llegada a ' + (acta.puestoNombre || 'mi puesto')
-                    : 'Mesa ' + (acta.mesaNumero || acta.cuerpo.polling_table_id)
-                        + (acta.cargoNombre ? ' - ' + acta.cargoNombre : '');
+                var titulo = tituloDeCola(acta);
                 var estado = '';
 
                 if (acta.rechazada) {
@@ -405,7 +468,7 @@
             var id = Number(boton.getAttribute('data-id'));
 
             if (boton.getAttribute('data-accion') === 'descartar') {
-                if (!window.confirm('Descartar esta acta? Se borra del telefono y no se enviara.')) {
+                if (!window.confirm('Descartar este envio? Se borra del telefono y no se enviara.')) {
                     return;
                 }
 
@@ -421,7 +484,7 @@
                 if (resultado.omitida) {
                     mostrar('[data-aviso]', 'Sin conexion o sin sesion: se reintentara solo cuando vuelva la senal.', 'error');
                 } else if (resultado.enviadas > 0 && resultado.rechazadas.length === 0) {
-                    mostrar('[data-aviso]', 'Acta enviada.', 'exito');
+                    mostrar('[data-aviso]', 'Enviado.', 'exito');
                 }
             });
         });
@@ -995,6 +1058,37 @@
         });
     }
 
+    /** Conecta la captura de fotos (miniaturas, quitar, camara y galeria) a un formulario. */
+    function iniciarFotos(formulario) {
+    /* Fotos: miniaturas, quitar y entradas de camara y galeria. */
+    pintarFotos();
+
+    formulario.querySelectorAll('[data-foto-entrada]').forEach(function (entrada) {
+        entrada.addEventListener('change', function () {
+            var archivos = Array.prototype.slice.call(entrada.files || []);
+
+            // Se vacia el campo para poder elegir de nuevo la misma foto
+            // y para no retener los archivos originales.
+            entrada.value = '';
+            agregarArchivos(archivos);
+        });
+    });
+
+    var listaMiniaturas = formulario.querySelector('[data-fotos-miniaturas]');
+
+    if (listaMiniaturas) {
+        listaMiniaturas.addEventListener('click', function (evento) {
+            var boton = evento.target.closest('[data-quitar-foto]');
+
+            if (boton) {
+                quitarFoto(Number(boton.getAttribute('data-quitar-foto')));
+            }
+        });
+    }
+
+    window.addEventListener('pagehide', limpiarFotos);
+    }
+
     /* Captura de acta */
     var formularioActa = document.querySelector('[data-form-acta]');
 
@@ -1061,33 +1155,7 @@
 
         formularioActa.addEventListener('input', actualizarAvisoSuma);
 
-        /* Fotos: miniaturas, quitar y entradas de camara y galeria. */
-        pintarFotos();
-
-        formularioActa.querySelectorAll('[data-foto-entrada]').forEach(function (entrada) {
-            entrada.addEventListener('change', function () {
-                var archivos = Array.prototype.slice.call(entrada.files || []);
-
-                // Se vacia el campo para poder elegir de nuevo la misma foto
-                // y para no retener los archivos originales.
-                entrada.value = '';
-                agregarArchivos(archivos);
-            });
-        });
-
-        var listaMiniaturas = formularioActa.querySelector('[data-fotos-miniaturas]');
-
-        if (listaMiniaturas) {
-            listaMiniaturas.addEventListener('click', function (evento) {
-                var boton = evento.target.closest('[data-quitar-foto]');
-
-                if (boton) {
-                    quitarFoto(Number(boton.getAttribute('data-quitar-foto')));
-                }
-            });
-        }
-
-        window.addEventListener('pagehide', limpiarFotos);
+        iniciarFotos(formularioActa);
 
         /* Cargos y candidatos del catalogo publico (con respaldo en cache sin red). */
         api.pedir('GET', '/api/preconteo/elecciones').then(function (respuesta) {
@@ -1270,6 +1338,573 @@
                 }
             });
         });
+    }
+
+    /* ----------------------------------------------------------------
+     * Novedades: incidencias y reclamaciones ante los jurados
+     * ---------------------------------------------------------------- */
+
+    var ESTADOS_INCIDENCIA = {
+        abierta: 'Recibida', en_revision: 'En revision', escalada: 'Escalada', resuelta: 'Resuelta', descartada: 'Descartada'
+    };
+    var ESTADOS_RECLAMACION = {
+        abierta: 'Recibida', en_revision_juridica: 'En revision juridica', escalada: 'Escalada', cerrada: 'Cerrada'
+    };
+    var RESPUESTAS_JURADO = {
+        pendiente: 'Jurado: sin respuesta', aceptada: 'Jurado: la acepto', rechazada: 'Jurado: la rechazo', no_recibida: 'Jurado: no la recibio'
+    };
+
+    /**
+     * Formulario unico con dos modos (incidencia o reclamacion) para compartir
+     * la captura de fotos. Todo sale por la cola de IndexedDB: con o sin red se
+     * guarda primero en el telefono y se envia despues, con su uuid_cliente.
+     */
+    function iniciarNovedades(formulario) {
+        var parametros = new URLSearchParams(window.location.search);
+        var modo = 'incidencia';
+        var enviando = false;
+        var ubicaciones = [];
+        var eleccionId = null;
+        var cargosCargadosDe = null;
+        var consultando = false;
+        var cargoSugerido = parametros.get('cargo') || '';
+
+        function campo(nombre) {
+            return formulario.querySelector('[name="' + nombre + '"]');
+        }
+
+        function ubicacionElegida() {
+            var valor = campo('ubicacion').value;
+
+            return ubicaciones.filter(function (u) {
+                return u.valor === valor;
+            })[0] || null;
+        }
+
+        function textoDe(selector, texto) {
+            document.querySelectorAll(selector).forEach(function (nodo) {
+                nodo.textContent = texto;
+            });
+        }
+
+        function pintarUbicaciones() {
+            var selector = campo('ubicacion');
+            var previa = selector.value;
+            var visibles = ubicaciones.filter(function (u) {
+                return modo === 'incidencia' || !u.esPuesto;
+            });
+
+            while (selector.firstChild) {
+                selector.removeChild(selector.firstChild);
+            }
+
+            var vacia = document.createElement('option');
+            vacia.value = '';
+            vacia.textContent = visibles.length === 0
+                ? 'No tienes mesas asignadas'
+                : (modo === 'incidencia' ? 'Elige la mesa o el puesto' : 'Elige la mesa');
+            selector.appendChild(vacia);
+
+            visibles.forEach(function (u) {
+                var opcion = document.createElement('option');
+                opcion.value = u.valor;
+                opcion.textContent = u.texto;
+                selector.appendChild(opcion);
+            });
+
+            if (visibles.some(function (u) { return u.valor === previa; })) {
+                selector.value = previa;
+            }
+        }
+
+        function cambiarModo(nuevo) {
+            modo = nuevo;
+            formulario.setAttribute('data-modo', nuevo);
+
+            formulario.querySelectorAll('[data-solo-incidencia]').forEach(function (nodo) {
+                nodo.classList.toggle('hidden', nuevo !== 'incidencia');
+            });
+            formulario.querySelectorAll('[data-solo-reclamacion]').forEach(function (nodo) {
+                nodo.classList.toggle('hidden', nuevo !== 'reclamacion');
+            });
+
+            document.querySelectorAll('[data-modo-boton]').forEach(function (boton) {
+                var activo = boton.getAttribute('data-modo-boton') === nuevo;
+
+                boton.className = 'rounded-lg border px-3 py-3 text-sm font-semibold ' + (activo
+                    ? 'border-primary-600 bg-primary-600 text-white'
+                    : 'border-gray-300 bg-white text-gray-700');
+                boton.setAttribute('aria-selected', activo ? 'true' : 'false');
+            });
+
+            var incidencia = nuevo === 'incidencia';
+
+            textoDe('[data-etiqueta-ubicacion]', incidencia ? 'Mesa o puesto donde ocurrio' : 'Mesa de la reclamacion');
+            textoDe('[data-etiqueta-texto]', incidencia
+                ? 'Describe lo que paso (minimo 10 caracteres)'
+                : 'Hechos: que paso, con detalle (minimo 10 caracteres)');
+            textoDe('[data-etiqueta-fotos]', incidencia
+                ? 'Fotos de lo ocurrido'
+                : 'Foto de la reclamacion escrita (tu copia recibida o firmada)');
+            textoDe('[data-etiqueta-enviar]', incidencia ? 'Guardar y enviar incidencia' : 'Guardar y enviar reclamacion');
+
+            pintarUbicaciones();
+
+            if (!incidencia) {
+                cargarCargos();
+            }
+        }
+
+        /** Cargos que aplican a la mesa elegida (opcional: sin red se deja "No indicar"). */
+        function cargarCargos() {
+            var ubicacion = ubicacionElegida();
+            var selector = campo('cargo');
+
+            if (!ubicacion || !ubicacion.mesaId) {
+                cargosCargadosDe = null;
+                selector.innerHTML = '<option value="">No indicar</option>';
+
+                return;
+            }
+
+            if (cargosCargadosDe === ubicacion.mesaId) {
+                return;
+            }
+
+            cargosCargadosDe = ubicacion.mesaId;
+            selector.innerHTML = '<option value="">No indicar</option>';
+
+            var buscarEleccion = eleccionId
+                ? Promise.resolve(eleccionId)
+                : api.pedir('GET', '/api/preconteo/elecciones').then(function (respuesta) {
+                    var elecciones = respuesta.ok ? (respuesta.datos.data || []) : [];
+                    eleccionId = elecciones.length > 0 ? elecciones[0].id : null;
+
+                    return eleccionId;
+                });
+
+            buscarEleccion.then(function (id) {
+                if (!id || !Cargos) {
+                    return null;
+                }
+
+                return Cargos.cargosParaMesa(api.pedir, id, ubicacion.mesaId);
+            }).then(function (resultado) {
+                // Si mientras tanto eligio otra mesa, esta respuesta ya no sirve.
+                if (!resultado || cargosCargadosDe !== ubicacion.mesaId) {
+                    return;
+                }
+
+                (resultado.respuesta.datos.data || []).forEach(function (cargo) {
+                    var opcion = document.createElement('option');
+                    opcion.value = cargo.id;
+                    opcion.textContent = cargo.nombre;
+                    selector.appendChild(opcion);
+                });
+
+                if (cargoSugerido && String(parametros.get('mesa')) === String(ubicacion.mesaId)) {
+                    selector.value = cargoSugerido;
+                }
+            }).catch(function () {
+                // Sin red el cargo queda como "No indicar": es opcional.
+            });
+        }
+
+        /** Mesas del testigo como opciones: cada puesto (para incidencias de todo el puesto) y sus mesas. */
+        function cargarUbicaciones() {
+            return api.pedir('GET', '/testigos/mis-mesas').then(function (respuesta) {
+                avisarDatosCache(respuesta, true);
+
+                var mesas = respuesta.ok ? (respuesta.datos.data || []) : [];
+                var puestosVistos = {};
+
+                ubicaciones = [];
+
+                mesas.forEach(function (mesa) {
+                    if (!puestosVistos[mesa.puesto_id]) {
+                        puestosVistos[mesa.puesto_id] = true;
+                        ubicaciones.push({
+                            valor: 'p:' + mesa.puesto_id,
+                            texto: 'Todo el puesto: ' + mesa.puesto + ' (' + mesa.municipio + ')',
+                            esPuesto: true,
+                            puestoId: mesa.puesto_id
+                        });
+                    }
+
+                    ubicaciones.push({
+                        valor: 'm:' + mesa.id,
+                        texto: 'Mesa ' + mesa.numero + ' - ' + mesa.puesto,
+                        mesaId: mesa.id,
+                        mesaNumero: mesa.numero,
+                        puestoId: mesa.puesto_id
+                    });
+                });
+            }).catch(function () {
+                ubicaciones = [];
+            }).then(function () {
+                aplicarPrecarga();
+                pintarUbicaciones();
+                prellenarUbicacion();
+            });
+        }
+
+        /** Llegada desde el acta (enlace "Registrar reclamacion por esta mesa"): mesa, cargo y causal ya puestos. */
+        function aplicarPrecarga() {
+            var mesa = parametros.get('mesa');
+
+            if (!mesa || !parametros.get('reclamar')) {
+                return;
+            }
+
+            var existe = ubicaciones.some(function (u) {
+                return u.valor === 'm:' + mesa;
+            });
+
+            if (!existe) {
+                ubicaciones.push({
+                    valor: 'm:' + mesa,
+                    texto: 'Mesa ' + (parametros.get('numero') || mesa),
+                    mesaId: Number(mesa),
+                    mesaNumero: parametros.get('numero') || null,
+                    puestoId: null
+                });
+            }
+        }
+
+        function prellenarUbicacion() {
+            var mesa = parametros.get('mesa');
+
+            if (!mesa || !parametros.get('reclamar')) {
+                cargarCargos();
+
+                return;
+            }
+
+            campo('ubicacion').value = 'm:' + mesa;
+
+            var causal = parametros.get('causal');
+
+            if (causal && formulario.querySelector('[name="causal"] option[value="' + causal + '"]')) {
+                campo('causal').value = causal;
+                campo('causal').dispatchEvent(new Event('change'));
+            }
+
+            var aviso = formulario.querySelector('[data-reclamar-prefill]');
+
+            if (aviso) {
+                aviso.textContent = 'Mesa ' + (parametros.get('numero') || mesa)
+                    + ': el acta que enviaste quedo con una alerta critica. Si los jurados no la corrigieron, '
+                    + 'completa los hechos y toma la foto de tu reclamacion escrita.';
+                aviso.classList.remove('hidden');
+            }
+
+            cargarCargos();
+        }
+
+        /* Modo, texto y causal. */
+        document.querySelectorAll('[data-modo-boton]').forEach(function (boton) {
+            boton.addEventListener('click', function () {
+                cambiarModo(boton.getAttribute('data-modo-boton'));
+            });
+        });
+
+        campo('ubicacion').addEventListener('change', function () {
+            if (modo === 'reclamacion') {
+                cargarCargos();
+            }
+        });
+
+        campo('causal').addEventListener('change', function () {
+            var opcion = campo('causal').options[campo('causal').selectedIndex];
+            var nodo = formulario.querySelector('[data-causal-explicacion]');
+            var texto = opcion ? opcion.getAttribute('data-explicacion') : '';
+
+            if (nodo) {
+                nodo.textContent = texto || '';
+                nodo.classList.toggle('hidden', !texto);
+            }
+        });
+
+        campo('texto').addEventListener('input', function () {
+            textoDe('[data-texto-contador]', campo('texto').value.length + ' caracteres');
+        });
+
+        iniciarFotos(formulario);
+
+        /* Lo que el testigo ya reporto: del servidor (con red) y lo pendiente de enviar (cola). */
+        function itemNovedad(titulo, detalle, etiqueta, color) {
+            return '<li class="border-b border-gray-100 px-4 py-3">'
+                + '<div class="flex items-start justify-between gap-3"><div>'
+                + '<p class="text-sm font-medium text-gray-900">' + escapar(titulo) + '</p>'
+                + '<p class="text-xs text-gray-500">' + escapar(detalle) + '</p></div>'
+                + '<span class="whitespace-nowrap rounded-full px-2 py-0.5 text-xs ' + color + '">' + escapar(etiqueta) + '</span>'
+                + '</div></li>';
+        }
+
+        function fechaCorta(valor) {
+            var fecha = new Date(String(valor || '').replace(' ', 'T'));
+
+            return isNaN(fecha.getTime()) ? '' : fecha.toLocaleString('es-CO');
+        }
+
+        function pintarNovedades(actas) {
+            var lista = document.querySelector('[data-novedades-lista]');
+            var estado = document.querySelector('[data-novedades-estado]');
+
+            if (!lista) {
+                return;
+            }
+
+            var pendientes = (actas || []).filter(function (acta) {
+                return acta.tipo === 'incidencia' || acta.tipo === 'reclamacion';
+            }).map(function (acta) {
+                return acta.rechazada
+                    ? itemNovedad(tituloDeCola(acta), 'Rechazada: ' + (acta.motivoRechazo || acta.ultimoError || 'sin detalle'),
+                        'No enviada', 'bg-red-100 text-red-800')
+                    : itemNovedad(tituloDeCola(acta), 'Guardada ' + fechaCorta(acta.creada), 'Pendiente de enviar', 'bg-amber-100 text-amber-800');
+            });
+
+            function mostrarLista(remotas, aviso) {
+                var html = pendientes.concat(remotas);
+
+                lista.innerHTML = html.length === 0
+                    ? '<li class="px-4 py-6 text-center text-sm text-gray-500">Todavia no has reportado novedades.</li>'
+                    : html.join('');
+
+                if (estado) {
+                    estado.textContent = aviso || '';
+                    estado.classList.toggle('hidden', !aviso);
+                }
+            }
+
+            if (!navigator.onLine || !api.token()) {
+                mostrarLista([], 'Sin conexion: solo se ven las novedades pendientes de enviar.');
+
+                return;
+            }
+
+            if (consultando) {
+                return;
+            }
+
+            consultando = true;
+
+            api.pedir('GET', '/api/testigos/novedades').then(function (respuesta) {
+                if (!respuesta.ok) {
+                    mostrarLista([], 'No se pudo consultar el estado de tus novedades.');
+
+                    return;
+                }
+
+                var datos = respuesta.datos.data || {};
+                var items = [];
+
+                (datos.incidencias || []).forEach(function (i) {
+                    items.push({ fecha: i.created_at, html: itemNovedad(
+                        'Incidencia - ' + i.tipo_etiqueta,
+                        (i.mesa_numero ? 'Mesa ' + i.mesa_numero + ' - ' : '') + i.puesto + ' - ' + fechaCorta(i.created_at),
+                        ESTADOS_INCIDENCIA[i.estado] || i.estado,
+                        i.estado === 'resuelta' ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800'
+                    ) });
+                });
+
+                (datos.reclamaciones || []).forEach(function (r) {
+                    items.push({ fecha: r.created_at, html: itemNovedad(
+                        'Reclamacion - ' + r.causal_etiqueta,
+                        'Mesa ' + r.mesa_numero + ' - ' + (RESPUESTAS_JURADO[r.respuesta_jurado] || '') + ' - ' + fechaCorta(r.created_at),
+                        ESTADOS_RECLAMACION[r.estado] || r.estado,
+                        r.estado === 'cerrada' ? 'bg-green-100 text-green-800' : 'bg-blue-100 text-blue-800'
+                    ) });
+                });
+
+                items.sort(function (a, b) {
+                    return String(b.fecha).localeCompare(String(a.fecha));
+                });
+
+                mostrarLista(items.map(function (item) {
+                    return item.html;
+                }), '');
+            }).catch(function () {
+                mostrarLista([], 'No se pudo consultar el estado de tus novedades.');
+            }).then(function () {
+                consultando = false;
+            });
+        }
+
+        repintarNovedades = pintarNovedades;
+
+        /* Envio. */
+        formulario.addEventListener('submit', function (evento) {
+            evento.preventDefault();
+
+            // Un doble toque no debe guardar dos novedades (cada una tendria su uuid).
+            if (enviando) {
+                return;
+            }
+
+            var ubicacion = ubicacionElegida();
+            var texto = String(campo('texto').value || '').trim();
+            var error = '';
+
+            if (modo === 'incidencia') {
+                if (!campo('tipo').value) {
+                    error = 'Elige el tipo de incidencia.';
+                } else if (!ubicacion) {
+                    error = 'Elige la mesa o el puesto.';
+                }
+            } else if (!ubicacion || !ubicacion.mesaId) {
+                error = 'Elige la mesa de la reclamacion.';
+            } else if (!campo('causal').value) {
+                error = 'Elige el motivo de la reclamacion.';
+            }
+
+            if (!error && texto.length < 10) {
+                error = 'Describe lo ocurrido con al menos 10 caracteres.';
+            }
+
+            if (error) {
+                mostrar('[data-aviso]', error, 'error');
+
+                return;
+            }
+
+            var ahora = new Date().toISOString();
+            var cuerpo;
+            var envio;
+
+            if (modo === 'incidencia') {
+                var tipoCampo = campo('tipo');
+
+                cuerpo = { tipo: tipoCampo.value, descripcion: texto, ocurrida_at: ahora };
+
+                if (ubicacion.mesaId) {
+                    cuerpo.mesa_id = ubicacion.mesaId;
+                } else {
+                    cuerpo.puesto_id = ubicacion.puestoId;
+                }
+
+                envio = {
+                    tipo: 'incidencia',
+                    etiqueta: tipoCampo.options[tipoCampo.selectedIndex].textContent,
+                    mesaNumero: ubicacion.mesaNumero || null
+                };
+            } else {
+                var causalCampo = campo('causal');
+                var cargoElegido = campo('cargo').value;
+
+                cuerpo = {
+                    mesa_id: ubicacion.mesaId,
+                    causal: causalCampo.value,
+                    hechos: texto,
+                    presentada_at: ahora,
+                    respuesta_jurado: campo('respuesta_jurado').value || 'pendiente'
+                };
+
+                if (cargoElegido) {
+                    cuerpo.election_position_id = Number(cargoElegido);
+                }
+
+                if (campo('peticion').value.trim()) {
+                    cuerpo.peticion = campo('peticion').value.trim();
+                }
+
+                if (campo('detalle_respuesta').value.trim()) {
+                    cuerpo.detalle_respuesta = campo('detalle_respuesta').value.trim();
+                }
+
+                if (campo('recuento_realizado').value !== '') {
+                    cuerpo.recuento_realizado = campo('recuento_realizado').value === '1';
+                }
+
+                // Reclamacion que viene de un acta: se vincula solo si sigue siendo la misma mesa y el mismo cargo.
+                var actaVinculada = parametros.get('acta');
+
+                if (actaVinculada && String(parametros.get('mesa')) === String(ubicacion.mesaId)
+                    && (!cargoElegido || cargoElegido === cargoSugerido)) {
+                    cuerpo.precount_record_id = Number(actaVinculada);
+                }
+
+                envio = {
+                    tipo: 'reclamacion',
+                    etiqueta: causalCampo.options[causalCampo.selectedIndex].textContent,
+                    mesaNumero: ubicacion.mesaNumero || null
+                };
+            }
+
+            var boton = formulario.querySelector('[type="submit"]');
+
+            enviando = true;
+
+            if (boton) {
+                boton.disabled = true;
+            }
+
+            // Las fotos pasan de Blob a data URL de una en una, solo ahora.
+            fotos.reduce(function (cadena, foto) {
+                return cadena.then(function (urls) {
+                    return blobADataUrl(foto.blob).then(function (url) {
+                        urls.push(url);
+
+                        return urls;
+                    });
+                });
+            }, Promise.resolve([])).then(function (urls) {
+                if (urls.length > 0) {
+                    cuerpo.imagenes = urls;
+                }
+
+                return modo === 'incidencia' ? obtenerPosicion() : null;
+            }).then(function (posicion) {
+                if (posicion) {
+                    cuerpo.latitud = posicion.latitud;
+                    cuerpo.longitud = posicion.longitud;
+                }
+
+                envio.cuerpo = cuerpo;
+
+                // Primero a la cola, siempre: nada se pierde aunque la red falle a medias.
+                return encolar(envio);
+            }).then(function () {
+                formulario.reset();
+                limpiarFotos();
+                textoDe('[data-texto-contador]', '0 caracteres');
+
+                var explicacion = formulario.querySelector('[data-causal-explicacion]');
+
+                if (explicacion) {
+                    explicacion.classList.add('hidden');
+                }
+
+                mostrar('[data-aviso]', 'Guardada en el telefono. Se envia en cuanto haya red.', 'exito');
+
+                return ciclo();
+            }).then(function (resultado) {
+                if (resultado && resultado.enviadas > 0 && resultado.rechazadas.length === 0 && resultado.avisosNuevos === 0) {
+                    mostrar('[data-aviso]', 'Enviada correctamente.', 'exito');
+                }
+            }).catch(function () {
+                mostrar('[data-aviso]', 'No se pudo guardar en el telefono. No cierres la pantalla e intenta de nuevo.', 'error');
+            }).then(function () {
+                enviando = false;
+
+                if (boton) {
+                    boton.disabled = false;
+                }
+            });
+        });
+
+        window.addEventListener('online', function () {
+            cola.listar().then(pintarNovedades);
+        });
+
+        cambiarModo(parametros.get('reclamar') ? 'reclamacion' : 'incidencia');
+        cargarUbicaciones();
+    }
+
+    var formularioNovedad = document.querySelector('[data-form-novedad]');
+
+    if (formularioNovedad) {
+        iniciarNovedades(formularioNovedad);
     }
 
     /* Reenvio manual desde la pantalla de pendientes. */

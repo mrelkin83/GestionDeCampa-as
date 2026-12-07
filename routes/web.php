@@ -26,6 +26,7 @@ use App\Controllers\Web\EleccionWebController;
 use App\Controllers\Web\EventoWebController;
 use App\Controllers\Web\FinanzasWebController;
 use App\Controllers\Web\GestionTestigosWebController;
+use App\Controllers\Web\NovedadesWebController;
 use App\Controllers\Web\ImportacionDivipolWebController;
 use App\Controllers\Web\RevisionActaWebController;
 use App\Controllers\Web\SegmentoWebController;
@@ -79,6 +80,29 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
         ->middleware('permission:diad.actas.validate');
     // La foto la ve quien valida o el testigo que la subio (se comprueba dentro).
     $router->get('/dia-d/evidencia/{id}/imagen', [RevisionActaWebController::class, 'imagen']);
+
+    // Incidencias del testigo y reclamaciones ante jurados (Fase E). Ver: .view; cambiar: .manage.
+    // Las rutas fijas (exportar) van antes de '/{id}'.
+    $router->get('/dia-d/incidencias', [NovedadesWebController::class, 'incidencias'])
+        ->middleware('permission:diad.incidencias.view');
+    $router->get('/dia-d/incidencias/exportar', [NovedadesWebController::class, 'exportarIncidencias'])
+        ->middleware('permission:diad.incidencias.view');
+    $router->get('/dia-d/incidencias/{id}', [NovedadesWebController::class, 'incidencia'])
+        ->middleware('permission:diad.incidencias.view');
+    $router->post('/dia-d/incidencias/{id}', [NovedadesWebController::class, 'actualizarIncidencia'])
+        ->middleware('permission:diad.incidencias.manage');
+    $router->get('/dia-d/reclamaciones', [NovedadesWebController::class, 'reclamaciones'])
+        ->middleware('permission:diad.reclamaciones.view');
+    $router->get('/dia-d/reclamaciones/exportar', [NovedadesWebController::class, 'exportarReclamaciones'])
+        ->middleware('permission:diad.reclamaciones.view');
+    $router->get('/dia-d/reclamaciones/{id}', [NovedadesWebController::class, 'reclamacion'])
+        ->middleware('permission:diad.reclamaciones.view');
+    $router->get('/dia-d/reclamaciones/{id}/pdf', [NovedadesWebController::class, 'pdfReclamacion'])
+        ->middleware('permission:diad.reclamaciones.view');
+    $router->post('/dia-d/reclamaciones/{id}', [NovedadesWebController::class, 'actualizarReclamacion'])
+        ->middleware('permission:diad.reclamaciones.manage');
+    // La foto la ve quien la subio o quien tiene el permiso .view (se comprueba dentro).
+    $router->get('/dia-d/novedades/evidencia/{id}', [NovedadesWebController::class, 'evidencia']);
 
     // Auditoria (solo lectura). /auditoria/datos lo usa assets/js/auditoria.js y comparte
     // controlador con /api/internal/auditoria.

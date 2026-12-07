@@ -31,6 +31,7 @@ final class TestigoWebController extends WebController
     private const PANTALLAS = [
         '' => ['plantilla' => 'inicio', 'titulo' => 'Mis mesas'],
         'acta' => ['plantilla' => 'acta', 'titulo' => 'Capturar acta'],
+        'novedades' => ['plantilla' => 'novedades', 'titulo' => 'Novedades'],
         'pendientes' => ['plantilla' => 'pendientes', 'titulo' => 'Pendientes de enviar'],
         'perfil' => ['plantilla' => 'perfil', 'titulo' => 'Mi cuenta'],
     ];

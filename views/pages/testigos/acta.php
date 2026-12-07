@@ -12,6 +12,8 @@
 $this->extend('layouts/testigos');
 $this->section('content');
 ?>
+<div data-reclamar-avisos class="mb-4 hidden space-y-2" role="status"></div>
+
 <form data-form-acta class="space-y-4">
     <div class="rounded-xl border border-gray-200 bg-white p-4">
         <p class="text-xs uppercase tracking-wide text-gray-500">Mesa</p>

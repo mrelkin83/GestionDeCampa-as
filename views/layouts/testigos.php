@@ -14,6 +14,7 @@
 $navegacion = [
     '' => ['texto' => 'Mesas', 'icono' => 'tablero'],
     'acta' => ['texto' => 'Acta', 'icono' => 'editar'],
+    'novedades' => ['texto' => 'Novedades', 'icono' => 'bandera'],
     'pendientes' => ['texto' => 'Pendientes', 'icono' => 'alerta'],
     'perfil' => ['texto' => 'Cuenta', 'icono' => 'usuarios'],
 ];
@@ -54,7 +55,7 @@ $navegacion = [
 </main>
 
 <nav class="fixed bottom-0 left-0 right-0 z-10 border-t border-gray-200 bg-white" data-si-sesion>
-    <ul class="grid grid-cols-4">
+    <ul class="grid grid-cols-5">
         <?php foreach ($navegacion as $clave => $item): ?>
             <?php $activo = $vista === $clave; ?>
             <li>
