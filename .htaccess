@@ -7,6 +7,11 @@
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
+    # Pasar el encabezado Authorization (Bearer) a PHP: Apache no lo expone
+    # por defecto ni con mod_php ni con php-fpm. Sin esto la API responde 401.
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
     # --- HTTPS ---------------------------------------------------------
     # En produccion el VirtualHost del puerto 80 ya redirige a HTTPS
     # (deploy/apache/plataforma.conf). Si no puede hacerlo alli, descomente

@@ -108,6 +108,27 @@ final class Request
             }
         }
 
+        // Apache (mod_php y proxy_fcgi) no expone Authorization como
+        // HTTP_AUTHORIZATION salvo con CGIPassAuth; tras una reescritura del
+        // .htaccess llega como REDIRECT_HTTP_AUTHORIZATION. Sin esto, todo
+        // Bearer token responde 401 detras de Apache.
+        if (!isset($headers['authorization'])) {
+            $authorization = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? null;
+
+            if ($authorization === null && function_exists('getallheaders')) {
+                foreach ((array) getallheaders() as $name => $value) {
+                    if (strtolower((string) $name) === 'authorization') {
+                        $authorization = $value;
+                        break;
+                    }
+                }
+            }
+
+            if (is_string($authorization) && $authorization !== '') {
+                $headers['authorization'] = $authorization;
+            }
+        }
+
         return $headers;
     }
 

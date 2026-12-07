@@ -257,6 +257,25 @@ comprobar(
 );
 comprobar('el sexto intento se bloquea con 429', $estados[5] === 429, json_encode($estados));
 
+// Detras de Apache (mod_php o proxy_fcgi) el Bearer no llega como
+// HTTP_AUTHORIZATION sino como REDIRECT_HTTP_AUTHORIZATION (regla del
+// .htaccess). Sin este respaldo toda la API respondia 401 en Apache.
+$servidorOriginal = $_SERVER;
+unset($_SERVER['HTTP_AUTHORIZATION']);
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_SERVER['REQUEST_URI'] = '/api/auth/me';
+$_SERVER['REDIRECT_HTTP_AUTHORIZATION'] = 'Bearer token-de-apache';
+comprobar(
+    'capture() toma el Bearer de REDIRECT_HTTP_AUTHORIZATION (Apache)',
+    Request::capture()->bearerToken() === 'token-de-apache'
+);
+$_SERVER['HTTP_AUTHORIZATION'] = 'Bearer token-directo';
+comprobar(
+    'capture() prefiere HTTP_AUTHORIZATION cuando existe',
+    Request::capture()->bearerToken() === 'token-directo'
+);
+$_SERVER = $servidorOriginal;
+
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 
 exit($falla === 0 ? 0 : 1);
