@@ -35,15 +35,16 @@ Abre la app y entra en **"Capturar acta"** (`/testigos/acta`).
    - **Total de sufragantes** (obligatorio).
    - **Votos nulos** (obligatorio; si no hay, deja 0).
    - **Tarjetones no marcados** (obligatorio; si no hay, deja 0).
-5. **Revisa la suma antes de enviar:** *votos de candidatos + nulos + no marcados* debe ser igual a *total de sufragantes*. Si no da, revisa lo que digitaste. Si el E-14 físico de verdad no cuadra, envíalo tal cual y escríbelo en **Observaciones**; el coordinador lo revisará.
-6. **Toma la foto del E-14:**
+5. **Voto en blanco [Cambia con la Fase G]:** hoy la app **no tiene casilla para el voto en blanco**. Si el E-14 trae votos en blanco, escribe en **Observaciones**: `VOTO EN BLANCO: <número>`. Ejemplo: `VOTO EN BLANCO: 12`. En ese caso la suma de la app no va a cuadrar y el acta llegará marcada para revisión. Es normal: el coordinador la valida con tu observación y la foto.
+6. **Revisa la suma antes de enviar:** *votos de candidatos + voto en blanco + nulos + no marcados* debe ser igual a *total de sufragantes*. Si no da, revisa lo que digitaste. Si el E-14 físico de verdad no cuadra, envíalo tal cual y escríbelo en **Observaciones**; el coordinador lo revisará.
+7. **Toma la foto del E-14:**
    - El acta completa, de frente, sin cortar bordes, con buena luz, sin sombra ni reflejo y enfocada.
    - Que se lean el encabezado (departamento, municipio, zona, puesto, mesa) y todas las casillas.
    - Formato JPG o PNG (la cámara del celular ya lo hace así).
    - Hoy la app envía **una** foto por acta: escoge la mejor.
    - La foto no es obligatoria, pero **sin foto el acta no se puede verificar**. Tómala siempre.
-7. **Observaciones:** tachones, enmendaduras, reclamaciones, acta incompleta o cualquier novedad.
-8. Pulsa **Enviar**. La app puede pedir tu ubicación; acéptala si puedes. Si la niegas, el acta se envía igual.
+8. **Observaciones:** voto en blanco (mientras no exista la casilla), tachones, enmendaduras, reclamaciones, acta incompleta o cualquier novedad.
+9. Pulsa **Enviar**. La app puede pedir tu ubicación; acéptala si puedes. Si la niegas, el acta se envía igual.
 
 Después del envío, la revisión (alertas, comparación con la IA y validación) la hace el coordinador. **El testigo no ve esas alertas**; si hay un problema, el coordinador te llamará.
 
@@ -125,7 +126,7 @@ En la pantalla de revisión:
 
 | Código | Gravedad | Significado | Acción |
 |---|---|---|---|
-| `SUMA_INVALIDA` | Crítica | Candidatos + nulos + no marcados ≠ sufragantes | Compara con la foto. Si el error es de digitación, observa y pide la corrección. Si el E-14 físico no cuadra, documéntalo en el comentario |
+| `SUMA_INVALIDA` | Crítica | Candidatos + nulos + no marcados ≠ sufragantes | **Primero revisa las Observaciones:** si la diferencia es igual al `VOTO EN BLANCO` anotado por el testigo y la foto lo confirma, valida el acta. **[Cambia con la Fase G: se agrega la casilla del voto en blanco]** Si no, compara con la foto. Si el error es de digitación, observa y pide la corrección. Si el E-14 físico no cuadra, documéntalo en el comentario |
 | `VOTOS_SUPERAN_SUFRAGANTES` | Crítica | Hay más votos que sufragantes | Igual que la anterior; es posible material de reclamación |
 | `DISCREPANCIA_IA` | Crítica | La IA leyó cifras distintas a las digitadas | Mira la foto. Decide tú: la IA también se equivoca |
 | `MESA_NO_COINCIDE_FOTO` | Crítica | El encabezado de la foto es de otra mesa | Llama al testigo: foto equivocada o mesa equivocada |
