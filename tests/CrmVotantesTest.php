@@ -143,6 +143,7 @@ $crear = $app->handle(Request::create('POST', '/api/crm/votantes', [], [
     'celular' => '3001112233',
     'municipio_id' => $mpio->getKey(),
     'intencion_voto' => 'a_favor',
+    'consentimiento_sensibles' => true,
 ], $cabA));
 
 comprobar('POST votante responde 201', $crear->status() === 201, 'estado: ' . $crear->status() . ' ' . $crear->content());
@@ -470,6 +471,116 @@ comprobar('el detalle incluye la muestra de votantes', isset($detalle->decoded()
 $borra = $app->handle(Request::create('DELETE', '/api/crm/segmentos/' . $segEstaticoId, [], [], $cabA));
 comprobar('borrar segmento responde 200', $borra->status() === 200);
 comprobar('el segmento ya no existe', Segmento::find($segEstaticoId) === null);
+
+echo "=== 9. Ley 1581: consentimiento y datos sensibles ===\n";
+
+$baseLey = [
+    'campana_id' => $idA, 'tipo_documento' => 'CC', 'primer_nombre' => 'Laura', 'primer_apellido' => 'Rios',
+];
+
+// Autorizar comunicaciones exige el medio.
+$sinMedio = $app->handle(Request::create('POST', '/api/crm/votantes', [], $baseLey + [
+    'documento' => '7001', 'acepta_comunicaciones' => true,
+], $cabA));
+comprobar('autorizar comunicaciones sin medio da 422', $sinMedio->status() === 422, $sinMedio->status() . ' ' . $sinMedio->content());
+comprobar('el error senala consentimiento_medio', isset($sinMedio->decoded()['errors']['consentimiento_medio']));
+comprobar('no se crea el votante si falla', Votante::where('votantes.documento', '=', '7001')->first() === null);
+
+$medioMalo = $app->handle(Request::create('POST', '/api/crm/votantes', [], $baseLey + [
+    'documento' => '7001', 'acepta_comunicaciones' => true, 'consentimiento_medio' => 'telepatia',
+], $cabA));
+comprobar('un medio fuera del catalogo da 422', $medioMalo->status() === 422);
+
+$conMedio = $app->handle(Request::create('POST', '/api/crm/votantes', [], $baseLey + [
+    'documento' => '7002', 'acepta_comunicaciones' => true, 'consentimiento_medio' => 'verbal_registrado',
+], $cabA));
+comprobar('con medio se crea (201)', $conMedio->status() === 201, $conMedio->status() . ' ' . $conMedio->content());
+$conMedioV = Votante::find((int) ($conMedio->decoded()['data']['id'] ?? 0));
+comprobar('guarda fecha y medio del consentimiento', $conMedioV !== null
+    && $conMedioV->getAttribute('consentimiento_fecha') !== null
+    && (string) $conMedioV->getAttribute('consentimiento_medio') === 'verbal_registrado'
+    && (int) $conMedioV->getAttribute('acepta_comunicaciones') === 1);
+
+// Sin indicar nada: no autorizado.
+$sinIndicar = $app->handle(Request::create('POST', '/api/crm/votantes', [], $baseLey + ['documento' => '7003'], $cabA));
+$sinIndicarV = Votante::find((int) ($sinIndicar->decoded()['data']['id'] ?? 0));
+comprobar('un alta sin consentimiento queda sin autorizacion', $sinIndicarV !== null
+    && (int) $sinIndicarV->getAttribute('acepta_comunicaciones') === 0
+    && $sinIndicarV->getAttribute('consentimiento_fecha') === null);
+
+// Revocar desde la edicion deja fecha y medio de la revocacion.
+$revoca = $app->handle(Request::create('PUT', '/api/crm/votantes/' . $conMedioV->getKey(), [], [
+    'acepta_comunicaciones' => false, 'consentimiento_medio' => 'llamada',
+], $cabA));
+$conMedioV = Votante::find($conMedioV->getKey());
+comprobar('revocar por la API responde 200', $revoca->status() === 200, $revoca->content());
+comprobar('la revocacion guarda fecha y medio', (int) $conMedioV->getAttribute('acepta_comunicaciones') === 0
+    && $conMedioV->getAttribute('consentimiento_revocado_fecha') !== null
+    && (string) $conMedioV->getAttribute('consentimiento_revocado_medio') === 'llamada');
+
+// Intencion de voto: dato sensible.
+$sinSensibles = $app->handle(Request::create('POST', '/api/crm/votantes', [], $baseLey + [
+    'documento' => '7004', 'intencion_voto' => 'a_favor',
+], $cabA));
+comprobar('intencion_voto sin consentimiento sensible da 422', $sinSensibles->status() === 422, $sinSensibles->status() . ' ' . $sinSensibles->content());
+comprobar('el mensaje explica el motivo', str_contains((string) ($sinSensibles->decoded()['errors']['intencion_voto'][0] ?? ''), 'sensible'));
+
+$sinDefinir = $app->handle(Request::create('POST', '/api/crm/votantes', [], $baseLey + [
+    'documento' => '7004', 'intencion_voto' => 'sin_definir',
+], $cabA));
+comprobar('sin_definir no es un dato sensible y pasa', $sinDefinir->status() === 201, $sinDefinir->status() . ' ' . $sinDefinir->content());
+$sinDefinirId = (int) ($sinDefinir->decoded()['data']['id'] ?? 0);
+
+$editaSin = $app->handle(Request::create('PUT', '/api/crm/votantes/' . $sinDefinirId, [], ['intencion_voto' => 'en_contra'], $cabA));
+comprobar('editar intencion_voto sin consentimiento sensible da 422', $editaSin->status() === 422);
+
+$contactoSin = $app->handle(Request::create('POST', '/api/crm/votantes/' . $sinDefinirId . '/contacto', [], [
+    'tipo' => 'llamada', 'resultado' => 'exitoso', 'intencion_voto_despues' => 'a_favor',
+], $cabA));
+comprobar('registrar una intencion en un contacto exige el mismo consentimiento', $contactoSin->status() === 422, $contactoSin->status() . ' ' . $contactoSin->content());
+comprobar('y no cambia la intencion guardada', (string) Votante::find($sinDefinirId)->getAttribute('intencion_voto') === 'sin_definir');
+
+$editaCon = $app->handle(Request::create('PUT', '/api/crm/votantes/' . $sinDefinirId, [], [
+    'intencion_voto' => 'en_contra', 'consentimiento_sensibles' => true,
+], $cabA));
+$sensV = Votante::find($sinDefinirId);
+comprobar('con consentimiento sensible en la misma peticion se guarda', $editaCon->status() === 200
+    && (string) $sensV->getAttribute('intencion_voto') === 'en_contra'
+    && (int) $sensV->getAttribute('consentimiento_sensibles') === 1
+    && $sensV->getAttribute('consentimiento_sensibles_fecha') !== null, $editaCon->status() . ' ' . $editaCon->content());
+
+// ---------------------------------------------------------------------
+// Exportacion de votantes: permiso y auditoria
+// ---------------------------------------------------------------------
+$rolAnalista = Role::where('name', 'analista')->first();
+
+if ($rolAnalista !== null) {
+    $analista = crearUsuario($rolAnalista, 'analista@plataforma.test', '5555555555');
+    $analista->campanas()->attach($idA, ['role_id' => $rolAnalista->getKey(), 'is_active' => 1]);
+    $cabAnalista = ['Accept' => 'application/json', 'Content-Type' => 'application/json', 'Authorization' => 'Bearer ' . Auth::createToken($analista, 'prueba')];
+
+    $sinPermiso = $app->handle(Request::create('POST', '/api/reportes/generar', [], [
+        'campana_id' => $idA, 'nombre' => 'Prohibido', 'tipo' => 'votantes', 'formato' => 'csv',
+    ], $cabAnalista));
+    comprobar('exportar votantes sin crm.votantes.export da 403', $sinPermiso->status() === 403, (string) $sinPermiso->status());
+}
+
+$antes = (int) ($db->selectOne("SELECT COUNT(*) AS n FROM `auditoria` WHERE `accion` = 'votantes.exportar'")['n'] ?? 0);
+
+$exporta = $app->handle(Request::create('POST', '/api/reportes/generar', [], [
+    'campana_id' => $idA, 'nombre' => 'Votantes para auditar', 'tipo' => 'votantes', 'formato' => 'csv',
+    'filtros' => ['fecha_inicio' => '2020-01-01'],
+], $cabA));
+comprobar('un admin con permiso exporta votantes', $exporta->status() === 201, $exporta->status() . ' ' . $exporta->content());
+
+$fila = $db->selectOne("SELECT `datos`, `user_id`, `entidad` FROM `auditoria` WHERE `accion` = 'votantes.exportar' ORDER BY `id` DESC LIMIT 1");
+$datosAud = json_decode((string) ($fila['datos'] ?? ''), true) ?: [];
+$despues = (int) ($db->selectOne("SELECT COUNT(*) AS n FROM `auditoria` WHERE `accion` = 'votantes.exportar'")['n'] ?? 0);
+comprobar('la exportacion deja una entrada en la auditoria', $despues === $antes + 1, "{$antes} -> {$despues}");
+comprobar('la auditoria registra quien exporto', (int) ($fila['user_id'] ?? 0) === (int) $usuarioA->getKey());
+comprobar('la auditoria guarda filtros y cantidad, sin datos personales', ($datosAud['filtros']['fecha_inicio'] ?? null) === '2020-01-01'
+    && is_int($datosAud['cantidad'] ?? null) && $datosAud['cantidad'] > 0
+    && !str_contains((string) $fila['datos'], 'Laura') && !str_contains((string) $fila['datos'], '7002'), (string) ($fila['datos'] ?? ''));
 
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 

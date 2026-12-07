@@ -68,6 +68,13 @@ final class ReporteController extends Controller
             return $this->forbidden('No tiene acceso a esta campana');
         }
 
+        // Exportar votantes (datos personales) exige su permiso propio.
+        if ($datos['tipo'] === 'votantes'
+            && !$this->user($request)->hasPermission(ReporteService::PERMISO_EXPORTAR_VOTANTES)
+        ) {
+            return $this->forbidden('No tiene permiso para exportar votantes');
+        }
+
         $reporte = Reporte::create([
             'campana_id' => $campanaId,
             'generado_por_id' => $this->user($request)->getKey(),
@@ -103,6 +110,12 @@ final class ReporteController extends Controller
 
         if (!$this->puedeAcceder($request, $reporte)) {
             return $this->forbidden('No tiene acceso a este reporte');
+        }
+
+        if ((string) $reporte->getAttribute('tipo') === 'votantes'
+            && !$this->user($request)->hasPermission(ReporteService::PERMISO_EXPORTAR_VOTANTES)
+        ) {
+            return $this->forbidden('No tiene permiso para exportar votantes');
         }
 
         $ruta = $reporte->getAttribute('archivo_path');

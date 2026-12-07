@@ -6,11 +6,14 @@ namespace App\Controllers\Web;
 
 use App\Core\Dates;
 use App\Core\QueryBuilder;
+use App\Core\Session;
+use App\Core\ValidationException;
 use App\Core\Request;
 use App\Core\Response;
 use App\Models\Contacto;
 use App\Models\Municipio;
 use App\Models\Votante;
+use App\Services\ConsentimientoService;
 
 /**
  * CRM de votantes en la interfaz web.
@@ -24,6 +27,11 @@ final class VotanteWebController extends WebController
 {
     /** Opciones de intencion de voto, las del catalogo de la tabla. */
     private const INTENCIONES = ['a_favor', 'en_contra', 'indeciso', 'sin_definir'];
+
+    public function __construct(
+        private readonly ConsentimientoService $consentimiento = new ConsentimientoService()
+    ) {
+    }
 
     public function index(Request $request): Response
     {
@@ -109,6 +117,13 @@ final class VotanteWebController extends WebController
             return $this->conError('/votantes/nuevo', 'Ya existe un votante con ese documento en la campana.');
         }
 
+        // Ley 1581: consentimiento y dato sensible (intencion_voto).
+        $datos = $this->conConsentimiento($request, $datos, null);
+
+        if ($datos === null) {
+            return $this->redirigir('/votantes/nuevo');
+        }
+
         $votante = Votante::create($datos + ['campana_id' => $campanaId, 'estado' => 'activo']);
 
         return $this->conExito('/votantes/' . $votante->getKey(), 'Votante registrado.');
@@ -172,7 +187,13 @@ final class VotanteWebController extends WebController
             'municipio_id' => 'nullable|integer|exists:municipios,id',
             'intencion_voto' => 'nullable|in:' . implode(',', self::INTENCIONES),
             'observaciones' => 'nullable|string|max:1000',
-        ]);
+        ] + ConsentimientoService::reglas());
+
+        if ($datos === null) {
+            return $this->redirigir('/votantes/' . $id . '/editar');
+        }
+
+        $datos = $this->conConsentimiento($request, $datos, $votante);
 
         if ($datos === null) {
             return $this->redirigir('/votantes/' . $id . '/editar');
@@ -236,7 +257,35 @@ final class VotanteWebController extends WebController
             'municipio_id' => 'nullable|integer|exists:municipios,id',
             'intencion_voto' => 'nullable|in:' . implode(',', self::INTENCIONES),
             'observaciones' => 'nullable|string|max:1000',
-        ];
+        ] + ConsentimientoService::reglas();
+    }
+
+    /**
+     * Aplica las reglas de consentimiento (Ley 1581) a lo ya validado.
+     * Las casillas del formulario no viajan si estan sin marcar, asi que su
+     * ausencia se lee como "no autoriza". Si algo falla, recuerda el
+     * formulario con el error y devuelve null.
+     *
+     * @param array<string, mixed> $datos
+     * @return array<string, mixed>|null
+     */
+    private function conConsentimiento(Request $request, array $datos, ?Votante $actual): ?array
+    {
+        // "Sin definir" llega como vacio; la columna no admite NULL.
+        if (array_key_exists('intencion_voto', $datos) && ($datos['intencion_voto'] === null || $datos['intencion_voto'] === '')) {
+            $datos['intencion_voto'] = 'sin_definir';
+        }
+
+        $datos['acepta_comunicaciones'] = $request->has('acepta_comunicaciones') ? 1 : 0;
+        $datos['consentimiento_sensibles'] = $request->has('consentimiento_sensibles') ? 1 : 0;
+
+        try {
+            return $this->consentimiento->aplicar($datos, $actual);
+        } catch (ValidationException $e) {
+            Session::recordarFormulario($request->except(['_token', 'password']), $e->errors());
+
+            return null;
+        }
     }
 
     /** @return list<array{valor: string, texto: string}> */

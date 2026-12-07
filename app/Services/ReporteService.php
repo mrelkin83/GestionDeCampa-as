@@ -59,6 +59,44 @@ final class ReporteService
                 'mensaje_error' => $e->getMessage(),
             ]);
         }
+
+        $this->auditarExportacionDeVotantes($reporte);
+    }
+
+    /** Permiso que exige exportar datos de votantes. */
+    public const PERMISO_EXPORTAR_VOTANTES = 'crm.votantes.export';
+
+    /**
+     * Deja constancia de toda exportacion de votantes (Ley 1581): quien,
+     * cuando, con que filtros y cuantos registros. Nunca se guardan datos
+     * personales, solo la cantidad y los filtros.
+     */
+    private function auditarExportacionDeVotantes(Reporte $reporte): void
+    {
+        if ((string) $reporte->getAttribute('tipo') !== 'votantes') {
+            return;
+        }
+
+        try {
+            [$filtro, $bindings] = $this->filtroFechas($reporte, 'created_at');
+            $fila = Database::connection()->selectOne(
+                'SELECT COUNT(*) AS total FROM `votantes` WHERE `campana_id` = ? AND `deleted_at` IS NULL' . $filtro,
+                [(int) $reporte->getAttribute('campana_id'), ...$bindings]
+            );
+            $cantidad = (int) ($fila['total'] ?? 0);
+        } catch (Throwable) {
+            $cantidad = -1;
+        }
+
+        $filtros = $reporte->getAttribute('filtros');
+
+        Auditoria::registrar('votantes.exportar', 'reporte', (int) $reporte->getKey(), [
+            'campana_id' => (int) $reporte->getAttribute('campana_id'),
+            'formato' => (string) $reporte->getAttribute('formato'),
+            'filtros' => is_array($filtros) ? $filtros : [],
+            'cantidad' => $cantidad,
+            'resultado' => (string) $reporte->getAttribute('estado'),
+        ]);
     }
 
     /** Ruta absoluta del archivo de un reporte. */

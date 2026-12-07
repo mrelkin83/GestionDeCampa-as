@@ -223,9 +223,14 @@ final class ComunicacionWebController extends WebController
         $envio->update(['estado' => 'enviando', 'fecha_inicio_envio' => Dates::nowString()]);
         $creados = $this->comunicacion->materializar($envio);
 
+        $excluidos = $this->comunicacion->excluidosDelEnvio($envio->refresh());
+        $aviso = $excluidos > 0
+            ? " {$excluidos} votante(s) quedaron fuera por no haber autorizado recibir comunicaciones (Ley 1581)."
+            : '';
+
         return $creados === 0
-            ? $this->conError('/comunicacion/campanas', 'Nadie de la audiencia tiene datos de contacto para ese canal.')
-            : $this->conExito('/comunicacion/campanas', "{$creados} mensajes en cola. El proceso trabajador los entrega.");
+            ? $this->conError('/comunicacion/campanas', 'Nadie de la audiencia esta autorizado y tiene datos de contacto para ese canal.' . $aviso)
+            : $this->conExito('/comunicacion/campanas', "{$creados} mensajes en cola. El proceso trabajador los entrega." . $aviso);
     }
 
     public function cancelar(Request $request, string $id): Response

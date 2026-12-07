@@ -428,6 +428,8 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
     | criptografica de su peticion y falla cerrado si no cuadra.
     */
     $router->post('/webhooks/twilio/sms', [WebhookController::class, 'twilioSMS']);
+    // SMS entrante (bajas por STOP/BAJA): se configura como webhook de mensajes entrantes en Twilio.
+    $router->post('/webhooks/twilio/entrante', [WebhookController::class, 'twilioEntrante']);
     $router->post('/webhooks/ses/events', [WebhookController::class, 'sesEvents']);
     // Meta verifica el webhook por GET y envia los eventos por POST.
     $router->get('/webhooks/whatsapp/events', [WebhookController::class, 'whatsappEvents']);

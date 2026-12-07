@@ -269,6 +269,7 @@ $crear = $app->handle(Request::create('POST', '/votantes', [], [
     'primer_nombre' => 'Ana', 'primer_apellido' => 'Gomez',
     'celular' => '3001112233', 'municipio_id' => $mpio->getKey(),
     'intencion_voto' => 'a_favor',
+    'consentimiento_sensibles' => '1',
 ], $form));
 
 $votante = Votante::where('votantes.documento', '=', '1001001001')->first();
@@ -279,6 +280,15 @@ comprobar('el votante queda en la campana activa', $votante !== null
     && (int) $votante->getAttribute('campana_id') === (int) $campana->getKey());
 
 $idVotante = (int) $votante->getKey();
+
+// Ley 1581: sin autorizacion de datos sensibles no se guarda la intencion de voto.
+$sinSens = $app->handle(Request::create('POST', '/votantes', [], [
+    '_token' => Session::token(),
+    'documento' => '1001001099', 'tipo_documento' => 'CC',
+    'primer_nombre' => 'Sin', 'primer_apellido' => 'Permiso', 'intencion_voto' => 'a_favor',
+], $form));
+comprobar('la web no guarda intencion_voto sin consentimiento sensible', Votante::where('votantes.documento', '=', '1001001099')->first() === null
+    && $sinSens->status() === 302);
 
 $ficha = $app->handle(Request::create('GET', '/votantes/' . $idVotante, [], [], $html));
 comprobar('la ficha del votante responde 200', $ficha->status() === 200);

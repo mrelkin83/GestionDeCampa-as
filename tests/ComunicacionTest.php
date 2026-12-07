@@ -148,6 +148,7 @@ $cabSuper = $json + ['Authorization' => 'Bearer ' . Auth::createToken($superAdmi
 function crearVotante(int $campanaId, string $doc, string $nombre, array $extra = []): Votante
 {
     return Votante::create($extra + [
+        'acepta_comunicaciones' => 1,
         'campana_id' => $campanaId,
         'documento' => $doc,
         'tipo_documento' => 'CC',
@@ -829,6 +830,120 @@ comprobar('ver un envio de otra campana da 403', $verAjena->status() === 403);
 
 $superEntra = $app->handle(Request::create('GET', '/api/comunicacion/campanas', ['campana_id' => $idA], [], $cabSuper));
 comprobar('el super_admin entra a cualquier campana', $superEntra->status() === 200);
+
+echo "=== 9. Ley 1581: solo se escribe a quien autorizo ===\n";
+
+// Tres titulares nuevos: autorizado, con baja, y uno creado sin indicar nada
+// (la columna arranca en 0: sin autorizacion previa no hay envio).
+$autorizado = crearVotante($idA, '9009009001', 'Autorizada', ['telefono' => '3001230001', 'acepta_comunicaciones' => 1]);
+$conBaja = crearVotante($idA, '9009009002', 'ConBaja', ['telefono' => '3001230002', 'acepta_comunicaciones' => 0]);
+$sinDato = Votante::create([
+    'campana_id' => $idA, 'documento' => '9009009003', 'tipo_documento' => 'CC',
+    'primer_nombre' => 'SinDato', 'primer_apellido' => 'Perez', 'estado' => 'activo', 'telefono' => '3001230003',
+]);
+$sinDato = Votante::find((int) $sinDato->getKey());
+
+comprobar('un votante creado sin indicar consentimiento arranca sin autorizacion', (int) $sinDato->getAttribute('acepta_comunicaciones') === 0);
+
+$segLey = Segmento::create([
+    'campana_id' => $idA, 'created_by_id' => $usuarioA->getKey(),
+    'nombre' => 'Prueba Ley 1581', 'es_dinamico' => false, 'total_votantes' => 0,
+]);
+$segLey->votantes()->attach([$autorizado->getKey(), $conBaja->getKey(), $sinDato->getKey()]);
+
+$envioLey = CampanaComunicacion::create([
+    'campana_id' => $idA, 'created_by_id' => $usuarioA->getKey(), 'segmento_id' => $segLey->getKey(),
+    'nombre' => 'Envio Ley 1581', 'canal' => 'sms', 'contenido' => 'Hola {{nombre}}',
+    'audiencia_tipo' => 'segmento', 'estado' => 'borrador',
+]);
+
+$servicio = new \App\Services\ComunicacionService();
+comprobar('la audiencia excluye a quien tiene 0', $servicio->audiencia($envioLey)->count() === 1);
+comprobar('cuenta los excluidos por falta de autorizacion', $servicio->contarExcluidosPorAutorizacion($envioLey) === 2);
+
+$enviarLey = $app->handle(Request::create('POST', '/api/comunicacion/campanas/' . $envioLey->getKey() . '/enviar', [], [], $cabA));
+comprobar('el envio responde 200', $enviarLey->status() === 200, $enviarLey->content());
+comprobar('solo se crea el mensaje del autorizado', Mensaje::where('mensajes.campana_comunicacion_id', '=', $envioLey->getKey())->count() === 1);
+comprobar('el resultado informa cuantos se excluyeron', ($enviarLey->decoded()['data']['excluidos_sin_autorizacion'] ?? null) === 2, $enviarLey->content());
+comprobar('el mensaje del resultado lo explica', str_contains((string) ($enviarLey->decoded()['message'] ?? ''), '2 votante(s) se excluyeron'));
+
+$individualSin = $app->handle(Request::create('POST', '/api/comunicacion/mensajes/individual', [], [
+    'campana_id' => $idA, 'votante_id' => $conBaja->getKey(), 'canal' => 'sms', 'contenido' => 'Hola',
+], $cabA));
+comprobar('el mensaje individual a quien no autorizo da 422', $individualSin->status() === 422, (string) $individualSin->status() . ' ' . $individualSin->content());
+
+$individualOk = $app->handle(Request::create('POST', '/api/comunicacion/mensajes/individual', [], [
+    'campana_id' => $idA, 'votante_id' => $autorizado->getKey(), 'canal' => 'sms', 'contenido' => 'Hola',
+], $cabA));
+comprobar('el mensaje individual a quien si autorizo se encola', $individualOk->status() === 201, (string) $individualOk->status() . ' ' . $individualOk->content());
+
+// El proceso trabajador vuelve a comprobar al salir: una baja entre el
+// encolado y el envio frena el mensaje.
+$pendiente = Mensaje::create([
+    'campana_comunicacion_id' => null, 'votante_id' => $conBaja->getKey(), 'canal' => 'sms',
+    'destinatario' => '3001230002', 'contenido' => 'Hola', 'estado' => 'pendiente',
+]);
+$entregado = (new \App\Services\MensajeriaService())->entregar($pendiente);
+$pendiente->refresh();
+comprobar(
+    'el trabajador no entrega a quien dejo de estar autorizado',
+    $entregado === false && (string) $pendiente->getAttribute('estado') === 'fallido'
+        && str_contains((string) $pendiente->getAttribute('error_mensaje'), 'Ley 1581'),
+    (string) $pendiente->getAttribute('estado')
+);
+
+// --- Baja por palabra clave (WhatsApp) ---
+$servicioConsent = new \App\Services\ConsentimientoService();
+comprobar(
+    'reconoce STOP, baja y NO como peticion de baja',
+    $servicioConsent->esPeticionDeBaja('STOP') && $servicioConsent->esPeticionDeBaja(' Baja. ') && $servicioConsent->esPeticionDeBaja('no'),
+);
+comprobar('no toma una frase cualquiera por una baja', !$servicioConsent->esPeticionDeBaja('no puedo ir manana') && !$servicioConsent->esPeticionDeBaja('Hola'));
+
+$entranteWa = static function (string $de, string $texto): array {
+    return ['object' => 'whatsapp_business_account', 'entry' => [[
+        'changes' => [['value' => ['messages' => [['id' => 'wamid.IN' . $de, 'from' => $de, 'text' => ['body' => $texto]]]]]],
+    ]]];
+};
+
+$otro = crearVotante($idA, '9009009004', 'Otro', ['telefono' => '3001230004', 'acepta_comunicaciones' => 1]);
+
+$holaWa = $entranteWa('573001230004', 'Hola, gracias');
+$app->handle(Request::create('POST', '/api/webhooks/whatsapp/events', [], $holaWa, $json + [
+    'X-Hub-Signature-256' => 'sha256=' . hash_hmac('sha256', (string) json_encode($holaWa), 'secreto-de-prueba-whatsapp'),
+]));
+comprobar('un mensaje normal no revoca la autorizacion', (int) Votante::find($otro->getKey())->getAttribute('acepta_comunicaciones') === 1);
+
+$stopWa = $entranteWa('573001230004', 'STOP');
+$bajaWa = $app->handle(Request::create('POST', '/api/webhooks/whatsapp/events', [], $stopWa, $json + [
+    'X-Hub-Signature-256' => 'sha256=' . hash_hmac('sha256', (string) json_encode($stopWa), 'secreto-de-prueba-whatsapp'),
+]));
+$otro = Votante::find($otro->getKey());
+comprobar('STOP por WhatsApp responde 200', $bajaWa->status() === 200, $bajaWa->content());
+comprobar('STOP por WhatsApp deja acepta_comunicaciones en 0', (int) $otro->getAttribute('acepta_comunicaciones') === 0);
+comprobar('la baja registra fecha y medio', $otro->getAttribute('consentimiento_revocado_fecha') !== null
+    && (string) $otro->getAttribute('consentimiento_revocado_medio') === 'whatsapp');
+
+// --- Baja por SMS entrante (Twilio) ---
+$otroSms = crearVotante($idA, '9009009005', 'OtroSms', ['celular' => '3001230005', 'acepta_comunicaciones' => 1]);
+$cuerpoSms = ['From' => '+573001230005', 'Body' => 'Baja'];
+$ordSms = $cuerpoSms;
+ksort($ordSms);
+$cadSms = 'http://localhost:8000/api/webhooks/twilio/entrante';
+foreach ($ordSms as $k => $v) {
+    $cadSms .= $k . $v;
+}
+$smsBaja = $app->handle(Request::create('POST', '/api/webhooks/twilio/entrante', [], $cuerpoSms, [
+    'Accept' => 'application/json',
+    'X-Twilio-Signature' => base64_encode(hash_hmac('sha1', $cadSms, 'token-de-prueba-twilio', true)),
+]));
+$otroSms = Votante::find($otroSms->getKey());
+comprobar('BAJA por SMS entrante responde 200', $smsBaja->status() === 200, $smsBaja->content());
+comprobar('BAJA por SMS revoca con medio sms', (int) $otroSms->getAttribute('acepta_comunicaciones') === 0
+    && (string) $otroSms->getAttribute('consentimiento_revocado_medio') === 'sms');
+
+$smsSinFirma = $app->handle(Request::create('POST', '/api/webhooks/twilio/entrante', [], $cuerpoSms, ['Accept' => 'application/json']));
+comprobar('el SMS entrante sin firma se rechaza', $smsSinFirma->status() === 403);
 
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 

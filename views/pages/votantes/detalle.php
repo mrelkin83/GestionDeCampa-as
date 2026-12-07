@@ -24,6 +24,11 @@ $datos = [
     'Municipio' => $municipio?->getAttribute('nombre') ?: '—',
     'Departamento' => $departamento?->getAttribute('nombre') ?: '—',
     'Puesto de votacion' => $puesto?->getAttribute('nombre') ?: '—',
+    'Comunicaciones (Ley 1581)' => (int) $votante->getAttribute('acepta_comunicaciones') === 1
+        ? 'Autorizadas' . ($votante->getAttribute('consentimiento_medio') ? ' (' . $votante->getAttribute('consentimiento_medio') . ')' : '')
+        : 'Sin autorizacion: no recibe mensajes'
+            . ($votante->getAttribute('consentimiento_revocado_fecha') ? ' (revocada)' : ''),
+    'Datos sensibles' => (int) $votante->getAttribute('consentimiento_sensibles') === 1 ? 'Autorizados' : 'Sin autorizacion',
 ];
 ?>
 <?= $this->include('components/encabezado', [

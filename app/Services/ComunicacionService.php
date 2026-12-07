@@ -69,9 +69,35 @@ final class ComunicacionService
     /**
      * Audiencia del envio: los votantes del segmento si lo hay, y si no
      * todos los de la campana electoral, siempre descartando a quien no
-     * tenga el dato de contacto que el canal necesita.
+     * tenga el dato de contacto que el canal necesita y a quien no haya
+     * autorizado recibir comunicaciones (Ley 1581 de 2012).
+     *
+     * Solo acepta_comunicaciones = 1 pasa: NULL y 0 se tratan como "sin
+     * autorizacion", porque la ley exige autorizacion previa y no su
+     * ausencia de objecion.
      */
     public function audiencia(CampanaComunicacion $envio): QueryBuilder
+    {
+        return $this->audienciaConContacto($envio)
+            ->where('votantes.acepta_comunicaciones', '=', 1);
+    }
+
+    /**
+     * Cuantos votantes con dato de contacto quedan fuera del envio por no
+     * haber autorizado comunicaciones (acepta_comunicaciones 0 o NULL).
+     */
+    public function contarExcluidosPorAutorizacion(CampanaComunicacion $envio): int
+    {
+        return $this->audienciaConContacto($envio)
+            ->where(static function (QueryBuilder $q): void {
+                $q->whereNull('votantes.acepta_comunicaciones')
+                    ->orWhere('votantes.acepta_comunicaciones', '!=', 1);
+            })
+            ->count();
+    }
+
+    /** Audiencia con dato de contacto, autorizada o no. */
+    private function audienciaConContacto(CampanaComunicacion $envio): QueryBuilder
     {
         $query = Votante::with('municipio.departamento');
         $columna = $this->columnaDestinatario((string) $envio->getAttribute('canal'));
@@ -92,6 +118,14 @@ final class ComunicacionService
             ->orderBy('votantes.id');
     }
 
+    /** Votantes que un envio dejo fuera por falta de autorizacion. */
+    public function excluidosDelEnvio(CampanaComunicacion $envio): int
+    {
+        $config = $envio->getAttribute('configuracion');
+
+        return is_array($config) ? (int) ($config['excluidos_sin_autorizacion'] ?? 0) : 0;
+    }
+
     /**
      * Crea los mensajes del envio y encola su transporte.
      *
@@ -109,6 +143,14 @@ final class ComunicacionService
         $creados = 0;
         $pendientes = [];
         $ahora = Dates::nowString();
+
+        // Se anota cuantos se dejan fuera por no tener autorizacion, para
+        // que quien lanza el envio sepa por que la cifra es menor.
+        $excluidos = $this->contarExcluidosPorAutorizacion($envio);
+        $config = $envio->getAttribute('configuracion');
+        $config = is_array($config) ? $config : [];
+        $config['excluidos_sin_autorizacion'] = $excluidos;
+        $envio->update(['configuracion' => $config]);
 
         /** @var list<Votante> $votantes */
         $votantes = $this->audiencia($envio)->get();

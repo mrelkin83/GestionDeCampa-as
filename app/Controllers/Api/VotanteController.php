@@ -12,6 +12,7 @@ use App\Core\Request;
 use App\Core\Response;
 use App\Models\Contacto;
 use App\Models\Votante;
+use App\Services\ConsentimientoService;
 
 /**
  * CRM de votantes.
@@ -26,6 +27,11 @@ use App\Models\Votante;
  */
 final class VotanteController extends Controller
 {
+    public function __construct(
+        private readonly ConsentimientoService $consentimiento = new ConsentimientoService()
+    ) {
+    }
+
     /** Columnas por las que el cliente puede ordenar el listado. */
     private const ORDENABLES = [
         'created_at', 'updated_at', 'primer_apellido', 'primer_nombre',
@@ -112,7 +118,7 @@ final class VotanteController extends Controller
             'email' => 'nullable|email|max:150',
             'municipio_id' => 'nullable|integer|exists:municipios,id',
             'intencion_voto' => 'nullable|in:a_favor,en_contra,indeciso,sin_definir',
-        ]);
+        ] + ConsentimientoService::reglas());
 
         $campanaId = (int) $datos['campana_id'];
 
@@ -134,6 +140,10 @@ final class VotanteController extends Controller
                 'data' => $existente->toArray(),
             ], 409);
         }
+
+        // Ley 1581: consentimiento (medio obligatorio si autoriza) y dato
+        // sensible (intencion_voto) solo con autorizacion explicita. 422 si falla.
+        $datos = $this->consentimiento->aplicar($datos, null);
 
         $votante = Votante::create($datos + [
             'estado' => 'activo',
@@ -196,7 +206,9 @@ final class VotanteController extends Controller
             'probabilidad_voto' => 'nullable|integer|min:0|max:100',
             'scoring' => 'nullable|integer|min:0|max:100',
             'observaciones' => 'nullable|string',
-        ]);
+        ] + ConsentimientoService::reglas());
+
+        $datos = $this->consentimiento->aplicar($datos, $votante);
 
         $votante->update($datos + ['ultima_actualizacion_datos' => Dates::nowString()]);
         $votante->load('municipio', 'puestoVotacion');
@@ -225,6 +237,16 @@ final class VotanteController extends Controller
 
         $intencionAntes = $votante->getAttribute('intencion_voto');
         $intencionDespues = $datos['intencion_voto_despues'] ?? null;
+
+        // Ley 1581: registrar una opinion politica exige autorizacion explicita.
+        if (ConsentimientoService::intencionEsSensible($intencionDespues)
+            && $intencionDespues !== $intencionAntes
+            && (int) $votante->getAttribute('consentimiento_sensibles') !== 1
+        ) {
+            return $this->error('Datos de validacion incorrectos', 422, [
+                'intencion_voto_despues' => [ConsentimientoService::MENSAJE_SENSIBLES],
+            ]);
+        }
 
         $contacto = Contacto::create([
             'campana_id' => $votante->getAttribute('campana_id'),

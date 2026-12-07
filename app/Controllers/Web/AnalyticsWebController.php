@@ -95,6 +95,13 @@ final class AnalyticsWebController extends WebController
             return $this->redirigir('/analytics/reportes');
         }
 
+        // Exportar votantes (datos personales) exige su permiso propio.
+        if ($datos['tipo'] === 'votantes'
+            && !($request->user()?->hasPermission(ReporteService::PERMISO_EXPORTAR_VOTANTES) ?? false)
+        ) {
+            return $this->conError('/analytics/reportes', 'No tienes permiso para exportar votantes.');
+        }
+
         $reporte = Reporte::create([
             'campana_id' => $campanaId,
             'generado_por_id' => $request->user()?->getKey(),
@@ -124,6 +131,12 @@ final class AnalyticsWebController extends WebController
 
         if ($reporte === null || !$this->puedeVer($request, $reporte)) {
             return $this->conError('/analytics/reportes', 'Ese reporte no existe o no es de tu campana.');
+        }
+
+        if ((string) $reporte->getAttribute('tipo') === 'votantes'
+            && !($request->user()?->hasPermission(ReporteService::PERMISO_EXPORTAR_VOTANTES) ?? false)
+        ) {
+            return $this->conError('/analytics/reportes', 'No tienes permiso para exportar votantes.');
         }
 
         $ruta = $reporte->getAttribute('archivo_path');

@@ -138,6 +138,7 @@ $votante = Votante::create([
     'campana_id' => $campana->getKey(), 'documento' => '1001001001', 'tipo_documento' => 'CC',
     'primer_nombre' => 'Ana', 'primer_apellido' => 'Perez',
     'email' => 'ana@ejemplo.test', 'telefono' => '3001112233', 'estado' => 'activo',
+    'acepta_comunicaciones' => 1,
 ]);
 
 $envio = CampanaComunicacion::create([

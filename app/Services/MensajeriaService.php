@@ -6,6 +6,7 @@ namespace App\Services;
 
 use App\Core\Dates;
 use App\Models\Mensaje;
+use App\Models\Votante;
 
 /**
  * Entrega un mensaje por el canal que le corresponde.
@@ -52,6 +53,18 @@ final class MensajeriaService
 
         if ($proveedor === null) {
             $this->marcarFallido($mensaje, "Canal sin proveedor: {$canal}");
+
+            return false;
+        }
+
+        // Ley 1581: la autorizacion se revisa tambien al salir, no solo al
+        // crear el mensaje. Si el titular se dio de baja mientras el
+        // mensaje esperaba en la cola, no se envia.
+        $votanteId = $mensaje->getAttribute('votante_id');
+        $votante = $votanteId === null ? null : Votante::find((int) $votanteId);
+
+        if ($votante !== null && !ConsentimientoService::puedeRecibir($votante)) {
+            $this->marcarFallido($mensaje, 'No enviado: el titular no tiene autorizacion vigente para recibir comunicaciones (Ley 1581).');
 
             return false;
         }

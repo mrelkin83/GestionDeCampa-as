@@ -30,6 +30,15 @@ $opcionesIntencion = array_map(static fn (string $v): array => [
         default => 'Sin definir',
     },
 ], $intenciones);
+
+$sensiblesOk = $votante !== null && (int) $votante->getAttribute('consentimiento_sensibles') === 1;
+$aceptaOk = $votante !== null && (int) $votante->getAttribute('acepta_comunicaciones') === 1;
+$marcaAcepta = isset($old['acepta_comunicaciones']) || (!$old && $aceptaOk);
+$marcaSensibles = isset($old['consentimiento_sensibles']) || (!$old && $sensiblesOk);
+$opcionesMedio = array_map(static fn (string $m): array => [
+    'valor' => $m,
+    'texto' => ucfirst(str_replace('_', ' ', $m)),
+], App\Services\ConsentimientoService::MEDIOS);
 ?>
 <?= $this->include('components/encabezado', [
     'titulo' => $editando ? 'Editar votante' : 'Nuevo votante',
@@ -90,12 +99,47 @@ $opcionesIntencion = array_map(static fn (string $v): array => [
     </section>
 
     <section class="rounded-lg border border-gray-200 bg-white p-5">
+        <h2 class="mb-1 text-sm font-semibold text-gray-900">Autorizacion del titular (Ley 1581 de 2012)</h2>
+        <p class="mb-4 text-xs text-gray-500">
+            Sin autorizacion previa no se le envian mensajes. La intencion de voto es un dato sensible:
+            solo se guarda si el titular lo autoriza de forma explicita.
+        </p>
+        <div class="grid gap-4 sm:grid-cols-2">
+            <div>
+                <label class="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="checkbox" name="acepta_comunicaciones" value="1"
+                           class="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary-600" <?= $marcaAcepta ? 'checked' : '' ?>>
+                    El titular autorizo recibir comunicaciones (SMS, WhatsApp, correo)
+                </label>
+                <?php foreach (($errores['acepta_comunicaciones'] ?? []) as $error): ?>
+                    <p class="mt-1 text-xs text-red-600"><?= $this->e($error) ?></p>
+                <?php endforeach; ?>
+            </div>
+            <?= $this->include('components/campo', [
+                'nombre' => 'consentimiento_medio', 'etiqueta' => 'Medio de la autorizacion', 'tipo' => 'select',
+                'vacio' => 'Seleccione', 'opciones' => $opcionesMedio,
+                'old' => $old, 'errores' => $errores, 'valor' => $votante?->getAttribute('consentimiento_medio') ?? '',
+                'ayuda' => 'Obligatorio al autorizar por primera vez.',
+            ]) ?>
+            <div class="sm:col-span-2">
+                <label class="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="checkbox" name="consentimiento_sensibles" value="1"
+                           class="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary-600" <?= $marcaSensibles ? 'checked' : '' ?>>
+                    El titular autorizo de forma explicita el tratamiento de datos sensibles (opinion politica)
+                </label>
+            </div>
+        </div>
+    </section>
+
+    <section class="rounded-lg border border-gray-200 bg-white p-5">
         <h2 class="mb-4 text-sm font-semibold text-gray-900">Perfil politico</h2>
         <div class="grid gap-4 sm:grid-cols-2">
             <?= $this->include('components/campo', [
                 'nombre' => 'intencion_voto', 'etiqueta' => 'Intencion de voto', 'tipo' => 'select',
                 'vacio' => 'Sin definir', 'opciones' => $opcionesIntencion,
                 'old' => $old, 'errores' => $errores, 'valor' => $valor('intencion_voto'),
+                'deshabilitado' => !$sensiblesOk,
+                'ayuda' => $sensiblesOk ? null : 'Deshabilitado: el titular aun no autoriza datos sensibles. Marque la autorizacion de arriba, guarde, y despues podra registrar la intencion de voto.',
             ]) ?>
             <?php if (!$editando): ?>
                 <?= $this->include('components/campo', [

@@ -32,7 +32,8 @@ $clases = 'mt-1 block w-full rounded-lg border px-3 py-2 text-sm shadow-sm focus
         <textarea id="<?= $this->e($nombre) ?>" name="<?= $this->e($nombre) ?>" rows="<?= (int) ($filas ?? 3) ?>"
                   class="<?= $clases ?>"><?= $this->e($actual) ?></textarea>
     <?php elseif ($tipo === 'select'): ?>
-        <select id="<?= $this->e($nombre) ?>" name="<?= $this->e($nombre) ?>" class="<?= $clases ?>">
+        <select id="<?= $this->e($nombre) ?>" name="<?= $this->e($nombre) ?>" class="<?= $clases ?><?= !empty($deshabilitado) ? ' bg-gray-100 text-gray-500' : '' ?>"
+                <?= !empty($deshabilitado) ? 'disabled' : '' ?>>
             <?php if (!empty($vacio)): ?>
                 <option value=""><?= $this->e($vacio) ?></option>
             <?php endif; ?>

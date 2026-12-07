@@ -16,6 +16,7 @@ use App\Models\Mensaje;
 use App\Models\Segmento;
 use App\Models\Votante;
 use App\Services\ComunicacionService;
+use App\Services\ConsentimientoService;
 
 /**
  * Comunicaciones: plantillas, envios masivos y mensajes.
@@ -453,11 +454,19 @@ final class ComunicacionController extends Controller
         $envio->refresh();
         $envio->load('template', 'segmento');
 
+        $excluidos = $this->comunicacion->excluidosDelEnvio($envio);
+        $aviso = $excluidos > 0
+            ? " {$excluidos} votante(s) se excluyeron por no tener autorizacion para recibir comunicaciones (Ley 1581)."
+            : '';
+
+        $datosEnvio = $envio->toArray();
+        $datosEnvio['excluidos_sin_autorizacion'] = $excluidos;
+
         return $this->success(
-            $envio->toArray(),
-            $creados === 0
-                ? 'No hay destinatarios con datos de contacto para este canal.'
-                : 'Campana en proceso de envio. Los mensajes se estan enviando en segundo plano.'
+            $datosEnvio,
+            ($creados === 0
+                ? 'No hay destinatarios autorizados con datos de contacto para este canal.'
+                : 'Campana en proceso de envio. Los mensajes se estan enviando en segundo plano.') . $aviso
         );
     }
 
@@ -691,6 +700,15 @@ final class ComunicacionController extends Controller
                     ? 'El votante no tiene email registrado'
                     : 'El votante no tiene telefono registrado',
                 422
+            );
+        }
+
+        // Ley 1581: sin autorizacion previa del titular no se le escribe.
+        if (!ConsentimientoService::puedeRecibir($votante)) {
+            return $this->error(
+                'El votante no ha autorizado recibir comunicaciones (Ley 1581). Registre su consentimiento antes de enviarle mensajes.',
+                422,
+                ['votante_id' => ['El votante no tiene autorizacion para recibir comunicaciones.']]
             );
         }
 

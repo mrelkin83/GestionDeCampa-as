@@ -11,6 +11,7 @@ use App\Core\Request;
 use App\Core\Response;
 use App\Models\Mensaje;
 use App\Services\ComunicacionService;
+use App\Services\ConsentimientoService;
 
 /**
  * Acuses de los proveedores de mensajeria: Twilio (SMS), AWS SES (correo)
@@ -24,7 +25,8 @@ use App\Services\ComunicacionService;
 final class WebhookController extends Controller
 {
     public function __construct(
-        private readonly ComunicacionService $comunicacion = new ComunicacionService()
+        private readonly ComunicacionService $comunicacion = new ComunicacionService(),
+        private readonly ConsentimientoService $consentimiento = new ConsentimientoService()
     ) {
     }
 
@@ -64,6 +66,31 @@ final class WebhookController extends Controller
         ]);
 
         return Response::json(['status' => 'success']);
+    }
+
+    /**
+     * SMS entrante de Twilio. Si el texto es una peticion de baja (STOP,
+     * BAJA, NO...), se revoca la autorizacion del titular (Ley 1581).
+     * Responde TwiML vacio: la confirmacion al usuario la manda Twilio.
+     */
+    public function twilioEntrante(Request $request): Response
+    {
+        if (!$this->firmaTwilioValida($request)) {
+            Logger::warning('Firma de Twilio invalida en el webhook de SMS entrante', ['ip' => $request->ip()]);
+
+            return Response::json(['error' => 'Invalid signature'], 403);
+        }
+
+        $de = $request->input('From');
+        $texto = $request->input('Body');
+
+        if (is_string($de) && is_string($texto) && $this->consentimiento->esPeticionDeBaja($texto)) {
+            $cambiados = $this->consentimiento->revocarPorTelefono($de, 'sms');
+            Logger::info('Baja por SMS', ['votantes' => $cambiados]);
+        }
+
+        return Response::make('<?xml version="1.0" encoding="UTF-8"?><Response></Response>')
+            ->header('Content-Type', 'text/xml');
     }
 
     // -----------------------------------------------------------------
@@ -131,6 +158,15 @@ final class WebhookController extends Controller
 
         if ($evento === 'queja') {
             Logger::warning('Queja recibida de SES', ['mensaje_id' => $mensaje->getKey()]);
+
+            // Marcar un correo como no deseado equivale a revocar la
+            // autorizacion (Ley 1581).
+            $votanteId = $mensaje->getAttribute('votante_id');
+            $votante = $votanteId === null ? null : \App\Models\Votante::find((int) $votanteId);
+
+            if ($votante !== null) {
+                $this->consentimiento->revocar($votante, 'queja_correo');
+            }
         }
 
         $this->comunicacion->aplicarAcuse($mensaje, $evento, $metadata);
@@ -190,12 +226,22 @@ final class WebhookController extends Controller
                     $this->aplicarEstadoWhatsApp((array) $estado);
                 }
 
-                // Los mensajes entrantes solo se registran: responder a
-                // ellos no es parte de la funcionalidad migrada.
+                // Los mensajes entrantes se registran; el unico que se
+                // atiende es la peticion de baja (STOP, BAJA, NO...), que
+                // revoca la autorizacion del titular (Ley 1581).
                 foreach ((array) ($valor['messages'] ?? []) as $entrante) {
+                    $entrante = (array) $entrante;
+
                     Logger::info('Mensaje entrante de WhatsApp', [
                         'id' => $entrante['id'] ?? null,
                     ]);
+
+                    $texto = $entrante['text']['body'] ?? ($entrante['button']['text'] ?? null);
+                    $de = $entrante['from'] ?? null;
+
+                    if (is_string($texto) && is_string($de) && $this->consentimiento->esPeticionDeBaja($texto)) {
+                        $this->consentimiento->revocarPorTelefono($de, 'whatsapp');
+                    }
                 }
             }
         }
