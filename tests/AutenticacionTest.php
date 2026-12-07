@@ -257,6 +257,103 @@ comprobar(
 );
 comprobar('el sexto intento se bloquea con 429', $estados[5] === 429, json_encode($estados));
 
+echo "=== 7b. Limite por identidad + IP (CGNAT del dia D) ===\n";
+
+$limpiarThrottle = static function () use ($base): void {
+    foreach (glob($base . '/storage/cache/throttle/*.json') ?: [] as $archivo) {
+        @unlink($archivo);
+    }
+};
+$loginDesde = static function (string $ip, string $correo, string $clave) use ($app): int {
+    $_SERVER['REMOTE_ADDR'] = $ip;
+
+    return $app->handle(Request::create('POST', '/api/auth/login', [], [
+        'email' => $correo,
+        'password' => $clave,
+    ], ['Accept' => 'application/json', 'Content-Type' => 'application/json']))->status();
+};
+$ipOriginal = $_SERVER['REMOTE_ADDR'] ?? null;
+
+// (a) Correos distintos desde la misma IP no se bloquean entre si.
+$limpiarThrottle();
+$estadosA = [];
+for ($i = 1; $i <= 6; ++$i) {
+    $estadosA[] = $loginDesde('10.1.1.1', "nadie{$i}@plataforma.test", 'claveIncorrecta');
+}
+comprobar(
+    '6 fallos con correos distintos desde la misma IP no dan 429',
+    !in_array(429, $estadosA, true),
+    json_encode($estadosA)
+);
+
+// (b) Tras agotar un correo, otro correo desde la misma IP sigue entrando.
+$limpiarThrottle();
+$estadosB = [];
+for ($i = 1; $i <= 6; ++$i) {
+    $estadosB[] = $loginDesde('10.1.1.2', 'admin@plataforma.test', 'claveIncorrecta');
+}
+comprobar('el correo atacado queda bloqueado (429)', $estadosB[5] === 429, json_encode($estadosB));
+comprobar(
+    'otro correo desde la misma IP puede entrar (200)',
+    $loginDesde('10.1.1.2', 'testigo@plataforma.test', 'ClaveTestigo123') !== 429
+);
+$testigo->update(['is_active' => true]);
+comprobar(
+    'otro correo valido desde la misma IP inicia sesion',
+    $loginDesde('10.1.1.2', 'testigo@plataforma.test', 'ClaveTestigo123') === 200
+);
+comprobar(
+    'el mismo correo desde otra IP no esta bloqueado',
+    $loginDesde('10.1.1.3', 'admin@plataforma.test', 'ClaveSegura123') === 200
+);
+
+// (c) El techo por IP sola corta cuando se supera.
+$limpiarThrottle();
+$techoOriginal = \App\Core\Config::get('auth.login_throttle.max_por_ip');
+\App\Core\Config::set('auth.login_throttle.max_por_ip', 4);
+$estadosC = [];
+for ($i = 1; $i <= 5; ++$i) {
+    $estadosC[] = $loginDesde('10.1.1.4', "otro{$i}@plataforma.test", 'claveIncorrecta');
+}
+\App\Core\Config::set('auth.login_throttle.max_por_ip', $techoOriginal);
+comprobar(
+    'superar el techo por IP da 429',
+    array_slice($estadosC, 0, 4) === [401, 401, 401, 401] && $estadosC[4] === 429,
+    json_encode($estadosC)
+);
+
+// (d) Un login exitoso reinicia el contador de la identidad.
+$limpiarThrottle();
+for ($i = 1; $i <= 4; ++$i) {
+    $loginDesde('10.1.1.5', 'admin@plataforma.test', 'claveIncorrecta');
+}
+$okD = $loginDesde('10.1.1.5', 'admin@plataforma.test', 'ClaveSegura123');
+$estadosD = [];
+for ($i = 1; $i <= 5; ++$i) {
+    $estadosD[] = $loginDesde('10.1.1.5', 'admin@plataforma.test', 'claveIncorrecta');
+}
+comprobar('login correcto tras 4 fallos responde 200', $okD === 200, (string) $okD);
+comprobar(
+    'el login correcto limpia el contador: 5 fallos mas siguen siendo 401',
+    $estadosD === [401, 401, 401, 401, 401],
+    json_encode($estadosD)
+);
+
+// La identidad se normaliza: mayusculas y espacios cuentan como el mismo correo.
+$limpiarThrottle();
+$estadosE = [];
+foreach (['admin@plataforma.test', 'ADMIN@plataforma.test', ' admin@plataforma.test', 'Admin@Plataforma.test', 'admin@PLATAFORMA.test', 'admin@plataforma.TEST'] as $variante) {
+    $estadosE[] = $loginDesde('10.1.1.6', $variante, 'claveIncorrecta');
+}
+comprobar('variantes de mayusculas del mismo correo comparten contador', $estadosE[5] === 429, json_encode($estadosE));
+
+if ($ipOriginal === null) {
+    unset($_SERVER['REMOTE_ADDR']);
+} else {
+    $_SERVER['REMOTE_ADDR'] = $ipOriginal;
+}
+$limpiarThrottle();
+
 // Detras de Apache (mod_php o proxy_fcgi) el Bearer no llega como
 // HTTP_AUTHORIZATION sino como REDIRECT_HTTP_AUTHORIZATION (regla del
 // .htaccess). Sin este respaldo toda la API respondia 401 en Apache.

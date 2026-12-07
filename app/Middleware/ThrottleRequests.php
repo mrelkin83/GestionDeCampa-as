@@ -67,7 +67,7 @@ final class ThrottleRequests implements Middleware
         return hash('sha256', $request->method() . '|' . $request->path() . '|' . $identity);
     }
 
-    private function cacheFile(string $key): string
+    public static function cacheFile(string $key): string
     {
         $dir = App::instance()->storagePath('cache/throttle');
 
@@ -84,7 +84,7 @@ final class ThrottleRequests implements Middleware
      *
      * @return array{0: int, 1: int}
      */
-    private function incrementHits(string $file, int $decaySeconds): array
+    public static function incrementHits(string $file, int $decaySeconds): array
     {
         $handle = @fopen($file, 'c+');
 

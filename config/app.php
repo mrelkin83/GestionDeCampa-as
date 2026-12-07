@@ -53,6 +53,7 @@ return [
         'permission' => App\Middleware\CheckPermission::class,
         'campana' => App\Middleware\CheckCampanaAccess::class,
         'throttle' => App\Middleware\ThrottleRequests::class,
+        'throttle.login' => App\Middleware\ThrottleLogin::class,
         'cors' => App\Middleware\Cors::class,
         // Interfaz web: sesion con cookie y token de formulario.
         'web.auth' => App\Middleware\WebAuthenticate::class,

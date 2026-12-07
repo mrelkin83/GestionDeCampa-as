@@ -63,6 +63,7 @@ final class AuthWebController extends WebController
             return $this->conError('/login', 'Tu cuenta esta desactivada. Habla con la direccion de campana.');
         }
 
+        \App\Middleware\ThrottleLogin::limpiarIdentidad($request);
         Session::login((int) $usuario->getKey());
         \App\Services\Auditoria::registrar('login.ok', 'user', (int) $usuario->getKey(), ['canal' => 'web'], $usuario);
 

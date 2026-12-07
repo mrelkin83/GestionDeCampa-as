@@ -76,6 +76,8 @@ final class AuthController extends Controller
             return $this->error('Usuario inactivo. Contacte al administrador.', 403);
         }
 
+        \App\Middleware\ThrottleLogin::limpiarIdentidad($request);
+
         $user->update([
             'last_login_at' => Dates::nowString(),
             'last_login_ip' => $request->ip(),

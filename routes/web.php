@@ -43,12 +43,12 @@ use App\Core\View;
 |----------------------------------------------------------------------
 | Entrada (publico)
 |----------------------------------------------------------------------
-| El login va limitado a cinco intentos por minuto, igual que el de la
-| API: es la misma puerta, solo cambia la forma de la credencial.
+| El login se limita por identidad+IP (config auth.login_throttle), igual
+| que el de la API, con un techo alto por IP por el CGNAT movil.
 */
 $router->get('/login', [AuthWebController::class, 'formulario']);
 $router->post('/login', [AuthWebController::class, 'entrar'])
-    ->middleware('csrf', 'throttle:5,1');
+    ->middleware('csrf', 'throttle.login');
 
 $router->get('/', static fn (): Response => Response::redirect('/dashboard'));
 

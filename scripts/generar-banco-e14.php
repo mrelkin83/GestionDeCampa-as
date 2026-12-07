@@ -12,6 +12,12 @@ declare(strict_types=1);
  * divulgacion (DELEGADOS) del acta de Gobernacion y extrae su imagen.
  */
 
+// Solo por consola: nunca debe poder ejecutarse desde el servidor web.
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 $base = dirname(__DIR__);
 require $base . '/app/Core/Autoloader.php';
 (new App\Core\Autoloader())->addNamespace('App', $base . '/app')->register();

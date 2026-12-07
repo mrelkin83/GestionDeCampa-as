@@ -59,7 +59,7 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
     | El login va limitado a 5 intentos por minuto para frenar la fuerza
     | bruta, igual que antes de la migracion.
     */
-    $router->post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:5,1');
+    $router->post('/auth/login', [AuthController::class, 'login'])->middleware('throttle.login');
 
     /*
     |------------------------------------------------------------------
