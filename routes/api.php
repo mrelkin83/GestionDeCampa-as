@@ -256,7 +256,7 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->post('/internal/preconteo/acta', [PrecountController::class, 'storeActa']);
         $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas']);
         $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
-            ->middleware('role:coordinador,admin_campana,super_admin');
+            ->middleware('permission:diad.actas.validate');
         /*
         |--------------------------------------------------------------
         | Analitica

@@ -108,7 +108,7 @@ final class TestigoWebController extends WebController
      * Mesas asignadas al testigo y estado de sus cargos.
      *
      * Lo sirve esta ruta y no la API porque es una consulta propia de la
-     * PWA: cruza la asignacion territorial del usuario con el estado de
+     * PWA: cruza las asignaciones del testigo con el estado de
      * reporte de cada mesa.
      */
     public function misMesas(Request $request): Response
@@ -119,21 +119,22 @@ final class TestigoWebController extends WebController
             return Response::error('No autenticado.', 401);
         }
 
-        // El testigo ve las mesas de los puestos de su zona electoral o,
-        // si no tiene zona, de su municipio asignado en la pivote.
+        // Solo las mesas que el testigo tiene asignadas, de las campanas en
+        // las que su vinculo sigue activo (no hay un concepto de campana
+        // unica activa). Una asignacion con mesa concreta da esa mesa; con
+        // mesa_id NULL da todas las del puesto.
         $filas = Database::connection()->select(
             'SELECT DISTINCT m.`id`, m.`numero`, p.`nombre` AS puesto, p.`direccion`,'
             . ' mu.`nombre` AS municipio'
-            . ' FROM `campana_user` cu'
-            . ' INNER JOIN `puestos_votacion` p'
-            . '   ON (cu.`zona_electoral_id` IS NOT NULL AND p.`zona_electoral_id` = cu.`zona_electoral_id`)'
-            . '   OR (cu.`zona_electoral_id` IS NULL AND cu.`municipio_id` IS NOT NULL'
-            . '       AND p.`municipio_id` = cu.`municipio_id`)'
-            . ' INNER JOIN `mesas` m ON m.`puesto_votacion_id` = p.`id`'
+            . ' FROM `testigo_asignaciones` a'
+            . ' INNER JOIN `campana_user` cu'
+            . '   ON cu.`campana_id` = a.`campana_id` AND cu.`user_id` = a.`user_id` AND cu.`is_active` = 1'
+            . ' INNER JOIN `puestos_votacion` p ON p.`id` = a.`puesto_votacion_id`'
+            . ' INNER JOIN `mesas` m'
+            . '   ON m.`puesto_votacion_id` = p.`id` AND (a.`mesa_id` IS NULL OR m.`id` = a.`mesa_id`)'
             . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
-            . ' WHERE cu.`user_id` = ? AND cu.`is_active` = 1'
-            . ' ORDER BY mu.`nombre`, p.`nombre`, m.`numero`'
-            . ' LIMIT 200',
+            . ' WHERE a.`user_id` = ? AND a.`is_active` = 1'
+            . ' ORDER BY mu.`nombre`, p.`nombre`, m.`numero`',
             [$usuario->getKey()]
         );
 

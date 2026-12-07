@@ -71,7 +71,7 @@ foreach ([
     'donaciones', 'donantes', 'gastos', 'topes_legales',
     'eventos_asistencia', 'eventos',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
-    'campana_user', 'campanas', 'cargos_electorales',
+    'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
     'personal_access_tokens', 'users',
     'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos',
 ] as $tabla) {
@@ -500,7 +500,9 @@ $mesasSinToken = $app->handle(Request::create('GET', '/testigos/mis-mesas', [], 
 comprobar('mis-mesas exige token portador', $mesasSinToken->status() === 401,
     (string) $mesasSinToken->status());
 
-// Un testigo con zona asignada ve las mesas de los puestos de su zona.
+// El testigo ve solo las mesas que tiene asignadas: una mesa concreta de un
+// puesto y todas las de otro puesto (mesa_id NULL). No ve el resto de su
+// zona ni lo asignado en una campana donde su vinculo esta inactivo.
 $zona = \App\Models\ZonaElectoral::create([
     'codigo' => '25001001', 'municipio_id' => $mpio->getKey(),
     'tipo' => 'comuna', 'nombre' => 'Comuna 1', 'numero' => 1,
@@ -510,27 +512,81 @@ $puesto = \App\Models\PuestoVotacion::create([
     'zona_electoral_id' => $zona->getKey(), 'nombre' => 'Colegio Nacional',
     'direccion' => 'Calle 1', 'numero_mesas' => 2,
 ]);
-\App\Models\Mesa::create(['numero' => '001', 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 350]);
+$puestoCompleto = \App\Models\PuestoVotacion::create([
+    'codigo' => 'PV-002', 'municipio_id' => $mpio->getKey(),
+    'zona_electoral_id' => $zona->getKey(), 'nombre' => 'Universidad Central',
+    'direccion' => 'Calle 2', 'numero_mesas' => 2,
+]);
+$puestoOtraCampana = \App\Models\PuestoVotacion::create([
+    'codigo' => 'PV-003', 'municipio_id' => $mpio->getKey(),
+    'zona_electoral_id' => $zona->getKey(), 'nombre' => 'Coliseo',
+    'direccion' => 'Calle 3', 'numero_mesas' => 1,
+]);
+$mesaAsignada = \App\Models\Mesa::create(['numero' => '001', 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 350]);
 \App\Models\Mesa::create(['numero' => '002', 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 350]);
+\App\Models\Mesa::create(['numero' => '001', 'puesto_votacion_id' => $puestoCompleto->getKey(), 'votantes_habilitados' => 350]);
+\App\Models\Mesa::create(['numero' => '002', 'puesto_votacion_id' => $puestoCompleto->getKey(), 'votantes_habilitados' => 350]);
+$mesaOtraCampana = \App\Models\Mesa::create(['numero' => '001', 'puesto_votacion_id' => $puestoOtraCampana->getKey(), 'votantes_habilitados' => 350]);
 
 $rolTestigo = Role::where('name', 'testigo')->first();
 $testigo = crearUsuario($rolTestigo, 'testigo@plataforma.test', '4444444444');
 $testigo->campanas()->attach($campana->getKey(), [
     'role_id' => $rolTestigo->getKey(), 'is_active' => 1, 'zona_electoral_id' => $zona->getKey(),
 ]);
+$testigo->campanas()->attach($campanaAjena->getKey(), [
+    'role_id' => $rolTestigo->getKey(), 'is_active' => 0,
+]);
+
+\App\Models\TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigo->getKey(),
+    'puesto_votacion_id' => $puesto->getKey(), 'mesa_id' => $mesaAsignada->getKey(),
+]);
+\App\Models\TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigo->getKey(),
+    'puesto_votacion_id' => $puestoCompleto->getKey(), 'mesa_id' => null,
+]);
+// Asignacion desactivada en la misma campana: no debe aparecer.
+$mesaDesactivada = \App\Models\Mesa::create(['numero' => '003', 'puesto_votacion_id' => $puesto->getKey(), 'votantes_habilitados' => 350]);
+\App\Models\TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigo->getKey(),
+    'puesto_votacion_id' => $puesto->getKey(), 'mesa_id' => $mesaDesactivada->getKey(), 'is_active' => false,
+]);
+// Asignacion de otra campana en la que el vinculo del testigo esta inactivo.
+\App\Models\TestigoAsignacion::asignar([
+    'campana_id' => $campanaAjena->getKey(), 'user_id' => $testigo->getKey(),
+    'puesto_votacion_id' => $puestoOtraCampana->getKey(), 'mesa_id' => $mesaOtraCampana->getKey(),
+]);
 
 $tokenTestigo = \App\Core\Auth::createToken($testigo, 'pwa');
 $misMesas = $app->handle(Request::create('GET', '/testigos/mis-mesas', [], [], [
     'Accept' => 'application/json', 'Authorization' => 'Bearer ' . $tokenTestigo,
 ]));
+$datosMesas = $misMesas->decoded()['data'] ?? [];
 
 comprobar('con token, mis-mesas responde 200', $misMesas->status() === 200, $misMesas->content());
-comprobar('y trae las dos mesas de la zona asignada',
-    count($misMesas->decoded()['data'] ?? []) === 2,
-    json_encode(count($misMesas->decoded()['data'] ?? [])));
+comprobar('trae la mesa concreta mas las dos del puesto completo, y ninguna mas',
+    count($datosMesas) === 3, json_encode(count($datosMesas)));
+comprobar('de un puesto asignado a una sola mesa no trae la otra',
+    count(array_filter($datosMesas, static fn (array $m): bool => $m['puesto'] === 'Colegio Nacional')) === 1);
+comprobar('no trae mesas de una asignacion desactivada',
+    count(array_filter($datosMesas, static fn (array $m): bool => $m['numero'] === '003')) === 0);
+comprobar('no trae mesas de una campana con vinculo inactivo',
+    count(array_filter($datosMesas, static fn (array $m): bool => $m['puesto'] === 'Coliseo')) === 0);
 comprobar('cada mesa viene con su puesto y municipio',
-    ($misMesas->decoded()['data'][0]['puesto'] ?? null) === 'Colegio Nacional');
+    ($datosMesas[0]['puesto'] ?? null) === 'Colegio Nacional' && ($datosMesas[0]['municipio'] ?? null) === 'Bogota D.C.');
+comprobar('conserva la forma del JSON que consume la PWA',
+    array_keys($datosMesas[0] ?? []) === ['id', 'numero', 'puesto', 'direccion', 'municipio', 'cargos']);
 
+// Un testigo sin asignaciones no ve nada, aunque tenga zona.
+$testigoLibre = crearUsuario($rolTestigo, 'libre@plataforma.test', '7777777777');
+$testigoLibre->campanas()->attach($campana->getKey(), [
+    'role_id' => $rolTestigo->getKey(), 'is_active' => 1, 'zona_electoral_id' => $zona->getKey(),
+]);
+$libre = $app->handle(Request::create('GET', '/testigos/mis-mesas', [], [], [
+    'Accept' => 'application/json', 'Authorization' => 'Bearer ' . \App\Core\Auth::createToken($testigoLibre, 'pwa'),
+]));
+comprobar('un testigo sin asignaciones no ve mesas', ($libre->decoded()['data'] ?? null) === [],
+    json_encode($libre->decoded()['data'] ?? null));
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 
 exit($falla === 0 ? 0 : 1);

@@ -1,0 +1,195 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Aplica las migraciones pendientes de database/migrations.
+ *
+ *   php scripts/migrar.php           # aplica las pendientes
+ *   php scripts/migrar.php --estado  # lista aplicadas y pendientes
+ *
+ * Los archivos se aplican en orden alfabetico (AAAA_MM_DD_NNN_nombre.sql) y
+ * cada uno queda registrado en 'schema_migrations'. Es idempotente: una
+ * segunda ejecucion no hace nada. Las migraciones deben escribirse tambien
+ * de forma idempotente (IF NOT EXISTS, etc.) porque una instalacion limpia
+ * con schema.sql ya trae sus cambios.
+ *
+ * MySQL confirma implicitamente cada sentencia DDL, asi que no hay
+ * transaccion que deshaga una migracion a medias: si una falla, se detiene
+ * y no se registra; al corregirla se vuelve a ejecutar completa.
+ */
+
+$base = dirname(__DIR__);
+
+require $base . '/app/Core/Autoloader.php';
+
+(new App\Core\Autoloader())
+    ->addNamespace('App', $base . '/app')
+    ->addFile($base . '/app/Support/helpers.php')
+    ->register();
+
+App\Core\App::boot($base);
+
+$opciones = getopt('', ['estado']);
+$soloEstado = array_key_exists('estado', $opciones);
+
+$pdo = App\Core\Database::connection()->pdo();
+
+$destino = $pdo->query('SELECT DATABASE() AS base, @@hostname AS host, @@port AS puerto')->fetch(PDO::FETCH_ASSOC);
+fwrite(STDOUT, sprintf("Destino: %s:%s, base de datos '%s'
+", $destino['host'], $destino['puerto'], $destino['base']));
+
+/**
+ * Divide un archivo SQL en sentencias respetando comillas y comentarios.
+ *
+ * @return list<string>
+ */
+function dividirSentencias(string $sql): array
+{
+    $sentencias = [];
+    $actual = '';
+    $largo = strlen($sql);
+    $comilla = null;
+
+    for ($i = 0; $i < $largo; ++$i) {
+        $c = $sql[$i];
+
+        if ($comilla !== null) {
+            $actual .= $c;
+
+            // Dentro de backticks la barra no escapa nada.
+            if ($c === '\\' && $comilla !== '`' && $i + 1 < $largo) {
+                $actual .= $sql[++$i];
+            } elseif ($c === $comilla) {
+                $comilla = null;
+            }
+
+            continue;
+        }
+
+        // Comentario de bloque.
+        if ($c === '/' && ($sql[$i + 1] ?? '') === '*') {
+            $fin = strpos($sql, '*/', $i + 2);
+            $i = $fin === false ? $largo : $fin + 1;
+            $actual .= ' ';
+
+            continue;
+        }
+
+        // Comentario de linea: '-- ' o '#'.
+        if (($c === '-' && ($sql[$i + 1] ?? '') === '-') || $c === '#') {
+            $fin = strpos($sql, "\n", $i);
+            $i = $fin === false ? $largo : $fin;
+            $actual .= "\n";
+
+            continue;
+        }
+
+        if ($c === '\'' || $c === '"' || $c === '`') {
+            $comilla = $c;
+            $actual .= $c;
+
+            continue;
+        }
+
+        if ($c === ';') {
+            if (trim($actual) !== '') {
+                $sentencias[] = trim($actual);
+            }
+
+            $actual = '';
+
+            continue;
+        }
+
+        $actual .= $c;
+    }
+
+    if (trim($actual) !== '') {
+        $sentencias[] = trim($actual);
+    }
+
+    return $sentencias;
+}
+
+// Evita dos ejecuciones simultaneas (p. ej. dos despliegues a la vez).
+if ((int) $pdo->query("SELECT GET_LOCK('migrar', 10)")->fetchColumn() !== 1) {
+    fwrite(STDERR, "Otra migracion esta en curso (no se obtuvo el bloqueo 'migrar').
+");
+    exit(1);
+}
+
+register_shutdown_function(static function () use ($pdo): void {
+    try {
+        $pdo->query("SELECT RELEASE_LOCK('migrar')");
+    } catch (Throwable) {
+    }
+});
+
+$pdo->exec(
+    'CREATE TABLE IF NOT EXISTS `schema_migrations` ('
+    . ' `migracion` VARCHAR(255) NOT NULL,'
+    . ' `aplicada_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,'
+    . ' PRIMARY KEY (`migracion`)'
+    . ') ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci'
+);
+
+$aplicadas = $pdo->query('SELECT `migracion` FROM `schema_migrations`')->fetchAll(PDO::FETCH_COLUMN);
+$aplicadas = array_flip(array_map('strval', $aplicadas));
+
+$archivos = glob($base . '/database/migrations/*.sql') ?: [];
+sort($archivos, SORT_STRING);
+
+$pendientes = [];
+
+foreach ($archivos as $archivo) {
+    $nombre = basename($archivo);
+
+    if ($soloEstado) {
+        fwrite(STDOUT, (isset($aplicadas[$nombre]) ? '  aplicada   ' : '  PENDIENTE  ') . $nombre . "\n");
+    }
+
+    if (!isset($aplicadas[$nombre])) {
+        $pendientes[$nombre] = $archivo;
+    }
+}
+
+if ($soloEstado) {
+    fwrite(STDOUT, count($archivos) - count($pendientes) . ' aplicadas, ' . count($pendientes) . " pendientes.\n");
+    exit(0);
+}
+
+if ($pendientes === []) {
+    fwrite(STDOUT, "Nada que migrar: la base esta al dia.\n");
+    exit(0);
+}
+
+$registrar = $pdo->prepare('INSERT INTO `schema_migrations` (`migracion`) VALUES (?)');
+$hechas = 0;
+
+foreach ($pendientes as $nombre => $archivo) {
+    $contenido = file_get_contents($archivo);
+
+    if ($contenido === false) {
+        fwrite(STDERR, "No se pudo leer {$nombre}.\n");
+        exit(1);
+    }
+
+    try {
+        foreach (dividirSentencias($contenido) as $sentencia) {
+            $pdo->query($sentencia)->closeCursor();
+        }
+
+        $registrar->execute([$nombre]);
+    } catch (PDOException $e) {
+        fwrite(STDERR, "FALLA {$nombre}: {$e->getMessage()}\n");
+        fwrite(STDERR, "Se detiene; las siguientes migraciones no se aplicaron.\n");
+        exit(1);
+    }
+
+    ++$hechas;
+    fwrite(STDOUT, "  aplicada   {$nombre}\n");
+}
+
+fwrite(STDOUT, "{$hechas} migraciones aplicadas.\n");
+exit(0);

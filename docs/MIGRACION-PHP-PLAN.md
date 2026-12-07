@@ -720,6 +720,11 @@ mysql -u root -e "CREATE DATABASE gestion_campanas CHARACTER SET utf8mb4 COLLATE
 mysql -u root gestion_campanas < database/schema.sql
 mysql -u root gestion_campanas < database/seeds/01_roles_permissions.sql
 
+# 1b. Migraciones incrementales (en una base ya instalada son las que
+#     aplican los cambios de esquema; en una limpia no hacen nada nuevo)
+php scripts/migrar.php            # aplica las pendientes
+php scripts/migrar.php --estado   # lista aplicadas y pendientes
+
 # 2. Configuración
 cp .env.example .env     # y ajustar credenciales de MySQL
 
@@ -732,6 +737,14 @@ curl http://localhost:8000/api/health
 # 5. Pruebas (necesitan la base de datos arriba; la dejan limpia al terminar)
 php tests/run.php
 ```
+
+**Migraciones.** Cada cambio de esquema va en un archivo nuevo
+`database/migrations/AAAA_MM_DD_NNN_descripcion.sql` y se refleja tambien
+en `schema.sql` (y en el seed si toca roles o permisos), para que una
+instalacion limpia siga funcionando con un solo archivo. Las migraciones se
+escriben de forma idempotente (`IF NOT EXISTS`, etc.). `scripts/migrar.php`
+las aplica en orden y las registra en `schema_migrations`; correrlo dos
+veces no hace nada la segunda vez. En cada despliegue: `php scripts/migrar.php`.
 
 O de una sola vez, con el script de puesta en marcha:
 

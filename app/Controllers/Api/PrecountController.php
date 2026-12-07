@@ -18,6 +18,7 @@ use App\Models\PrecountMetadata;
 use App\Models\PrecountRecord;
 use App\Models\PrecountValidation;
 use App\Models\PrecountVote;
+use App\Models\TestigoAsignacion;
 use App\Services\ActaImagenService;
 use App\Services\AgregadosService;
 
@@ -34,6 +35,9 @@ final class PrecountController extends Controller
 {
     /** Imagenes de acta que se aceptan por reporte. */
     private const MAX_IMAGENES = 5;
+
+    /** Roles que pueden capturar actas de cualquier mesa. */
+    private const ROLES_SIN_ASIGNACION = ['coordinador', 'admin_campana', 'super_admin'];
 
     public function __construct(
         private readonly AgregadosService $agregados = new AgregadosService(),
@@ -326,8 +330,18 @@ final class PrecountController extends Controller
         $usuario = $this->user($request);
         $gps = (array) ($datos['gps'] ?? []);
 
+        // Un testigo solo reporta las mesas que tiene asignadas. Coordinacion
+        // y administracion pueden capturar en nombre de un testigo.
+        if (!in_array($this->rolDelUsuario($usuario), self::ROLES_SIN_ASIGNACION, true)
+            && !TestigoAsignacion::cubreMesa((int) $usuario->getKey(), (int) $datos['polling_table_id'])
+        ) {
+            return $this->forbidden('La mesa no está asignada a este testigo');
+        }
+
+        $imagenesRechazadas = 0;
+
         $resultado = Database::connection()->transaction(
-            function () use ($datos, $resultados, $cargoId, $imagenes, $usuario, $gps, $request): array {
+            function () use ($datos, $resultados, $cargoId, $imagenes, $usuario, $gps, $request, &$imagenesRechazadas): array {
                 $mesaId = (int) $datos['polling_table_id'];
 
                 // Cada reporte guarda su propia version: una correccion no
@@ -354,7 +368,10 @@ final class PrecountController extends Controller
                 }
 
                 foreach ($imagenes as $imagen) {
-                    $this->imagenes->guardar((int) $record->getKey(), $imagen);
+                    // Una imagen invalida no tumba el reporte, pero se avisa.
+                    if ($this->imagenes->guardar((int) $record->getKey(), $imagen) === null) {
+                        ++$imagenesRechazadas;
+                    }
                 }
 
                 PrecountMetadata::create([
@@ -397,6 +414,8 @@ final class PrecountController extends Controller
                 ];
             }
         );
+
+        $resultado['imagenes_rechazadas'] = $imagenesRechazadas;
 
         return $this->created($resultado, 'Acta registrada exitosamente');
     }

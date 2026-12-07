@@ -23,7 +23,9 @@ use App\Core\Config;
 use App\Core\Database;
 use App\Core\Hash;
 use App\Core\Request;
+use App\Models\Campana;
 use App\Models\Candidato;
+use App\Models\CargoElectoral;
 use App\Models\Election;
 use App\Models\ElectionPosition;
 use App\Models\Mesa;
@@ -35,6 +37,7 @@ use App\Models\PrecountEvidence;
 use App\Models\PrecountRecord;
 use App\Models\PuestoVotacion;
 use App\Models\Role;
+use App\Models\TestigoAsignacion;
 use App\Models\User;
 
 $app = App::boot($base);
@@ -73,7 +76,7 @@ foreach ([
     'donaciones', 'donantes', 'gastos', 'topes_legales',
     'eventos_asistencia', 'eventos',
     'segmento_votante', 'segmentos', 'contactos', 'votantes',
-    'campana_user', 'campanas', 'cargos_electorales',
+    'testigo_asignaciones', 'campana_user', 'campanas', 'cargos_electorales',
     'personal_access_tokens', 'users',
     'mesas', 'puestos_votacion', 'zonas_electorales', 'municipios', 'departamentos',
 ] as $tabla) {
@@ -175,6 +178,34 @@ function crearUsuario(Role $rol, string $correo, string $doc): User
 $testigo = crearUsuario($rolTestigo, 'testigo@plataforma.test', '1111111111');
 $coordinador = crearUsuario($rolCoord, 'coord@plataforma.test', '2222222222');
 
+// El testigo solo reporta las mesas que tiene asignadas: mesa 1 y 2 y la
+// lejana por mesa concreta, y todo el puesto 2 (mesa 3) por puesto.
+$cargoCampana = CargoElectoral::create(['nombre' => 'Alcalde', 'tipo_eleccion' => 'territorial', 'nivel' => 'municipal']);
+$campana = Campana::create([
+    'nombre' => 'Campana A', 'slug' => 'campana-a', 'cargo_electoral_id' => $cargoCampana->getKey(),
+    'fecha_eleccion' => '2027-10-25', 'tipo_eleccion' => 'primera_vuelta',
+    'candidato_nombre' => 'Candidata Uno', 'estado' => 'activa',
+]);
+
+// Cada testigo necesita su vinculo activo con la campana.
+function vincular(User $usuario, Campana $campana, Role $rol, bool $activo = true): void
+{
+    $usuario->campanas()->attach($campana->getKey(), ['role_id' => $rol->getKey(), 'is_active' => $activo ? 1 : 0]);
+}
+
+vincular($testigo, $campana, $rolTestigo);
+
+foreach ([$mesa1, $mesa2, $mesaLejana] as $mesaAsignada) {
+    TestigoAsignacion::asignar([
+        'campana_id' => $campana->getKey(), 'user_id' => $testigo->getKey(),
+        'puesto_votacion_id' => $mesaAsignada->getAttribute('puesto_votacion_id'),
+        'mesa_id' => $mesaAsignada->getKey(), 'tipo' => 'principal', 'is_active' => true,
+    ]);
+}
+TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigo->getKey(),
+    'puesto_votacion_id' => $puesto2->getKey(), 'mesa_id' => null, 'tipo' => 'principal', 'is_active' => true,
+]);
 $json = ['Accept' => 'application/json', 'Content-Type' => 'application/json'];
 $cabTestigo = $json + ['Authorization' => 'Bearer ' . Auth::createToken($testigo, 'prueba')];
 $cabCoord = $json + ['Authorization' => 'Bearer ' . Auth::createToken($coordinador, 'prueba')];
@@ -384,6 +415,15 @@ comprobar(
     $cargarImagenMala->status() === 201,
     $cargarImagenMala->content()
 );
+comprobar(
+    'y avisa cuantas imagenes se rechazaron',
+    ($cargarImagenMala->decoded()['data']['imagenes_rechazadas'] ?? null) === 1,
+    json_encode($cargarImagenMala->decoded()['data']['imagenes_rechazadas'] ?? null)
+);
+comprobar(
+    'sin imagenes rechazadas el contador es 0',
+    ($cargarConImagen->decoded()['data']['imagenes_rechazadas'] ?? null) === 0
+);
 
 echo "=== 4. Validacion por coordinacion ===\n";
 
@@ -576,6 +616,159 @@ comprobar(
     (string) $porAmbito('MESA', (int) $mesa1->getKey())
 );
 
+echo "=== 9. Asignacion de testigos ===\n";
+
+$cuenta = static fn (): int => (int) (Database::connection()->selectOne('SELECT COUNT(*) AS n FROM precount_records')['n'] ?? 0);
+
+// Una mesa del puesto lejano que el testigo NO tiene asignada.
+$mesaAjena = crearMesa($puestoLejano, '005');
+$actaAjena = $actaBuena;
+$actaAjena['polling_table_id'] = $mesaAjena->getKey();
+
+$antes = $cuenta();
+$ajena = $app->handle(Request::create('POST', '/api/internal/preconteo/acta', [], $actaAjena, $cabTestigo));
+comprobar('un testigo con una mesa ajena recibe 403', $ajena->status() === 403, (string) $ajena->status());
+comprobar(
+    'el mensaje explica que la mesa no esta asignada',
+    str_contains((string) ($ajena->decoded()['message'] ?? ''), 'no está asignada'),
+    (string) ($ajena->decoded()['message'] ?? '')
+);
+comprobar('y no se crea ningun precount_records', $cuenta() === $antes, "{$antes} -> " . $cuenta());
+
+// Un testigo sin ninguna asignacion tampoco puede reportar.
+$testigoSinMesas = crearUsuario($rolTestigo, 'sinmesas@plataforma.test', '3333333333');
+vincular($testigoSinMesas, $campana, $rolTestigo);
+$cabSinMesas = $json + ['Authorization' => 'Bearer ' . Auth::createToken($testigoSinMesas, 'prueba')];
+$sinAsignar = $app->handle(Request::create('POST', '/api/internal/preconteo/acta', [], $actaBuena, $cabSinMesas));
+comprobar('un testigo sin asignaciones recibe 403', $sinAsignar->status() === 403, (string) $sinAsignar->status());
+comprobar('y tampoco crea ningun precount_records', $cuenta() === $antes, "{$antes} -> " . $cuenta());
+
+// Asignacion de puesto completo: cubre cualquier mesa de ese puesto.
+$testigoPuesto = crearUsuario($rolTestigo, 'puesto@plataforma.test', '5555555555');
+vincular($testigoPuesto, $campana, $rolTestigo);
+TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigoPuesto->getKey(),
+    'puesto_votacion_id' => $puestoLejano->getKey(), 'mesa_id' => null, 'tipo' => 'principal', 'is_active' => true,
+]);
+$cabPuesto = $json + ['Authorization' => 'Bearer ' . Auth::createToken($testigoPuesto, 'prueba')];
+$porPuesto = $app->handle(Request::create('POST', '/api/internal/preconteo/acta', [], $actaAjena, $cabPuesto));
+comprobar('un testigo asignado al puesto completo reporta cualquier mesa del puesto', $porPuesto->status() === 201, $porPuesto->content());
+$fueraDelPuesto = $app->handle(Request::create('POST', '/api/internal/preconteo/acta', [], $actaBuena, $cabPuesto));
+comprobar('pero no las mesas de otro puesto', $fueraDelPuesto->status() === 403, (string) $fueraDelPuesto->status());
+
+// Una asignacion desactivada deja de valer.
+$testigoInactivo = crearUsuario($rolTestigo, 'inactivo@plataforma.test', '6666666666');
+vincular($testigoInactivo, $campana, $rolTestigo);
+TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigoInactivo->getKey(),
+    'puesto_votacion_id' => $puestoLejano->getKey(), 'mesa_id' => $mesaAjena->getKey(),
+    'tipo' => 'principal', 'is_active' => false,
+]);
+comprobar('una asignacion inactiva no cubre la mesa', !TestigoAsignacion::cubreMesa((int) $testigoInactivo->getKey(), (int) $mesaAjena->getKey()));
+comprobar(
+    'cubreMesa respeta la campana indicada',
+    TestigoAsignacion::cubreMesa((int) $testigoPuesto->getKey(), (int) $mesaAjena->getKey(), (int) $campana->getKey())
+    && !TestigoAsignacion::cubreMesa((int) $testigoPuesto->getKey(), (int) $mesaAjena->getKey(), 999999)
+);
+
+// Asignacion activa, pero con el vinculo a la campana desactivado.
+$testigoDesvinculado = crearUsuario($rolTestigo, 'desvinculado@plataforma.test', '8888888888');
+vincular($testigoDesvinculado, $campana, $rolTestigo, false);
+TestigoAsignacion::asignar([
+    'campana_id' => $campana->getKey(), 'user_id' => $testigoDesvinculado->getKey(),
+    'puesto_votacion_id' => $puestoLejano->getKey(), 'mesa_id' => $mesaAjena->getKey(),
+    'tipo' => 'suplente', 'is_active' => true,
+]);
+$cabDesvinculado = $json + ['Authorization' => 'Bearer ' . Auth::createToken($testigoDesvinculado, 'prueba')];
+$antesDesv = $cuenta();
+$desvinculado = $app->handle(Request::create('POST', '/api/internal/preconteo/acta', [], $actaAjena, $cabDesvinculado));
+comprobar('con el vinculo a la campana inactivo recibe 403', $desvinculado->status() === 403, (string) $desvinculado->status());
+comprobar('y no se crea ningun precount_records', $cuenta() === $antesDesv);
+
+// Duplicados de puesto completo (el UNIQUE no los ve porque mesa_id es NULL).
+$duplicada = false;
+try {
+    TestigoAsignacion::asignar([
+        'campana_id' => $campana->getKey(), 'user_id' => $testigoPuesto->getKey(),
+        'puesto_votacion_id' => $puestoLejano->getKey(), 'mesa_id' => null, 'tipo' => 'suplente',
+    ]);
+} catch (InvalidArgumentException) {
+    $duplicada = true;
+}
+comprobar('no se duplica la asignacion de puesto completo del mismo testigo', $duplicada);
+
+$segundoPrincipal = false;
+try {
+    TestigoAsignacion::asignar([
+        'campana_id' => $campana->getKey(), 'user_id' => $testigoSinMesas->getKey(),
+        'puesto_votacion_id' => $puestoLejano->getKey(), 'mesa_id' => null, 'tipo' => 'principal',
+    ]);
+} catch (InvalidArgumentException) {
+    $segundoPrincipal = true;
+}
+comprobar('un puesto no admite dos principales de puesto completo', $segundoPrincipal);
+
+$suplenteOk = true;
+try {
+    TestigoAsignacion::asignar([
+        'campana_id' => $campana->getKey(), 'user_id' => $testigoSinMesas->getKey(),
+        'puesto_votacion_id' => $puestoLejano->getKey(), 'mesa_id' => null, 'tipo' => 'suplente',
+    ]);
+} catch (InvalidArgumentException) {
+    $suplenteOk = false;
+}
+comprobar('pero si admite un suplente de puesto completo de otro testigo', $suplenteOk);
+// La mesa de la asignacion tiene que ser del puesto.
+$rechazada = false;
+try {
+    TestigoAsignacion::asignar([
+        'campana_id' => $campana->getKey(), 'user_id' => $testigoPuesto->getKey(),
+        'puesto_votacion_id' => $puesto1->getKey(), 'mesa_id' => $mesaAjena->getKey(),
+    ]);
+} catch (InvalidArgumentException) {
+    $rechazada = true;
+}
+comprobar('no se asigna una mesa que no es del puesto', $rechazada);
+
+// Coordinacion captura sin asignacion, en nombre de un testigo.
+$porCoord = $app->handle(Request::create('POST', '/api/internal/preconteo/acta', [], $actaAjena, $cabCoord));
+comprobar('un coordinador sin asignacion reporta cualquier mesa', $porCoord->status() === 201, $porCoord->content());
+
+echo "=== 10. Permiso para validar actas ===\n";
+
+$rolAdminCampana = Role::where('name', 'admin_campana')->first();
+comprobar('coordinador tiene diad.actas.validate', $coordinador->hasPermission('diad.actas.validate'));
+comprobar('admin_campana tiene diad.actas.validate', in_array('diad.actas.validate', $rolAdminCampana->permissionList(), true));
+comprobar('el testigo sigue sin poder validar', !$testigo->hasPermission('diad.actas.validate'));
+
+$idActaCoord = (int) ($porCoord->decoded()['data']['record_id'] ?? 0);
+$validaCoord = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActaCoord . '/validar', [], [
+    'accion' => 'VALIDAR',
+], $cabCoord));
+comprobar('un coordinador puede validar un acta', $validaCoord->status() === 200, $validaCoord->content());
+
+// La ruta exige el permiso, no el nombre del rol.
+$rolAnalista = Role::where('name', 'analista')->first();
+$rolOperador = Role::where('name', 'operador_call_center')->first();
+$rolSuper = Role::where('name', 'super_admin')->first();
+$sinPermiso = [
+    'testigo' => $cabTestigo,
+    'analista' => $json + ['Authorization' => 'Bearer ' . Auth::createToken(crearUsuario($rolAnalista, 'analista@plataforma.test', '9000000001'), 'prueba')],
+    'operador' => $json + ['Authorization' => 'Bearer ' . Auth::createToken(crearUsuario($rolOperador, 'operador@plataforma.test', '9000000002'), 'prueba')],
+];
+foreach ($sinPermiso as $nombre => $cabecera) {
+    $r = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActaCoord . '/validar', [], ['accion' => 'VALIDAR'], $cabecera));
+    comprobar("{$nombre} no puede validar (403)", $r->status() === 403, (string) $r->status());
+}
+$conPermiso = [
+    'admin_campana' => crearUsuario($rolAdminCampana, 'admin@plataforma.test', '9000000003'),
+    'super_admin' => crearUsuario($rolSuper, 'super@plataforma.test', '9000000004'),
+];
+foreach ($conPermiso as $nombre => $usuarioConPermiso) {
+    $cab = $json + ['Authorization' => 'Bearer ' . Auth::createToken($usuarioConPermiso, 'prueba')];
+    $r = $app->handle(Request::create('POST', '/api/internal/preconteo/acta/' . $idActaCoord . '/validar', [], ['accion' => 'VALIDAR'], $cab));
+    comprobar("{$nombre} puede validar", $r->status() === 200, (string) $r->status());
+}
 echo "\n=== RESULTADO: {$pasa} correctas, {$falla} fallidas ===\n";
 
 exit($falla === 0 ? 0 : 1);
