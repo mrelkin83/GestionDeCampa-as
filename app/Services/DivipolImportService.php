@@ -14,6 +14,7 @@ use App\Core\Queue;
 use App\Core\ValidationException;
 use App\Models\DivipolImportacion;
 use App\Models\PuestoVotacion;
+use App\Models\User;
 use App\Models\ZonaElectoral;
 use App\Services\Divipol\FilaInvalidaException;
 use App\Services\Divipol\FilaOmitidaException;
@@ -379,23 +380,62 @@ final class DivipolImportService
             'fecha_fin' => null,
         ]);
 
+        $this->auditar('inicio', $importacion);
+
         try {
-            $this->volcar($importacion);
+            // Una sola entrada resumen por importacion: las individuales se silencian.
+            Auditoria::sinDetalle(fn () => $this->volcar($importacion));
         } catch (DomainException $e) {
             // Problema del archivo o del perfil: reintentar no lo arregla.
             $this->marcarFallida($importacion, $e->getMessage());
+            $this->auditar('fin', $importacion);
 
             return $importacion;
         } catch (Throwable $e) {
             Logger::error('Importacion DIVIPOL fallida', ['importacion_id' => $importacionId, 'error' => $e->getMessage()]);
             $this->marcarFallida($importacion, $e->getMessage());
+            $this->auditar('fin', $importacion);
 
             if (!$ultimoIntento) {
                 throw $e;
             }
+
+            return $importacion;
         }
 
+        $this->auditar('fin', $importacion);
+
         return $importacion;
+    }
+
+    /**
+     * Deja en la auditoria el inicio y el fin de la importacion con el archivo, el
+     * perfil y los conteos. El usuario es quien la pidio; sin usuario (CLI o
+     * trabajador) queda null y el origen en 'cli'.
+     */
+    private function auditar(string $fase, DivipolImportacion $importacion): void
+    {
+        $usuarioId = $importacion->getAttribute('user_id');
+        $usuario = $usuarioId === null ? null : User::find((int) $usuarioId);
+        $datos = [
+            'archivo' => $importacion->getAttribute('archivo_original'),
+            'perfil' => $this->perfilId !== '' ? $this->perfilId : null,
+            'modo' => $this->real ? 'real' : 'simulacion',
+            'usuario_id' => $usuarioId === null ? null : (int) $usuarioId,
+            'origen' => PHP_SAPI === 'cli' ? 'cli' : 'web',
+        ];
+
+        if ($fase === 'fin') {
+            $resumen = $this->resumen();
+            $datos += [
+                'estado' => (string) $importacion->getAttribute('estado'),
+                'filas_leidas' => $resumen['filas_leidas'],
+                'filas_con_error' => $resumen['filas_con_error'],
+                'conteos' => $resumen['entidades'],
+            ];
+        }
+
+        Auditoria::registrar('divipol.importar.' . $fase, 'divipol_importacion', (int) $importacion->getKey(), $datos, $usuario);
     }
 
     private function reiniciar(DivipolImportacion $importacion): void

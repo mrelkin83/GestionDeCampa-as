@@ -16,6 +16,7 @@ use App\Core\ValidationException;
 use App\Models\TestigoAsignacion;
 use App\Models\TestigoImportacion;
 use App\Models\TestigoPerfil;
+use App\Models\User;
 use App\Services\Divipol\LectorTabular;
 use App\Services\Divipol\PerfilesDivipol;
 use DomainException;
@@ -311,20 +312,59 @@ final class TestigoImportService
             'fecha_fin' => null,
         ]);
 
+        $this->auditar('inicio', $importacion);
+
         try {
-            $this->volcar($importacion);
+            // Una sola entrada resumen por importacion: las individuales se silencian.
+            Auditoria::sinDetalle(fn () => $this->volcar($importacion));
         } catch (DomainException $e) {
             $this->marcarFallida($importacion, $e->getMessage());
         } catch (Throwable $e) {
             Logger::error('Importacion de testigos fallida', ['importacion_id' => $importacionId, 'error' => $e->getMessage()]);
             $this->marcarFallida($importacion, $e->getMessage());
+            $this->auditar('fin', $importacion);
 
             if (!$ultimoIntento) {
                 throw $e;
             }
+
+            return $importacion;
         }
 
+        $this->auditar('fin', $importacion);
+
         return $importacion;
+    }
+
+    /**
+     * Deja en la auditoria el inicio y el fin de la importacion con el archivo y los
+     * conteos. El usuario es quien la pidio; sin usuario (CLI o trabajador) queda
+     * null y el origen en 'cli'.
+     */
+    private function auditar(string $fase, TestigoImportacion $importacion): void
+    {
+        $usuarioId = $importacion->getAttribute('user_id');
+        $usuario = $usuarioId === null ? null : User::find((int) $usuarioId);
+        $datos = [
+            'archivo' => $importacion->getAttribute('archivo_original'),
+            'campana_id' => (int) $importacion->getAttribute('campana_id'),
+            'modo' => $this->real ? 'real' : 'simulacion',
+            'usuario_id' => $usuarioId === null ? null : (int) $usuarioId,
+            'origen' => PHP_SAPI === 'cli' ? 'cli' : 'web',
+        ];
+
+        if ($fase === 'fin') {
+            $resumen = $this->resumen();
+            $datos += [
+                'estado' => (string) $importacion->getAttribute('estado'),
+                'filas_leidas' => $resumen['filas_leidas'],
+                'filas_con_error' => $resumen['filas_con_error'],
+                'testigos' => $resumen['testigos'],
+                'asignaciones' => $resumen['asignaciones'],
+            ];
+        }
+
+        Auditoria::registrar('testigos.importar.' . $fase, 'testigo_importacion', (int) $importacion->getKey(), $datos, $usuario);
     }
 
     private function reiniciar(TestigoImportacion $importacion): void
