@@ -208,6 +208,7 @@ final class TestigoWebController extends WebController
             App::instance()->basePath('assets/js/testigos-cola.js'),
             App::instance()->basePath('assets/js/testigos-cargos.js'),
             App::instance()->basePath('assets/js/testigos-calidad-foto.js'),
+            App::instance()->basePath('assets/js/testigos-listas.js'),
         ] as $ruta) {
             if (is_file($ruta)) {
                 $fechas[] = (int) filemtime($ruta);

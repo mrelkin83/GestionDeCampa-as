@@ -147,6 +147,16 @@ $destino = '/electoral/elecciones/' . $id;
                 'old' => $oldCargo, 'errores' => $erroresCargo,
                 'opciones' => array_map(static fn (string $n): array => ['valor' => $n, 'texto' => $etiquetasNivel[$n] ?? $n], $niveles),
             ]) ?>
+            <?= $this->include('components/campo', [
+                'nombre' => 'curules', 'etiqueta' => 'Curules (corporaciones)', 'tipo' => 'number',
+                'ayuda' => 'De 1 a 200', 'old' => $oldCargo, 'errores' => $erroresCargo,
+            ]) ?>
+            <?= $this->include('components/campo', [
+                'nombre' => 'tipo_eleccion', 'etiqueta' => 'Tipo de eleccion', 'tipo' => 'select', 'vacio' => 'Segun el tipo',
+                'old' => $oldCargo, 'errores' => $erroresCargo,
+                'opciones' => [['valor' => 'uninominal', 'texto' => 'Uninominal'], ['valor' => 'corporacion', 'texto' => 'Corporacion (listas y curules)']],
+            ]) ?>
+            <p class="text-xs text-gray-500 md:col-span-2">La JAL se configura con su comuna desde la pagina del cargo (tipo jal, con municipio).</p>
             <div class="md:col-span-4">
                 <button type="submit" class="rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700">Agregar cargo</button>
             </div>
@@ -157,11 +167,12 @@ $destino = '/electoral/elecciones/' . $id;
              class="rounded-lg border border-gray-200 bg-white p-5">
         <h2 class="text-lg font-medium text-gray-900">Importar candidatos</h2>
         <p class="mt-1 text-sm text-gray-500">
-            CSV, XLSX o XLS de hasta <?= (int) $maxMb ?> MB con las columnas cargo, numero, nombre y partido.
+            CSV, XLSX o XLS de hasta <?= (int) $maxMb ?> MB con las columnas cargo, numero, nombre y partido (corporaciones con listas: ademas lista, nombre_lista, tipo_lista y orden).
             Los cargos deben existir. Primero se simula: no se escribe nada hasta importar de verdad. Importar dos veces el mismo archivo no duplica nada.
-            <a href="/electoral/candidatos/plantilla" class="text-primary-600 hover:text-primary-700">Descargar la plantilla</a>.
+            <a href="/electoral/candidatos/plantilla" class="text-primary-600 hover:text-primary-700">Descargar la plantilla</a>
+            o <a href="/electoral/candidatos/plantilla?listas=1" class="text-primary-600 hover:text-primary-700">la plantilla con listas</a>.
         </p>
-        <p class="mt-1 text-xs text-gray-500">Una lista se carga como un candidato mas, con el numero de la lista como numero. El voto en blanco no es un candidato: se registra como total del acta.</p>
+        <p class="mt-1 text-xs text-gray-500">Sin columna de lista, una lista se carga como un candidato mas, con el numero de la lista como numero. El voto en blanco no es un candidato: se registra como total del acta.</p>
 
         <form data-formulario enctype="multipart/form-data" class="mt-4 flex flex-wrap items-end gap-3">
             <div class="grow">

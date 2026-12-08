@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /**
  * Reconstruye los agregados (resultados en vivo) de un departamento y un cargo desde las actas
- * VALIDADA, de abajo hacia arriba: PUESTO, MUNICIPIO y DEPARTAMENTO.
+ * VALIDADA, de abajo hacia arriba: PUESTO, COMUNA, MUNICIPIO y DEPARTAMENTO.
  *
  *   php scripts/reconstruir-agregados.php --depto=1 --cargo=1
  *
@@ -54,6 +54,13 @@ foreach ($db->select('SELECT p.`id` FROM `puestos_votacion` p INNER JOIN `munici
     ++$puestos;
 }
 
+$comunas = 0;
+
+foreach ($db->select('SELECT DISTINCT p.`zona_electoral_id` AS id FROM `puestos_votacion` p INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id` WHERE p.`zona_electoral_id` IS NOT NULL AND mu.`departamento_id` = ?', [$departamento]) as $f) {
+    $recalcular->invoke($servicio, 'COMUNA', (int) $f['id'], $cargo);
+    ++$comunas;
+}
+
 $municipios = 0;
 
 foreach ($db->select('SELECT `id` FROM `municipios` WHERE `departamento_id` = ?', [$departamento]) as $f) {
@@ -62,4 +69,4 @@ foreach ($db->select('SELECT `id` FROM `municipios` WHERE `departamento_id` = ?'
 }
 
 $recalcular->invoke($servicio, 'DEPARTAMENTO', $departamento, $cargo);
-fwrite(STDOUT, sprintf("Listo: %d puestos, %d municipios y el departamento %d en %.1f s.\n", $puestos, $municipios, $departamento, microtime(true) - $t));
+fwrite(STDOUT, sprintf("Listo: %d puestos, %d comunas, %d municipios y el departamento %d en %.1f s.\n", $puestos, $comunas, $municipios, $departamento, microtime(true) - $t));

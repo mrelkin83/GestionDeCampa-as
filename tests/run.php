@@ -48,6 +48,8 @@ $suites = [
     'Despliegue: configurar-ia.php (proveedor y respaldo)' => __DIR__ . '/ConfigurarIaCliTest.php',
     'Reparto de curules y resultado uninominal (motor puro)' => __DIR__ . '/RepartoCurulesTest.php',
     'Calidad de fotos de celular del E-14 (F1)' => __DIR__ . '/CalidadFotoActaTest.php',
+    'Calidad de fotos de novedades (incidencias y reclamaciones)' => __DIR__ . '/NovedadCalidadFotoTest.php',
+    'Tablero del Dia D: corporaciones, listas, reparto, sala y territorio (Fase T)' => __DIR__ . '/TableroTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 
@@ -74,6 +76,13 @@ foreach ($suites as $nombre => $archivo) {
     if (preg_match('/RESULTADO: (\d+) correctas, (\d+) fallidas/', $texto, $m) === 1) {
         $correctas = (int) $m[1];
         $erroneas = (int) $m[2];
+    }
+
+    // Una suite que no reporta su resumen (o no ejecuta ninguna prueba) no cuenta
+    // como correcta: asi no se cuela una suite que dejo de comprobar.
+    if ($correctas + $erroneas === 0) {
+        $erroneas = 1;
+        $salida[] = 'FALLA la suite no reporto "RESULTADO: N correctas, M fallidas" o no ejecuto ninguna prueba';
     }
 
     $totalCorrectas += $correctas;

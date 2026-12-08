@@ -40,6 +40,7 @@
 
     var escapar = Cola.escapar;
     var Cargos = window.TestigosCargos;
+    var Listas = window.TestigosListas;
 
     /** Borra del cache del trabajador de servicio los datos propios del usuario (sus mesas). */
     function limpiarCacheDatos() {
@@ -1542,6 +1543,17 @@
                     if (candidatos.length === 0) {
                         contenedor.innerHTML = '<p class="text-sm text-gray-500">'
                             + 'Ese cargo no tiene candidatos registrados.</p>';
+
+                        return;
+                    }
+
+                    // Corporaciones con listas: un bloque por lista con su "Total lista" en vivo.
+                    var listas = respuesta.datos.listas || [];
+
+                    if (Listas && listas.length > 0) {
+                        contenedor.innerHTML = Listas.formularioHtml(candidatos, listas);
+                        Listas.enlazar(contenedor);
+                        actualizarAvisoSuma();
 
                         return;
                     }

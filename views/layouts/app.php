@@ -42,6 +42,7 @@ $menu = [
     ]],
     ['titulo' => 'Dia D', 'icono' => 'bandera', 'href' => '/dia-d', 'hijos' => [
         ['titulo' => 'Tablero', 'href' => '/dia-d'],
+        ['titulo' => 'Sala de situación', 'href' => '/dia-d/sala', 'permiso' => 'diad.tablero.view'],
         ['titulo' => 'Incidencias', 'href' => '/dia-d/incidencias', 'permiso' => 'diad.incidencias.view'],
         ['titulo' => 'Reclamaciones', 'href' => '/dia-d/reclamaciones', 'permiso' => 'diad.reclamaciones.view'],
         ['titulo' => 'Autenticidad E-14', 'href' => '/dia-d/autenticidad', 'permiso' => 'diad.actas.validate'],

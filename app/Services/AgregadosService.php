@@ -30,8 +30,12 @@ use App\Models\PrecountRecord;
  */
 final class AgregadosService
 {
-    /** Niveles territoriales, de la mesa hacia arriba. */
-    public const AMBITOS = ['MESA', 'PUESTO', 'MUNICIPIO', 'DEPARTAMENTO'];
+    /**
+     * Niveles territoriales, de la mesa hacia arriba. COMUNA (comuna, corregimiento o localidad:
+     * zonas_electorales) agrupa los puestos con zona; los puestos sin zona no pertenecen a ninguna comuna,
+     * pero siguen sumando al MUNICIPIO porque este suma desde PUESTO.
+     */
+    public const AMBITOS = ['MESA', 'PUESTO', 'COMUNA', 'MUNICIPIO', 'DEPARTAMENTO'];
 
     /**
      * Rehace los agregados de los cuatro niveles a los que pertenece la
@@ -159,13 +163,14 @@ final class AgregadosService
     /**
      * Nombre del ambito y avance de mesas, para acompanar los resultados.
      *
-     * @return array{nombre: string|null, total_mesas: int, mesas_reportadas: int, porcentaje_avance: float}
+     * @return array{nombre: string|null, total_mesas: int, mesas_reportadas: int, mesas_validadas: int, porcentaje_avance: float}
      */
     public function infoAmbito(string $ambito, int $ambitoId, ?int $cargoId = null): array
     {
         $nombre = match ($ambito) {
             'MESA' => $this->valor('SELECT CONCAT(\'Mesa \', `numero`) FROM `mesas` WHERE `id` = ?', [$ambitoId]),
             'PUESTO' => $this->valor('SELECT `nombre` FROM `puestos_votacion` WHERE `id` = ?', [$ambitoId]),
+            'COMUNA' => $this->valor('SELECT `nombre` FROM `zonas_electorales` WHERE `id` = ?', [$ambitoId]),
             'MUNICIPIO' => $this->valor('SELECT `nombre` FROM `municipios` WHERE `id` = ?', [$ambitoId]),
             'DEPARTAMENTO' => $this->valor('SELECT `nombre` FROM `departamentos` WHERE `id` = ?', [$ambitoId]),
             default => null,
@@ -178,6 +183,7 @@ final class AgregadosService
         [$donde, $bindings] = $this->condicionAmbito($ambito, $ambitoId, $cargoId);
         $total = 0;
         $reportadas = 0;
+        $validadas = 0;
 
         if ($donde !== null) {
             $total = (int) (Database::connection()->selectOne(
@@ -188,14 +194,16 @@ final class AgregadosService
             if ($cargoId !== null && $total > 0) {
                 $estados = implode(', ', array_fill(0, 3, '?'));
 
-                $reportadas = (int) (Database::connection()->selectOne(
-                    'SELECT COUNT(*) AS total FROM `mesa_cargo_status` s'
+                $fila = Database::connection()->selectOne(
+                    'SELECT COUNT(*) AS total, COALESCE(SUM(s.`estado` = ?), 0) AS validadas FROM `mesa_cargo_status` s'
                     . ' INNER JOIN `mesas` m ON m.`id` = s.`mesa_id`'
                     . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
                     . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
                     . " WHERE s.`cargo_id` = ? AND s.`estado` IN ({$estados}) AND " . $donde,
-                    [$cargoId, 'REPORTADA', 'OBSERVADA', 'VALIDADA', ...$bindings]
-                )['total'] ?? 0);
+                    ['VALIDADA', $cargoId, 'REPORTADA', 'OBSERVADA', 'VALIDADA', ...$bindings]
+                ) ?? [];
+                $reportadas = (int) ($fila['total'] ?? 0);
+                $validadas = (int) ($fila['validadas'] ?? 0);
             }
         }
 
@@ -203,8 +211,47 @@ final class AgregadosService
             'nombre' => $nombre,
             'total_mesas' => $total,
             'mesas_reportadas' => $reportadas,
+            'mesas_validadas' => $validadas,
             'porcentaje_avance' => $total > 0 ? round(($reportadas / $total) * 100, 2) : 0.0,
         ];
+    }
+
+    /**
+     * Votantes habilitados (suma de mesas.votantes_habilitados) de las mesas del ambito y del territorio
+     * del cargo: el denominador de la participacion. Una sola consulta con JOIN.
+     */
+    public function habilitados(string $ambito, int $ambitoId, int $cargoId): int
+    {
+        [$donde, $bindings] = $this->condicionAmbito($ambito, $ambitoId, $cargoId);
+
+        if ($donde === null) {
+            return 0;
+        }
+
+        return (int) (Database::connection()->selectOne(
+            'SELECT COALESCE(SUM(m.`votantes_habilitados`), 0) AS total' . self::DESDE_MESAS . ' WHERE ' . $donde,
+            $bindings
+        )['total'] ?? 0);
+    }
+
+    /**
+     * Votantes habilitados de las mesas del ambito cuya acta del cargo ya esta VALIDADA: el denominador de
+     * la participacion "sobre mesas informadas" (los sufragantes de los agregados solo vienen de esas actas).
+     */
+    public function habilitadosValidados(string $ambito, int $ambitoId, int $cargoId): int
+    {
+        [$donde, $bindings] = $this->condicionAmbito($ambito, $ambitoId, $cargoId);
+
+        if ($donde === null) {
+            return 0;
+        }
+
+        return (int) (Database::connection()->selectOne(
+            'SELECT COALESCE(SUM(m.`votantes_habilitados`), 0) AS total' . self::DESDE_MESAS
+            . ' INNER JOIN `mesa_cargo_status` s ON s.`mesa_id` = m.`id` AND s.`cargo_id` = ? AND s.`estado` = ?'
+            . ' WHERE ' . $donde,
+            [$cargoId, 'VALIDADA', ...$bindings]
+        )['total'] ?? 0);
     }
 
     /** Mesas con su puesto y municipio, para filtrar por territorio sin listas de ids. */
@@ -223,6 +270,7 @@ final class AgregadosService
         $condicion = match ($ambito) {
             'MESA' => 'm.`id` = ?',
             'PUESTO' => 'p.`id` = ?',
+            'COMUNA' => 'p.`zona_electoral_id` = ?',
             'MUNICIPIO' => 'mu.`id` = ?',
             'DEPARTAMENTO' => 'mu.`departamento_id` = ?',
             default => null,
@@ -236,13 +284,19 @@ final class AgregadosService
 
         if ($cargoId !== null) {
             $cargo = Database::connection()->selectOne(
-                'SELECT `departamento_id`, `municipio_id` FROM `election_positions` WHERE `id` = ?',
+                'SELECT `departamento_id`, `municipio_id`, `zona_electoral_id` FROM `election_positions` WHERE `id` = ?',
                 [$cargoId]
             );
 
             if ($cargo !== null && $cargo['municipio_id'] !== null) {
                 $condicion .= ' AND p.`municipio_id` = ?';
                 $bindings[] = (int) $cargo['municipio_id'];
+            }
+
+            // JAL: solo cuentan las mesas de los puestos de su comuna.
+            if ($cargo !== null && $cargo['zona_electoral_id'] !== null) {
+                $condicion .= ' AND p.`zona_electoral_id` = ?';
+                $bindings[] = (int) $cargo['zona_electoral_id'];
             }
 
             if ($cargo !== null && $cargo['departamento_id'] !== null) {
@@ -281,6 +335,9 @@ final class AgregadosService
         $sql = match ($ambito) {
             'MESA' => 'SELECT `id` FROM `mesas` WHERE `id` = ?',
             'PUESTO' => 'SELECT `id` FROM `mesas` WHERE `puesto_votacion_id` = ?',
+            'COMUNA' => 'SELECT m.`id` FROM `mesas` m'
+                . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+                . ' WHERE p.`zona_electoral_id` = ?',
             'MUNICIPIO' => 'SELECT m.`id` FROM `mesas` m'
                 . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
                 . ' WHERE p.`municipio_id` = ?',
@@ -303,11 +360,11 @@ final class AgregadosService
         // Territorio del cargo: se filtran las mesas donde no aplica.
         if ($cargoId !== null && $ids !== []) {
             $cargo = Database::connection()->selectOne(
-                'SELECT `departamento_id`, `municipio_id` FROM `election_positions` WHERE `id` = ?',
+                'SELECT `departamento_id`, `municipio_id`, `zona_electoral_id` FROM `election_positions` WHERE `id` = ?',
                 [$cargoId]
             );
 
-            if ($cargo !== null && ($cargo['departamento_id'] !== null || $cargo['municipio_id'] !== null)) {
+            if ($cargo !== null && ($cargo['departamento_id'] !== null || $cargo['municipio_id'] !== null || $cargo['zona_electoral_id'] !== null)) {
                 $marcadores = implode(', ', array_fill(0, count($ids), '?'));
                 $filtro = '';
                 $bindings = $ids;
@@ -320,6 +377,11 @@ final class AgregadosService
                 if ($cargo['departamento_id'] !== null) {
                     $filtro .= ' AND mu.`departamento_id` = ?';
                     $bindings[] = (int) $cargo['departamento_id'];
+                }
+
+                if ($cargo['zona_electoral_id'] !== null) {
+                    $filtro .= ' AND p.`zona_electoral_id` = ?';
+                    $bindings[] = (int) $cargo['zona_electoral_id'];
                 }
 
                 $ids = array_map(
@@ -345,12 +407,12 @@ final class AgregadosService
     /**
      * Los cuatro ambitos a los que pertenece una mesa.
      *
-     * @return array<string, int>|null
+     * @return array<string, int|null>|null COMUNA es null si el puesto no tiene zona
      */
     private function jerarquia(int $mesaId): ?array
     {
         $fila = Database::connection()->selectOne(
-            'SELECT m.`id` AS mesa, p.`id` AS puesto, mu.`id` AS municipio, mu.`departamento_id` AS departamento'
+            'SELECT m.`id` AS mesa, p.`id` AS puesto, p.`zona_electoral_id` AS comuna, mu.`id` AS municipio, mu.`departamento_id` AS departamento'
             . ' FROM `mesas` m'
             . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
             . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
@@ -365,6 +427,7 @@ final class AgregadosService
         return [
             'MESA' => (int) $fila['mesa'],
             'PUESTO' => (int) $fila['puesto'],
+            'COMUNA' => $fila['comuna'] === null ? null : (int) $fila['comuna'],
             'MUNICIPIO' => (int) $fila['municipio'],
             'DEPARTAMENTO' => (int) $fila['departamento'],
         ];
@@ -445,10 +508,12 @@ final class AgregadosService
     {
         $db = Database::connection();
 
-        if ($ambito === 'MUNICIPIO' || $ambito === 'DEPARTAMENTO') {
-            [$hijo, $tabla, $col] = $ambito === 'MUNICIPIO'
-                ? ['PUESTO', 'puestos_votacion', 'municipio_id']
-                : ['MUNICIPIO', 'municipios', 'departamento_id'];
+        if ($ambito === 'COMUNA' || $ambito === 'MUNICIPIO' || $ambito === 'DEPARTAMENTO') {
+            [$hijo, $tabla, $col] = match ($ambito) {
+                'COMUNA' => ['PUESTO', 'puestos_votacion', 'zona_electoral_id'],
+                'MUNICIPIO' => ['PUESTO', 'puestos_votacion', 'municipio_id'],
+                default => ['MUNICIPIO', 'municipios', 'departamento_id'],
+            };
 
             $votos = $db->select(
                 'SELECT a.`candidate_id`, SUM(a.`votos`) AS votos FROM `precount_aggregates` a'

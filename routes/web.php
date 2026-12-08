@@ -18,6 +18,7 @@ use App\Controllers\Api\PrecountController;
 use App\Controllers\Web\AjustesWebController;
 use App\Controllers\Web\AnalyticsWebController;
 use App\Controllers\Web\AnomaliasWebController;
+use App\Controllers\Web\TableroWebController;
 use App\Controllers\Web\AuditoriaWebController;
 use App\Controllers\Web\AutenticidadWebController;
 use App\Controllers\Web\AuthWebController;
@@ -70,6 +71,14 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
     // (coordinador, admin_campana y analista) o diad.actas.validate.
     $router->get('/dia-d', [DashboardWebController::class, 'diaD'])
         ->middleware('permission:diad.tablero.view,diad.actas.validate');
+
+    // Selector de territorio en cascada y sala de situacion (Fase T). Las rutas fijas van antes de '/dia-d/{...}'.
+    $router->get('/dia-d/territorio', [TableroWebController::class, 'territorio'])
+        ->middleware('permission:diad.tablero.view');
+    $router->get('/dia-d/sala', [TableroWebController::class, 'sala'])
+        ->middleware('permission:diad.tablero.view');
+    $router->get('/dia-d/sala/datos', [TableroWebController::class, 'salaDatos'])
+        ->middleware('permission:diad.tablero.view');
 
     // Autenticidad del E-14 (Fase G5): QR, foto reutilizada o editada y cotejo con la publicacion.
     $router->get('/dia-d/autenticidad', [AutenticidadWebController::class, 'index'])
@@ -197,6 +206,8 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
     $router->post('/electoral/cargos/{id}/borrar', [EleccionWebController::class, 'borrarCargo'])
         ->middleware('permission:electoral.configurar');
     $router->post('/electoral/cargos/{id}/candidatos', [EleccionWebController::class, 'guardarCandidato'])
+        ->middleware('permission:electoral.configurar');
+    $router->post('/electoral/cargos/{id}/listas', [EleccionWebController::class, 'guardarLista'])
         ->middleware('permission:electoral.configurar');
     $router->post('/electoral/candidatos/{id}', [EleccionWebController::class, 'actualizarCandidato'])
         ->middleware('permission:electoral.configurar');

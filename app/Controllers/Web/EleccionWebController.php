@@ -165,6 +165,8 @@ final class EleccionWebController extends WebController
             'candidatos' => $candidatos,
             'editando' => $editando,
             'niveles' => EleccionService::NIVELES,
+            'listas' => $this->elecciones->listarListas($cargo),
+            'zonas' => $this->zonasDelCargo($cargo),
         ]);
     }
 
@@ -177,7 +179,7 @@ final class EleccionWebController extends WebController
         }
 
         return $this->intentar($request, '/electoral/cargos/' . (int) $id, 'Cargo actualizado.', function () use ($request, $cargo): void {
-            $this->elecciones->actualizarCargo($cargo, $request->only(['tipo', 'nombre', 'nivel']));
+            $this->elecciones->actualizarCargo($cargo, $request->only(['tipo', 'nombre', 'nivel', 'curules', 'tipo_eleccion', 'zona_electoral_id']));
         });
     }
 
@@ -207,7 +209,7 @@ final class EleccionWebController extends WebController
         }
 
         return $this->intentar($request, '/electoral/cargos/' . (int) $id, 'Candidato creado.', function () use ($request, $cargo): void {
-            $this->elecciones->crearCandidato($cargo, $request->only(['nombre', 'numero_tarjeton', 'partido_politico', 'foto_url']));
+            $this->elecciones->crearCandidato($cargo, $request->only(['nombre', 'numero_tarjeton', 'partido_politico', 'foto_url', 'lista_id', 'orden_inscripcion']));
         });
     }
 
@@ -223,7 +225,7 @@ final class EleccionWebController extends WebController
 
         // Si falla se vuelve al formulario de edicion de ese candidato.
         return $this->intentar($request, $cargoUrl . '?editar=' . (int) $id, 'Candidato actualizado.', function () use ($request, $candidato): void {
-            $this->elecciones->actualizarCandidato($candidato, $request->only(['nombre', 'numero_tarjeton', 'partido_politico', 'foto_url']));
+            $this->elecciones->actualizarCandidato($candidato, $request->only(['nombre', 'numero_tarjeton', 'partido_politico', 'foto_url', 'lista_id', 'orden_inscripcion']));
         }, $cargoUrl);
     }
 
@@ -284,11 +286,50 @@ final class EleccionWebController extends WebController
         return Response::success($resultado);
     }
 
-    public function plantilla(): Response
+    public function plantilla(Request $request): Response
     {
-        return Response::make(CandidatosImportService::plantillaCsv())
+        $listas = $request->boolean('listas');
+
+        return Response::make($listas ? CandidatosImportService::plantillaListasCsv() : CandidatosImportService::plantillaCsv())
             ->header('Content-Type', 'text/csv; charset=utf-8')
-            ->header('Content-Disposition', 'attachment; filename="plantilla-candidatos.csv"');
+            ->header('Content-Disposition', 'attachment; filename="' . ($listas ? 'plantilla-listas.csv' : 'plantilla-candidatos.csv') . '"');
+    }
+
+    // --- Listas (corporaciones) ---
+
+    public function guardarLista(Request $request, string $id): Response
+    {
+        $cargo = ElectionPosition::find((int) $id);
+
+        if ($cargo === null) {
+            return $this->conError('/electoral/elecciones', 'Ese cargo no existe.');
+        }
+
+        return $this->intentar($request, '/electoral/cargos/' . (int) $id, 'Lista creada.', function () use ($request, $cargo): void {
+            $this->elecciones->crearLista($cargo, $request->only(['numero', 'nombre', 'tipo', 'es_coalicion']));
+        });
+    }
+
+    /**
+     * Comunas y corregimientos del municipio del cargo (para elegir la circunscripcion de la JAL).
+     *
+     * @return list<array{valor: string, texto: string}>
+     */
+    private function zonasDelCargo(ElectionPosition $cargo): array
+    {
+        $municipio = $cargo->getAttribute('municipio_id');
+
+        if ($municipio === null) {
+            return [];
+        }
+
+        return array_map(static fn (array $z): array => [
+            'valor' => (string) $z['id'],
+            'texto' => ucfirst((string) $z['tipo']) . ' ' . $z['nombre'],
+        ], \App\Core\Database::connection()->select(
+            'SELECT `id`, `tipo`, `nombre` FROM `zonas_electorales` WHERE `municipio_id` = ? ORDER BY `tipo`, `numero`, `nombre`',
+            [(int) $municipio]
+        ));
     }
 
     // --- Utilidades ---

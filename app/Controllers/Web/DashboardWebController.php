@@ -17,6 +17,7 @@ use App\Services\Anomalias\AnomaliasConsultaService;
 use App\Services\CoberturaService;
 use App\Services\E14\LecturaActaService;
 use App\Services\NovedadService;
+use App\Services\TerritorioTableroService;
 
 /**
  * Tablero general y tablero del dia D.
@@ -33,7 +34,8 @@ final class DashboardWebController extends WebController
         private readonly AgregadosService $agregados = new AgregadosService(),
         private readonly LecturaActaService $lecturas = new LecturaActaService(),
         private readonly CoberturaService $cobertura = new CoberturaService(),
-        private readonly AnomaliasConsultaService $consultaAnomalias = new AnomaliasConsultaService()
+        private readonly AnomaliasConsultaService $consultaAnomalias = new AnomaliasConsultaService(),
+        private readonly TerritorioTableroService $territorio = new TerritorioTableroService()
     ) {
     }
 
@@ -86,23 +88,24 @@ final class DashboardWebController extends WebController
             $cargoId = (int) $cargos[0]['id'];
         }
 
-        $ambito = $request->string('scope_type', 'DEPARTAMENTO');
-        $ambito = in_array($ambito, AgregadosService::AMBITOS, true) ? $ambito : 'DEPARTAMENTO';
-
+        $ambito = $request->string('scope_type', '');
         $ambitoId = $request->integer('scope_id', 0);
 
-        if ($ambitoId === 0) {
-            $ambitoId = (int) ($campana?->getAttribute('departamento_id') ?? 0);
-            $ambito = $ambitoId > 0 ? 'DEPARTAMENTO' : $ambito;
+        // Sin ambito en la consulta se abre en la circunscripcion del cargo (el municipio del concejo, la comuna
+        // de la JAL, el departamento de la asamblea); si el cargo no tiene territorio, el departamento de la campana.
+        if (!in_array($ambito, AgregadosService::AMBITOS, true) || $ambitoId <= 0) {
+            $porOmision = $cargoId > 0
+                ? $this->territorio->ambitoPorOmision($cargoId, $campana?->getAttribute('departamento_id') === null ? null : (int) $campana->getAttribute('departamento_id'))
+                : null;
+            [$ambito, $ambitoId] = $porOmision ?? ['DEPARTAMENTO', 0];
         }
 
-        $resultados = null;
         $info = null;
         $alertas = [];
         $puedeRevisar = $this->puedeRevisarActas($request->user());
+        $cadena = $ambitoId > 0 ? $this->territorio->cadena($ambito, $ambitoId) : [];
 
         if ($cargoId > 0 && $ambitoId > 0) {
-            $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
             $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
             $alertas = Database::connection()->select(
                 'SELECT v.`severidad`, v.`tipo`, v.`mensaje`, v.`precount_record_id` AS acta_id, m.`numero` AS mesa'
@@ -127,8 +130,8 @@ final class DashboardWebController extends WebController
             'cargoId' => $cargoId,
             'ambito' => $ambito,
             'ambitoId' => $ambitoId,
-            'resultados' => $resultados,
             'info' => $info,
+            'cadena' => $cadena,
             'alertas' => $alertas,
             'ambitos' => AgregadosService::AMBITOS,
             'puedeRevisar' => $puedeRevisar,
@@ -221,7 +224,7 @@ final class DashboardWebController extends WebController
     private function cargosDisponibles(): array
     {
         return Database::connection()->select(
-            'SELECT p.`id`, p.`nombre`, p.`nivel`, e.`nombre` AS eleccion'
+            'SELECT p.`id`, p.`nombre`, p.`nivel`, p.`tipo`, p.`election_id`, e.`nombre` AS eleccion'
             . ' FROM `election_positions` p'
             . ' INNER JOIN `elections` e ON e.`id` = p.`election_id`'
             . ' WHERE e.`activa` = 1'

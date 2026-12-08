@@ -13,7 +13,7 @@ final class ElectionPosition extends Model
 {
     protected static string $table = 'election_positions';
 
-    protected static array $fillable = ['election_id', 'tipo', 'nombre', 'nivel', 'departamento_id', 'municipio_id'];
+    protected static array $fillable = ['election_id', 'tipo', 'nombre', 'nivel', 'departamento_id', 'municipio_id', 'curules', 'tipo_eleccion', 'zona_electoral_id'];
 
     public function election(): BelongsTo
     {

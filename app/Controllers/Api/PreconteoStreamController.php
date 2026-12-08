@@ -8,8 +8,8 @@ use App\Core\Controller;
 use App\Core\Dates;
 use App\Core\Request;
 use App\Core\Response;
-use App\Services\AgregadosService;
 use App\Services\PreconteoStreamSupport;
+use App\Services\ResultadosPreconteoService;
 
 /**
  * Resultados del preconteo en vivo, por eventos enviados por el servidor
@@ -40,7 +40,7 @@ final class PreconteoStreamController extends Controller
     // reconecta solo; asi un cliente olvidado no mantiene un proceso vivo.
 
     public function __construct(
-        private readonly AgregadosService $agregados = new AgregadosService()
+        private readonly ResultadosPreconteoService $resultados = new ResultadosPreconteoService()
     ) {
     }
 
@@ -48,9 +48,11 @@ final class PreconteoStreamController extends Controller
     {
         $datos = $this->validate($request, [
             'election_position_id' => 'required|integer',
-            'scope_type' => 'required|in:MESA,PUESTO,MUNICIPIO,DEPARTAMENTO',
+            'scope_type' => 'required|in:MESA,PUESTO,COMUNA,MUNICIPIO,DEPARTAMENTO',
             'scope_id' => 'required|integer',
+            'segundo_acepta' => 'nullable|boolean',
         ]);
+        $segundo = filter_var($datos['segundo_acepta'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         $cargoId = (int) $datos['election_position_id'];
         $ambito = (string) $datos['scope_type'];
@@ -67,7 +69,7 @@ final class PreconteoStreamController extends Controller
             ], 503)->withHeaders(['Retry-After' => (string) self::REINTENTO_503]);
         }
 
-        $emitir = function () use ($cargoId, $ambito, $ambitoId, $cupo): void {
+        $emitir = function () use ($cargoId, $ambito, $ambitoId, $segundo, $cupo): void {
             $inicio = time();
             $ultimaHuella = null;
 
@@ -79,7 +81,7 @@ final class PreconteoStreamController extends Controller
 
             try {
             while (!connection_aborted() && (time() - $inicio) < $duracion) {
-                $carga = $this->instantanea($cargoId, $ambito, $ambitoId);
+                $carga = $this->instantanea($cargoId, $ambito, $ambitoId, $segundo);
                 $huella = md5((string) json_encode(array_diff_key($carga, ["actualizado" => true])));
 
                 if ($huella !== $ultimaHuella) {
@@ -105,34 +107,15 @@ final class PreconteoStreamController extends Controller
     }
 
     /** @return array<string, mixed> */
-    private function instantanea(int $cargoId, string $ambito, int $ambitoId): array
+    private function instantanea(int $cargoId, string $ambito, int $ambitoId, bool $segundo): array
     {
-        // Una consulta cada pocos segundos por tablero, la compartan 1 o 500 clientes.
+        // Una consulta cada pocos segundos por tablero, la compartan 1 o 500 clientes. La instantanea es la
+        // misma que sirve GET /api/preconteo/resultados (ResultadosPreconteoService), sin traza.
         return PreconteoStreamSupport::instantanea(
-            "{$ambito}:{$ambitoId}:{$cargoId}",
-            fn (): array => $this->calcularInstantanea($cargoId, $ambito, $ambitoId)
+            "{$ambito}:{$ambitoId}:{$cargoId}:" . ($segundo ? 's' : 'n'),
+            fn (): array => $this->resultados->instantanea($cargoId, $ambito, $ambitoId, ['segundo_acepta' => $segundo])
+                ?? ['election_position_id' => $cargoId, 'resultados' => [], 'actualizado' => Dates::iso(Dates::now())]
         );
-    }
-
-    /** @return array<string, mixed> */
-    private function calcularInstantanea(int $cargoId, string $ambito, int $ambitoId): array
-    {
-        $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
-        $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
-
-        return [
-            'scope' => $ambito,
-            'scope_id' => $ambitoId,
-            'scope_nombre' => $info['nombre'],
-            'election_position_id' => $cargoId,
-            'total_votos' => $resultados['total_votos'],
-            'total_mesas' => $info['total_mesas'],
-            'mesas_reportadas' => $info['mesas_reportadas'],
-            'porcentaje_avance' => $info['porcentaje_avance'],
-            'resultados' => $resultados['resultados'],
-            'ganador' => $resultados['ganador'],
-            'actualizado' => Dates::iso(Dates::now()),
-        ];
     }
 
     /** Empuja lo escrito hasta el cliente sin esperar al final del script. */

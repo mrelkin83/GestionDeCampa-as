@@ -31,6 +31,7 @@ use App\Services\Autenticidad\MetadatosCliente;
 use App\Services\CargoTerritorioService;
 use App\Services\E14\CalidadFotoEnvio;
 use App\Services\E14\LecturaActaService;
+use App\Services\ResultadosPreconteoService;
 
 /**
  * Preconteo electoral del dia D.
@@ -58,7 +59,8 @@ final class PrecountController extends Controller
         private readonly LecturaActaService $lecturas = new LecturaActaService(),
         private readonly CargoTerritorioService $territorio = new CargoTerritorioService(),
         private readonly AutenticidadService $autenticidad = new AutenticidadService(),
-        private readonly CalidadFotoEnvio $calidadFotos = new CalidadFotoEnvio()
+        private readonly CalidadFotoEnvio $calidadFotos = new CalidadFotoEnvio(),
+        private readonly ResultadosPreconteoService $resultados = new ResultadosPreconteoService()
     ) {
     }
 
@@ -136,6 +138,9 @@ final class PrecountController extends Controller
             'nivel' => $c->getAttribute('nivel'),
             'departamento_id' => $c->getAttribute('departamento_id') === null ? null : (int) $c->getAttribute('departamento_id'),
             'municipio_id' => $c->getAttribute('municipio_id') === null ? null : (int) $c->getAttribute('municipio_id'),
+            'zona_electoral_id' => $c->getAttribute('zona_electoral_id') === null ? null : (int) $c->getAttribute('zona_electoral_id'),
+            'curules' => $c->getAttribute('curules') === null ? null : (int) $c->getAttribute('curules'),
+            'tipo_eleccion' => CargoTerritorioService::tipoEleccion((string) $c->getAttribute('tipo'), $c->getAttribute('tipo_eleccion')),
         ], $cargos);
 
         $esEjemplo = false;
@@ -166,16 +171,41 @@ final class PrecountController extends Controller
         $query = Candidato::where('candidates.election_position_id', '=', (int) $datos['election_position_id']);
         Candidato::scopeActivos($query);
 
+        // Por lista (la fila de agrupacion de cada lista primero) y luego por orden de inscripcion o numero.
         /** @var list<Candidato> $candidatos */
-        $candidatos = $query->orderBy('candidates.numero_tarjeton')->get();
+        $candidatos = $query->orderBy('candidates.lista_id')
+            ->orderBy('candidates.tipo')
+            ->orderBy('candidates.orden_inscripcion')
+            ->orderBy('candidates.numero_tarjeton')
+            ->get();
 
-        return $this->success(array_map(static fn (Candidato $c): array => [
-            'id' => (int) $c->getKey(),
-            'nombre' => $c->getAttribute('nombre'),
-            'partido_politico' => $c->getAttribute('partido_politico'),
-            'numero_tarjeton' => $c->getAttribute('numero_tarjeton'),
-            'foto_url' => $c->getAttribute('foto_url'),
-        ], $candidatos));
+        // Listas del cargo (corporaciones): el formulario del testigo agrupa por ellas. Sin listas, [].
+        $listas = array_map(static fn (array $l): array => [
+            'id' => (int) $l['id'],
+            'numero' => $l['numero'],
+            'nombre' => $l['nombre'],
+            'tipo' => $l['tipo'],
+            'es_coalicion' => (bool) $l['es_coalicion'],
+        ], Database::connection()->select(
+            'SELECT `id`, `numero`, `nombre`, `tipo`, `es_coalicion` FROM `listas`'
+            . ' WHERE `election_position_id` = ? AND `activo` = 1 ORDER BY CAST(`numero` AS UNSIGNED), `numero`, `id`',
+            [(int) $datos['election_position_id']]
+        ));
+
+        return Response::json([
+            'success' => true,
+            'data' => array_map(static fn (Candidato $c): array => [
+                'id' => (int) $c->getKey(),
+                'nombre' => $c->getAttribute('nombre'),
+                'partido_politico' => $c->getAttribute('partido_politico'),
+                'numero_tarjeton' => $c->getAttribute('numero_tarjeton'),
+                'foto_url' => $c->getAttribute('foto_url'),
+                'lista_id' => $c->getAttribute('lista_id') === null ? null : (int) $c->getAttribute('lista_id'),
+                'tipo' => (string) ($c->getAttribute('tipo') ?? 'candidato'),
+                'orden_inscripcion' => $c->getAttribute('orden_inscripcion') === null ? null : (int) $c->getAttribute('orden_inscripcion'),
+            ], $candidatos),
+            'listas' => $listas,
+        ]);
     }
 
     // -----------------------------------------------------------------
@@ -186,39 +216,29 @@ final class PrecountController extends Controller
     {
         $datos = $this->validate($request, [
             'election_position_id' => 'required|integer',
-            'scope_type' => 'required|in:MESA,PUESTO,MUNICIPIO,DEPARTAMENTO',
+            'scope_type' => 'required|in:MESA,PUESTO,COMUNA,MUNICIPIO,DEPARTAMENTO',
             'scope_id' => 'required|integer',
+            'detalle' => 'nullable|boolean',
+            'segundo_acepta' => 'nullable|boolean',
         ]);
 
-        $ambito = (string) $datos['scope_type'];
-        $ambitoId = (int) $datos['scope_id'];
-        $cargoId = (int) $datos['election_position_id'];
-
-        // Ruta publica de sondeo (el respaldo del SSE): 2 s compartidos entre todos los clientes
-        // del mismo ambito, para que 200 tableros no hagan 200 consultas por intervalo.
-        $datosRespuesta = \App\Support\CacheCorta::recordar(
-            "resultados:{$ambito}:{$ambitoId}:{$cargoId}",
-            2,
-            function () use ($ambito, $ambitoId, $cargoId): array {
-                $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
-                $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
-
-                return [
-                    'scope' => $ambito,
-                    'scope_id' => $ambitoId,
-                    'scope_nombre' => $info['nombre'],
-                    'election_position_id' => $cargoId,
-                    'total_votos' => $resultados['total_votos'],
-                    'total_mesas' => $info['total_mesas'],
-                    'mesas_reportadas' => $info['mesas_reportadas'],
-                    'porcentaje_avance' => $info['porcentaje_avance'],
-                    'resultados' => $resultados['resultados'],
-                    'ganador' => $resultados['ganador'],
-                ];
-            }
+        // Ruta publica de sondeo (el respaldo del SSE): el servicio comparte 2 s entre todos los clientes
+        // del mismo cargo, ambito y opciones, para que 200 tableros no hagan 200 consultas por intervalo.
+        $instantanea = $this->resultados->instantanea(
+            (int) $datos['election_position_id'],
+            (string) $datos['scope_type'],
+            (int) $datos['scope_id'],
+            [
+                'detalle' => filter_var($datos['detalle'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                'segundo_acepta' => filter_var($datos['segundo_acepta'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            ]
         );
 
-        return $this->success($datosRespuesta);
+        if ($instantanea === null) {
+            return $this->notFound('Cargo no encontrado');
+        }
+
+        return $this->success($instantanea);
     }
 
     public function getProgreso(Request $request): Response

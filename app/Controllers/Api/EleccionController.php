@@ -246,10 +246,38 @@ final class EleccionController extends Controller
         return $this->success($resultado, $resultado['escribio'] ? 'Importacion aplicada.' : 'Simulacion: no se escribio nada.');
     }
 
-    public function plantilla(): Response
+    public function plantilla(Request $request): Response
     {
-        return Response::make(CandidatosImportService::plantillaCsv())
+        $listas = $request->boolean('listas');
+
+        return Response::make($listas ? CandidatosImportService::plantillaListasCsv() : CandidatosImportService::plantillaCsv())
             ->header('Content-Type', 'text/csv; charset=utf-8')
-            ->header('Content-Disposition', 'attachment; filename="plantilla-candidatos.csv"');
+            ->header('Content-Disposition', 'attachment; filename="' . ($listas ? 'plantilla-listas.csv' : 'plantilla-candidatos.csv') . '"');
+    }
+
+    // --- Listas (corporaciones) ---
+
+    public function listas(Request $request, string $id): Response
+    {
+        $cargo = ElectionPosition::find((int) $id);
+
+        if ($cargo === null) {
+            return $this->notFound('Cargo no encontrado.');
+        }
+
+        return $this->success($this->elecciones->listarListas($cargo));
+    }
+
+    public function storeLista(Request $request, string $id): Response
+    {
+        $cargo = ElectionPosition::find((int) $id);
+
+        if ($cargo === null) {
+            return $this->notFound('Cargo no encontrado.');
+        }
+
+        $lista = $this->elecciones->crearLista($cargo, $request->all());
+
+        return $this->created(['id' => (int) $lista->getKey(), 'numero' => $lista->getAttribute('numero'), 'nombre' => $lista->getAttribute('nombre'), 'tipo' => $lista->getAttribute('tipo')], 'Lista creada.');
     }
 }

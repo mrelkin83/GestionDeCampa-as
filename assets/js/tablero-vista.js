@@ -1,0 +1,649 @@
+/**
+ * Vista del tablero del Día D y de la sala de situación: funciones PURAS que reciben la instantánea de
+ * resultados (ResultadosPreconteoService) y devuelven HTML o SVG como texto. No tocan el DOM ni la red,
+ * así que se prueban con node:test (tests/js/tablero.test.js).
+ *
+ * Todo texto que viene de datos (nombres de listas, candidatos, territorio) pasa por escapar(). Los colores
+ * se asignan desde una paleta fija: nunca se interpolan valores del servidor en atributos de estilo.
+ */
+(function (raiz) {
+    'use strict';
+
+    /** Paleta con contraste suficiente sobre blanco y sobre fondo oscuro (sala de situación). */
+    var COLORES = ['#1d4ed8', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#be185d', '#4d7c0f', '#9a3412', '#475569'];
+    var COLOR_SIN_CURUL = '#d1d5db';
+
+    var NOMBRES_METODO = {
+        cifra_repartidora: 'Cifra repartidora (D\'Hondt)',
+        cociente: 'Cociente electoral (2 curules)',
+        mayoria: 'Mayoría (1 curul)',
+        mayoria_simple: 'Mayoría simple',
+        bogota: 'Regla de Bogotá (40 % y 10 puntos)'
+    };
+
+    function escapar(texto) {
+        return String(texto === null || texto === undefined ? '' : texto)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    /** Miles con punto (es-CO), sin depender del ICU de quien ejecute. */
+    function fmt(n) {
+        if (n === null || n === undefined || n === '' || isNaN(Number(n))) {
+            return '—';
+        }
+
+        var v = Number(n);
+        var neg = v < 0;
+        var partes = Math.abs(v).toString().split('.');
+
+        partes[0] = partes[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+        return (neg ? '-' : '') + partes.join(',');
+    }
+
+    /** Decimal con coma y los decimales pedidos. */
+    function dec(n, d) {
+        if (n === null || n === undefined || isNaN(Number(n))) {
+            return '—';
+        }
+
+        var partes = Number(n).toFixed(d === undefined ? 1 : d).split('.');
+
+        partes[0] = partes[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+        return partes.join(',');
+    }
+
+    function pct(n, d) {
+        return n === null || n === undefined ? '—' : dec(n, d === undefined ? 1 : d) + ' %';
+    }
+
+    function acotar(n) {
+        var v = Number(n) || 0;
+
+        return Math.max(0, Math.min(100, v));
+    }
+
+    /** Color estable por lista: depende de la posición de su id entre todos los ids, no de los votos. */
+    function coloresDeListas(listas) {
+        var ids = (listas || []).map(function (l) {
+            return Number(l.id);
+        }).sort(function (a, b) {
+            return a - b;
+        });
+        var mapa = {};
+
+        ids.forEach(function (id, i) {
+            mapa[String(id)] = COLORES[i % COLORES.length];
+        });
+
+        return mapa;
+    }
+
+    /** Une cada lista con su resultado del reparto (por id). */
+    function fusionarListas(snap) {
+        var porId = {};
+        var reparto = snap && snap.reparto ? snap.reparto : null;
+
+        if (reparto && reparto.listas) {
+            reparto.listas.forEach(function (r) {
+                porId[String(r.id)] = r;
+            });
+        }
+
+        return ((snap && snap.listas) || []).map(function (l) {
+            return Object.assign({}, l, { r: porId[String(l.id)] || null });
+        });
+    }
+
+    function tarjeta(titulo, valor, detalle, extra) {
+        return '<div class="rounded-lg border border-gray-200 bg-white p-4' + (extra ? ' ' + extra : '') + '">'
+            + '<p class="text-xs text-gray-500">' + escapar(titulo) + '</p>'
+            + '<p class="text-2xl font-semibold text-gray-900">' + escapar(valor) + '</p>'
+            + (detalle ? '<p class="text-xs text-gray-500">' + escapar(detalle) + '</p>' : '')
+            + '</div>';
+    }
+
+    /** Avance, participación, votos válidos, blanco, nulos y no marcados, y el aviso de resultado provisional. */
+    function tarjetasHtml(snap) {
+        var t = snap.totales || {};
+        var av = snap.avance || {};
+        var p = snap.participacion || {};
+        var prov = snap.provisional || {};
+        var validos = t.votos_validos !== undefined ? t.votos_validos : (Number(t.votos_candidatos) || 0) + (Number(t.votos_blanco) || 0);
+
+        return '<p class="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-medium text-amber-900" role="note">'
+            + escapar(prov.nota || 'Preconteo: resultado provisional, no oficial')
+            + ' · ' + escapar(pct(prov.pct_mesas_informadas)) + ' de las mesas informadas.</p>'
+            + '<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">'
+            + tarjeta('Mesas informadas', pct(av.porcentaje_reportadas), fmt(av.mesas_reportadas) + ' de ' + fmt(av.mesas_total) + ' reportadas · ' + fmt(av.mesas_validadas) + ' validadas')
+            + tarjeta('Participación', p.porcentaje === null || p.porcentaje === undefined ? '—' : pct(p.porcentaje, 2),
+                fmt(p.sufragantes) + ' sufragantes de ' + fmt(p.habilitados) + ' habilitados'
+                + (p.porcentaje_sobre_informadas === null || p.porcentaje_sobre_informadas === undefined ? '' : ' · ' + pct(p.porcentaje_sobre_informadas, 2) + ' sobre mesas validadas'))
+            + tarjeta('Votos válidos', fmt(validos), 'Candidatos o listas + voto en blanco')
+            + tarjeta('Blanco · nulos · no marcados', fmt(t.votos_blanco) + ' · ' + fmt(t.votos_nulos) + ' · ' + fmt(t.votos_no_marcados),
+                'Blanco: ' + pct(t.porcentaje_blanco, 2) + ' de los válidos')
+            + '</div>';
+    }
+
+    function aviso(texto, tono) {
+        var clases = {
+            rojo: 'border-red-300 bg-red-50 text-red-800',
+            ambar: 'border-amber-300 bg-amber-50 text-amber-900',
+            azul: 'border-blue-300 bg-blue-50 text-blue-900'
+        };
+
+        return '<p class="mb-2 rounded-lg border px-4 py-2 text-sm ' + (clases[tono] || clases.azul) + '" role="note">' + escapar(texto) + '</p>';
+    }
+
+    // ------------------------------------------------------------------
+    // Uninominal (Alcaldía, Gobernación)
+    // ------------------------------------------------------------------
+
+    function uninominalHtml(snap) {
+        var r = snap.resultado;
+
+        if (!r || !r.candidatos || r.candidatos.length === 0) {
+            return '<p class="py-6 text-center text-sm text-gray-500">Este cargo no tiene candidatos registrados.</p>';
+        }
+
+        var html = '';
+        var nombres = {};
+
+        r.candidatos.forEach(function (c) {
+            nombres[String(c.id)] = c.nombre;
+        });
+
+        if (r.repeticion_blanco) {
+            html += aviso('El voto en blanco supera la mitad de los votos válidos: la elección se repetiría (art. 258 de la Constitución). Resultado indicativo.', 'rojo');
+        } else if (Number(r.pct_blanco) >= 40) {
+            html += aviso('Atención: el voto en blanco ya es ' + pct(r.pct_blanco, 2) + ' de los votos válidos.', 'ambar');
+        }
+
+        if (r.segunda_vuelta) {
+            var finalistas = (r.finalistas || []).map(function (id) {
+                return nombres[String(id)] || String(id);
+            });
+
+            html += aviso('Bogotá: nadie alcanza el 40 % con 10 puntos de ventaja; iría a segunda vuelta entre ' + finalistas.join(' y ') + '.', 'azul');
+        } else if (r.ganador && snap.totales && snap.totales.votos_validos > 0) {
+            html += '<div class="mb-3 rounded-lg border-2 border-primary-500 bg-primary-50 p-4">'
+                + '<p class="text-xs uppercase text-primary-700">Ganador provisional</p>'
+                + '<p class="text-xl font-semibold text-gray-900">' + escapar(r.ganador.nombre) + '</p>'
+                + '<p class="text-sm text-gray-700">' + fmt(r.ganador.votos) + ' votos · ' + pct(r.ganador.pct_validos, 2)
+                + (r.segundo ? ' · ventaja de ' + fmt(r.diferencia_votos) + ' votos (' + dec(r.diferencia_puntos, 2) + ' puntos) sobre ' + escapar(r.segundo.nombre) : '')
+                + '</p></div>';
+        }
+
+        (r.sorteos || []).forEach(function () {
+            html += aviso('Hay un empate: se define por sorteo (Código Electoral art. 183).', 'ambar');
+        });
+
+        var max = Math.max.apply(null, r.candidatos.map(function (c) {
+            return Number(c.votos) || 0;
+        }).concat([1]));
+
+        html += '<ol class="space-y-3">' + r.candidatos.map(function (c, i) {
+            var lider = r.ganador && String(r.ganador.id) === String(c.id);
+
+            return '<li class="' + (lider ? 'rounded-lg border-2 border-primary-500 p-3' : 'p-3') + '">'
+                + '<div class="mb-1 flex items-baseline justify-between gap-3"><div>'
+                + '<span class="text-sm font-medium text-gray-900">' + (i + 1) + '. ' + escapar(c.nombre) + '</span>'
+                + (c.partido ? '<span class="block text-xs text-gray-500">' + escapar(c.partido) + '</span>' : '')
+                + '</div><span class="whitespace-nowrap text-sm text-gray-700">' + fmt(c.votos)
+                + ' <span class="text-gray-400">(' + pct(c.pct_validos, 2) + ')</span></span></div>'
+                + '<div class="h-2.5 w-full rounded-full bg-gray-100"><div class="h-2.5 rounded-full '
+                + (lider ? 'bg-primary-600' : 'bg-primary-300') + '" style="width: ' + acotar((Number(c.votos) || 0) * 100 / max) + '%"></div></div></li>';
+        }).join('') + '</ol>';
+
+        html += '<p class="mt-3 text-xs text-gray-500">Voto en blanco: ' + fmt(r.votos_blanco) + ' (' + pct(r.pct_blanco, 2) + ' de los válidos).</p>';
+
+        return html;
+    }
+
+    // ------------------------------------------------------------------
+    // Corporación (Concejo, Asamblea, JAL)
+    // ------------------------------------------------------------------
+
+    /**
+     * Hemiciclo en SVG: un punto por curul, en arcos concéntricos; los partidos ocupan cuñas contiguas.
+     *
+     * @param {Array<{nombre: string, color: string, curules: number, sorteo?: number}>} items
+     * @param {number} total curules del cargo (los puntos sin asignar quedan en gris)
+     */
+    function hemiciclo(items, total, titulo) {
+        var n = Math.max(0, Math.floor(Number(total) || 0));
+
+        if (n === 0) {
+            return '';
+        }
+
+        var filas = Math.max(1, Math.round(Math.sqrt(n) / 1.8));
+        var r0 = 60;
+        var paso = 130 / filas;
+        var radios = [];
+        var sumaRadios = 0;
+
+        for (var i = 0; i < filas; i += 1) {
+            radios.push(r0 + paso * i);
+            sumaRadios += radios[i];
+        }
+
+        // Puestos por fila, proporcionales al radio (la suma da n).
+        var porFila = radios.map(function (r) {
+            return Math.floor(n * r / sumaRadios);
+        });
+        var asignados = porFila.reduce(function (a, b) {
+            return a + b;
+        }, 0);
+
+        for (var k = 0; asignados < n; k += 1) {
+            porFila[filas - 1 - (k % filas)] += 1;
+            asignados += 1;
+        }
+
+        var puestos = [];
+
+        radios.forEach(function (r, fila) {
+            var m = porFila[fila];
+
+            for (var j = 0; j < m; j += 1) {
+                var angulo = m === 1 ? Math.PI / 2 : Math.PI - (Math.PI * j) / (m - 1);
+
+                puestos.push({ x: 200 + r * Math.cos(angulo), y: 190 - r * Math.sin(angulo), a: angulo, r: r });
+            }
+        });
+
+        puestos.sort(function (p, q) {
+            return q.a - p.a || p.r - q.r;
+        });
+
+        // Color de cada puesto: primero los firmes de cada partido, en el orden recibido; el resto, en gris.
+        var secuencia = [];
+        var resumen = [];
+
+        (items || []).forEach(function (it) {
+            var c = Math.max(0, Math.floor(Number(it.curules) || 0));
+            var s = Math.max(0, Math.floor(Number(it.sorteo) || 0));
+
+            for (var a = 0; a < c; a += 1) {
+                secuencia.push({ color: it.color, sorteo: false });
+            }
+
+            for (var b = 0; b < s; b += 1) {
+                secuencia.push({ color: it.color, sorteo: true });
+            }
+
+            if (c > 0 || s > 0) {
+                resumen.push(it.nombre + ': ' + c + (s > 0 ? ' (+' + s + ' en sorteo)' : ''));
+            }
+        });
+
+        var puntos = puestos.map(function (p, idx) {
+            var s = secuencia[idx];
+            var relleno = s && !s.sorteo ? s.color : (s ? '#ffffff' : COLOR_SIN_CURUL);
+            var borde = s && s.sorteo ? s.color : '#ffffff';
+
+            return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (filas > 4 ? 6 : 8) + '" fill="' + relleno
+                + '" stroke="' + borde + '" stroke-width="' + (s && s.sorteo ? 2 : 1) + '"/>';
+        }).join('');
+
+        var texto = (titulo ? titulo + '. ' : '') + n + ' curules. ' + (resumen.length > 0 ? resumen.join('; ') + '.' : 'Aún no hay curules asignadas.');
+
+        return '<svg viewBox="0 0 400 210" class="mx-auto w-full max-w-md" role="img" aria-label="' + escapar(texto) + '">'
+            + '<title>' + escapar(titulo || 'Reparto de curules') + '</title><desc>' + escapar(texto) + '</desc>' + puntos + '</svg>';
+    }
+
+    function leyendaHtml(listas, colores) {
+        return '<ul class="mt-2 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-gray-700">' + listas.filter(function (l) {
+            return l.r && (l.r.curules_firmes > 0 || l.r.curules_en_sorteo > 0);
+        }).map(function (l) {
+            return '<li class="flex items-center gap-1"><span class="inline-block h-3 w-3 rounded-full" style="background-color: ' + colores[String(l.id)] + '"></span>'
+                + escapar(l.nombre) + ': ' + l.r.curules_firmes + (l.r.curules_en_sorteo > 0 ? ' (+' + l.r.curules_en_sorteo + ')' : '') + '</li>';
+        }).join('') + '</ul>';
+    }
+
+    function itemsHemiciclo(listas, colores) {
+        return listas.filter(function (l) {
+            return l.r;
+        }).map(function (l) {
+            return { nombre: l.nombre, color: colores[String(l.id)], curules: l.r.curules_firmes, sorteo: l.r.curules_en_sorteo };
+        }).sort(function (a, b) {
+            return b.curules - a.curules;
+        });
+    }
+
+    function metodoHtml(reparto) {
+        var umbralTxt = reparto.umbral === null || reparto.umbral === undefined ? '—'
+            : fmt(Math.round(reparto.umbral * 100) / 100) + ' (' + reparto.umbral_pct + ' % del cociente, ' + escapar(reparto.umbral_comparacion) + ')';
+
+        return '<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">'
+            + tarjeta('Método', NOMBRES_METODO[reparto.metodo] || reparto.metodo, reparto.curules_reparto + ' curules por repartir de ' + reparto.curules)
+            + tarjeta('Cociente electoral', reparto.cociente === null ? '—' : dec(reparto.cociente, 2), 'Votos válidos ÷ curules')
+            + tarjeta('Umbral', reparto.umbral === null ? '—' : dec(reparto.umbral, 2), umbralTxt === '—' ? '' : umbralTxt)
+            + tarjeta('Cifra repartidora', reparto.cifra_repartidora === null ? '—' : dec(reparto.cifra_repartidora, 2), 'Votos válidos: ' + fmt(reparto.votos_validos))
+            + '</div>';
+    }
+
+    function avisosCorporacion(snap) {
+        var html = '';
+        var reparto = snap.reparto;
+
+        if (reparto) {
+            if (reparto.repeticion_blanco) {
+                html += aviso('El voto en blanco supera la mitad de los votos válidos: se repetiría la elección (art. 258). El reparto es solo indicativo.', 'rojo');
+            }
+
+            (reparto.sorteos || []).forEach(function (s) {
+                var detalle = s.tipo === 'candidatos_en_lista'
+                    ? 'Sorteo pendiente entre candidatos de una misma lista por ' + s.curules_a_sortear + ' curul(es).'
+                    : 'Sorteo pendiente entre listas por ' + s.curules_a_sortear + ' curul(es).';
+
+                html += aviso(detalle + ' El tablero no sortea: solo lo reporta.', 'ambar');
+            });
+
+            (reparto.avisos || []).forEach(function (t) {
+                html += aviso(t, 'ambar');
+            });
+        }
+
+        var supuestos = snap.supuestos || [];
+
+        if (supuestos.length > 0) {
+            html += '<div class="mb-2 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-sm text-blue-900" role="note">'
+                + '<p class="font-medium">Supuestos jurídicos pendientes de confirmar</p><ul class="ml-4 list-disc text-xs">'
+                + supuestos.map(function (s) {
+                    return '<li><strong>' + escapar(s.clave) + '</strong> (' + escapar(s.estado) + '): ' + escapar(s.resumen) + '</li>';
+                }).join('')
+                + '</ul><p class="mt-1 text-xs">Detalle de reglas y fundamentos: docs/MOTOR-ELECTORAL.md.</p></div>';
+        }
+
+        return html;
+    }
+
+    function candidatosHtml(lista) {
+        var r = lista.r;
+        var electos = {};
+        var sorteo = {};
+
+        if (r) {
+            (r.electos || []).forEach(function (e) {
+                electos[String(e.id)] = true;
+            });
+
+            if (r.candidatos_en_sorteo) {
+                (r.candidatos_en_sorteo.candidatos || []).forEach(function (c) {
+                    sorteo[String(c.id)] = true;
+                });
+            }
+        }
+
+        if (lista.tipo === 'cerrada') {
+            if (lista.candidatos.length === 0) {
+                return '<p class="px-3 py-2 text-xs text-gray-500">Lista cerrada: los electos son los primeros del orden de inscripción.</p>';
+            }
+        } else if (lista.candidatos.length === 0) {
+            return '<p class="px-3 py-2 text-xs text-gray-500">Sin candidatos registrados en esta lista.</p>';
+        }
+
+        return '<table class="min-w-full text-sm"><caption class="sr-only">Candidatos de la lista ' + escapar(lista.nombre) + '</caption>'
+            + '<thead><tr class="text-left text-xs uppercase text-gray-500"><th class="px-3 py-1">' + (lista.tipo === 'cerrada' ? 'Orden' : 'N.º') + '</th>'
+            + '<th class="px-3 py-1">Candidato</th>' + (lista.tipo === 'cerrada' ? '' : '<th class="px-3 py-1 text-right">Votos</th>') + '<th class="px-3 py-1">Estado</th></tr></thead><tbody>'
+            + lista.candidatos.map(function (c) {
+                var estado = electos[String(c.id)] ? '<span class="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">Posible electo</span>'
+                    : (sorteo[String(c.id)] ? '<span class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900">En sorteo</span>' : '');
+
+                return '<tr class="border-t border-gray-100"><td class="px-3 py-1 text-gray-600">'
+                    + escapar(lista.tipo === 'cerrada' ? (c.orden_inscripcion === null ? '' : c.orden_inscripcion) : (c.numero || '')) + '</td>'
+                    + '<td class="px-3 py-1">' + escapar(c.nombre) + '</td>'
+                    + (lista.tipo === 'cerrada' ? '' : '<td class="px-3 py-1 text-right">' + fmt(c.votos) + '</td>')
+                    + '<td class="px-3 py-1">' + estado + '</td></tr>';
+            }).join('') + '</tbody></table>';
+    }
+
+    function listaHtml(lista, color, maxVotos, reparto) {
+        var r = lista.r;
+        var umbralPos = reparto && reparto.umbral !== null && reparto.umbral !== undefined && maxVotos > 0 ? acotar(reparto.umbral * 100 / maxVotos) : null;
+        var detalles = [];
+
+        if (r) {
+            detalles.push('<span>' + (r.alcanza_umbral === false ? '<strong class="text-red-700">No supera el umbral</strong>' : 'Supera el umbral') + '</span>');
+
+            if (r.alcanza_umbral === false && r.votos_faltan_umbral !== null && r.votos_faltan_umbral !== undefined) {
+                detalles.push('<span>Le faltan ' + fmt(r.votos_faltan_umbral) + ' votos para el umbral</span>');
+            }
+
+            detalles.push('<span class="font-semibold text-gray-900">Curules: ' + r.curules_firmes
+                + (r.curules_en_sorteo > 0 ? ' (+' + r.curules_en_sorteo + ' en sorteo)' : '') + '</span>');
+
+            if (r.votos_para_curul_adicional !== null && r.votos_para_curul_adicional !== undefined) {
+                detalles.push('<span>Le faltan ' + fmt(r.votos_para_curul_adicional) + ' votos para la siguiente curul</span>');
+            }
+
+            if (r.margen_ultima_curul !== null && r.margen_ultima_curul !== undefined) {
+                detalles.push('<span>Margen de la última curul: ' + fmt(r.margen_ultima_curul) + ' votos</span>');
+            }
+        }
+
+        return '<details class="rounded-lg border border-gray-200 bg-white" data-lista="' + escapar(lista.id) + '">'
+            + '<summary class="cursor-pointer p-3">'
+            + '<div class="flex flex-wrap items-center gap-2"><span class="inline-block h-3 w-3 rounded-full" style="background-color: ' + color + '"></span>'
+            + '<span class="font-semibold text-gray-900">Lista ' + escapar(lista.numero) + ' · ' + escapar(lista.nombre) + '</span>'
+            + '<span class="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-600">' + (lista.tipo === 'cerrada' ? 'Lista cerrada' : 'Voto preferente') + '</span>'
+            + '<span class="ml-auto font-semibold text-gray-900">' + fmt(lista.votos) + ' votos · ' + pct(lista.pct, 2) + '</span></div>'
+            + '<div class="relative mt-2 h-3 w-full rounded bg-gray-100" role="img" aria-label="' + escapar(fmt(lista.votos) + ' votos' + (umbralPos === null ? '' : '; la línea marca el umbral')) + '">'
+            + '<div class="h-3 rounded" style="width: ' + acotar(maxVotos > 0 ? lista.votos * 100 / maxVotos : 0) + '%; background-color: ' + color + '"></div>'
+            + (umbralPos === null ? '' : '<div class="absolute top-[-3px] h-[18px] w-0.5 bg-gray-900" title="Umbral" style="left: ' + umbralPos + '%"></div>') + '</div>'
+            + '<div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-600">' + detalles.join('') + '</div></summary>'
+            + '<div class="border-t border-gray-100 py-2"><p class="px-3 pb-1 text-xs text-gray-500">Voto solo por la agrupación (logo): ' + fmt(lista.votos_logo)
+            + ' · votos de candidatos: ' + fmt(lista.votos_candidatos) + '</p>' + candidatosHtml(lista) + '</div></details>';
+    }
+
+    function corporacionHtml(snap) {
+        var listas = fusionarListas(snap);
+        var html = '';
+
+        if (listas.length === 0) {
+            return aviso(snap.reparto_motivo || 'Configure las listas del cargo.', 'azul')
+                + '<p class="py-6 text-center text-sm text-gray-500">Sin listas no hay votos por partido ni reparto de curules.</p>';
+        }
+
+        var colores = coloresDeListas(listas);
+        var reparto = snap.reparto;
+        var maxVotos = Math.max.apply(null, listas.map(function (l) {
+            return Number(l.votos) || 0;
+        }).concat([0]));
+
+        html += avisosCorporacion(snap);
+
+        if (reparto) {
+            html += metodoHtml(reparto);
+            html += '<div class="mt-4 rounded-lg border border-gray-200 bg-white p-4"><h3 class="mb-1 text-sm font-semibold text-gray-900">Curules provisionales</h3>'
+                + hemiciclo(itemsHemiciclo(listas, colores), reparto.curules, 'Curules provisionales de ' + (snap.cargo ? snap.cargo.nombre : 'la corporación'))
+                + leyendaHtml(listas, colores) + '</div>';
+        } else {
+            html += aviso(snap.reparto_motivo || 'Sin reparto de curules.', 'azul');
+        }
+
+        html += '<div class="mt-4 space-y-2">' + listas.map(function (l) {
+            return listaHtml(l, colores[String(l.id)], maxVotos, reparto);
+        }).join('') + '</div>';
+
+        return html;
+    }
+
+    /** Cuerpo completo del tablero según el tipo de elección. */
+    function tableroHtml(snap) {
+        if (!snap) {
+            return '';
+        }
+
+        return tarjetasHtml(snap) + '<div class="mt-4">' + (snap.tipo_eleccion === 'corporacion' ? corporacionHtml(snap) : uninominalHtml(snap)) + '</div>';
+    }
+
+    // ------------------------------------------------------------------
+    // Traza y auditoría
+    // ------------------------------------------------------------------
+
+    function filaDl(clave, valor) {
+        return '<div class="flex flex-wrap gap-2 border-b border-gray-100 py-1 text-sm"><dt class="w-56 text-gray-500">' + escapar(clave)
+            + '</dt><dd class="break-all font-mono text-gray-900">' + escapar(valor) + '</dd></div>';
+    }
+
+    /** Traza del cálculo y bloque de auditoría (requiere la instantánea con ?detalle=1). */
+    function trazaHtml(snap) {
+        var reparto = snap && snap.reparto;
+        var r = reparto || (snap && snap.resultado);
+
+        if (!r || !r.traza) {
+            return '<p class="text-sm text-gray-500">No hay traza: el reparto solo se calcula sobre la circunscripción completa del cargo.</p>';
+        }
+
+        var t = r.traza;
+        var a = r.auditoria || {};
+        var html = '<dl>';
+
+        if (reparto) {
+            html += filaDl('V (votos válidos)', t.V) + filaDl('N (curules)', t.N) + filaDl('N a repartir', t.N_rep) + filaDl('Base del cálculo', t.base_calculo);
+
+            if (t.cociente) {
+                html += filaDl('Cociente exacto', t.cociente.numerador + ' / ' + t.cociente.denominador + ' = ' + t.cociente.valor);
+            }
+
+            if (t.umbral) {
+                html += filaDl('Umbral exacto', t.umbral.pct + ' % (' + t.umbral.comparacion + ', regla ' + t.umbral.regla + ') = ' + t.umbral.numerador + ' / ' + t.umbral.denominador + ' = ' + t.umbral.valor);
+            }
+
+            if (t.cifra) {
+                html += filaDl('Cifra repartidora', t.cifra.numerador + ' / ' + t.cifra.denominador + ' = ' + t.cifra.valor + ' (posición ' + t.cifra.posicion + ')');
+            }
+
+            html += filaDl('Listas habilitadas', (t.habilitadas || []).join(', ') || '—') + '</dl>';
+
+            if ((t.comparaciones || []).length > 0) {
+                html += '<h4 class="mt-3 text-sm font-semibold">Comparación con el umbral</h4><ul class="text-xs font-mono">' + t.comparaciones.map(function (c) {
+                    return '<li>Lista ' + escapar(c.lista) + ': ' + escapar(c.calculo) + ' → ' + escapar(c.izquierda) + ' ' + (c.alcanza ? 'cumple' : 'no cumple') + ' ' + escapar(c.derecha) + '</li>';
+                }).join('') + '</ul>';
+            }
+
+            if ((t.tabla_cocientes || []).length > 0) {
+                html += '<h4 class="mt-3 text-sm font-semibold">Tabla de cocientes</h4><div class="overflow-x-auto"><table class="min-w-full text-xs"><thead><tr class="text-left uppercase text-gray-500">'
+                    + '<th class="px-2 py-1">#</th><th class="px-2 py-1">Lista</th><th class="px-2 py-1">Divisor</th><th class="px-2 py-1">Fracción</th><th class="px-2 py-1">Valor</th><th class="px-2 py-1">Estado</th></tr></thead><tbody>'
+                    + t.tabla_cocientes.map(function (f) {
+                        return '<tr class="border-t border-gray-100"><td class="px-2 py-1">' + escapar(f.posicion) + '</td><td class="px-2 py-1">' + escapar(f.lista)
+                            + '</td><td class="px-2 py-1">' + escapar(f.divisor) + '</td><td class="px-2 py-1 font-mono">' + escapar(f.fraccion)
+                            + '</td><td class="px-2 py-1">' + escapar(f.valor) + '</td><td class="px-2 py-1">' + escapar(f.estado) + '</td></tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+
+            if ((t.residuos || []).length > 0) {
+                html += '<h4 class="mt-3 text-sm font-semibold">Residuos</h4><ul class="text-xs font-mono">' + t.residuos.map(function (x) {
+                    return '<li>Lista ' + escapar(x.lista) + ': ' + escapar(x.curules_por_cociente) + ' por cociente, residuo ' + escapar(x.residuo_numerador) + '/' + escapar(x.residuo_denominador) + '</li>';
+                }).join('') + '</ul>';
+            }
+
+            if ((t.desempates || []).length > 0) {
+                html += '<h4 class="mt-3 text-sm font-semibold">Desempates (sorteos pendientes)</h4><ul class="text-xs">' + t.desempates.map(function (d) {
+                    return '<li>' + escapar(d.tipo) + ': ' + escapar((d.listas || d.candidatos || []).join(', ')) + ' (' + escapar(d.curules_a_sortear) + ' curul)</li>';
+                }).join('') + '</ul>';
+            }
+        } else {
+            html += filaDl('Votos válidos', t.votos_validos !== undefined ? t.votos_validos : r.votos_validos) + '</dl>';
+        }
+
+        html += '<h4 class="mt-4 text-sm font-semibold">Auditoría</h4><dl>'
+            + filaDl('Versión del motor', a.version_motor) + filaDl('Versión de las reglas', a.version_reglas) + filaDl('Vigencia de las reglas', a.fecha_vigencia_reglas)
+            + filaDl('Hash de la entrada (SHA-256)', a.hash_entrada) + filaDl('Hash del resultado (SHA-256)', a.hash_resultado) + '</dl>';
+
+        var reglas = a.reglas_aplicadas || {};
+        var claves = Object.keys(reglas);
+
+        if (claves.length > 0) {
+            html += '<h4 class="mt-3 text-sm font-semibold">Reglas aplicadas</h4><ul class="text-xs">' + claves.map(function (k) {
+                return '<li><strong>' + escapar(k) + '</strong> (' + escapar(reglas[k].estado) + '): ' + escapar(reglas[k].fundamento) + '</li>';
+            }).join('') + '</ul>';
+        }
+
+        return html;
+    }
+
+    // ------------------------------------------------------------------
+    // Sala de situación
+    // ------------------------------------------------------------------
+
+    /** Tarjeta de un cargo para la sala (alto contraste, tipografía grande). */
+    function tarjetaSalaHtml(t) {
+        var av = t.avance || {};
+        var p = t.participacion || {};
+        var corp = t.tipo_eleccion === 'corporacion';
+        var colores = {};
+        var ordenados = (t.curules || []).map(function (c) {
+            return c;
+        });
+
+        ordenados.slice().sort(function (a, b) {
+            return Number(a.lista_id) - Number(b.lista_id);
+        }).forEach(function (c, i) {
+            colores[String(c.lista_id)] = COLORES[i % COLORES.length];
+        });
+
+        var top = (t.top || []).map(function (x, i) {
+            return '<li class="flex items-baseline justify-between gap-3 text-xl"><span class="truncate">' + (i + 1) + '. ' + escapar(x.nombre)
+                + '</span><span class="whitespace-nowrap font-semibold">' + fmt(x.votos) + ' <span class="text-base text-gray-300">' + pct(x.pct, 1) + '</span></span></li>';
+        }).join('');
+
+        var cuerpo = '<ol class="space-y-1">' + (top || '<li class="text-lg text-gray-400">Sin votos aún</li>') + '</ol>';
+
+        if (corp) {
+            if (t.curules && t.curules.length > 0 && t.curules_total) {
+                cuerpo += hemiciclo(ordenados.map(function (c) {
+                    return { nombre: c.nombre, color: colores[String(c.lista_id)], curules: c.curules, sorteo: c.en_sorteo };
+                }).sort(function (a, b) {
+                    return b.curules - a.curules;
+                }), t.curules_total, 'Curules provisionales de ' + (t.cargo ? t.cargo.nombre : ''))
+                    + '<ul class="mt-1 flex flex-wrap gap-x-3 text-sm text-gray-200">' + ordenados.map(function (c) {
+                        return '<li class="flex items-center gap-1"><span class="inline-block h-3 w-3 rounded-full" style="background-color: ' + colores[String(c.lista_id)] + '"></span>'
+                            + escapar(c.nombre) + ' ' + c.curules + (c.en_sorteo > 0 ? ' (+' + c.en_sorteo + ')' : '') + '</li>';
+                    }).join('') + '</ul>';
+            } else if (t.reparto_motivo) {
+                cuerpo += '<p class="mt-2 text-sm text-gray-300">' + escapar(t.reparto_motivo) + '</p>';
+            }
+        } else if (t.diferencia_votos !== undefined && t.diferencia_votos !== null && (t.top || []).length > 1) {
+            cuerpo += '<p class="mt-2 text-lg text-gray-200">Ventaja del primero: ' + fmt(t.diferencia_votos) + ' votos</p>';
+        }
+
+        return '<article class="rounded-xl border-2 border-gray-600 bg-gray-900 p-5 text-white" data-cargo-sala="' + escapar(t.cargo ? t.cargo.id : '') + '">'
+            + '<header class="mb-3"><h2 class="text-2xl font-bold">' + escapar(t.cargo ? t.cargo.nombre : '') + '</h2>'
+            + '<p class="text-base text-gray-300">Mesas informadas ' + pct(av.porcentaje_reportadas) + ' (' + fmt(av.mesas_reportadas) + ' de ' + fmt(av.mesas_total) + ')'
+            + ' · Participación ' + (p.porcentaje === null || p.porcentaje === undefined ? '—' : pct(p.porcentaje, 2)) + '</p>'
+            + (t.alerta === 'blanco' ? '<p class="mt-1 rounded bg-red-700 px-2 py-1 text-base font-semibold">Voto en blanco mayoritario</p>' : '')
+            + '</header>' + cuerpo + '</article>';
+    }
+
+    var exportado = {
+        escapar: escapar,
+        fmt: fmt,
+        dec: dec,
+        pct: pct,
+        COLORES: COLORES,
+        coloresDeListas: coloresDeListas,
+        fusionarListas: fusionarListas,
+        tarjetasHtml: tarjetasHtml,
+        uninominalHtml: uninominalHtml,
+        corporacionHtml: corporacionHtml,
+        tableroHtml: tableroHtml,
+        hemiciclo: hemiciclo,
+        trazaHtml: trazaHtml,
+        tarjetaSalaHtml: tarjetaSalaHtml
+    };
+
+    raiz.TableroVista = exportado;
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = exportado;
+    }
+})(typeof self !== 'undefined' ? self : (typeof window !== 'undefined' ? window : globalThis));

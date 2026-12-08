@@ -11,8 +11,8 @@
  * @var int $cargoId
  * @var string $ambito
  * @var int $ambitoId
- * @var array<string, mixed>|null $resultados
  * @var array<string, mixed>|null $info
+ * @var array<string, int|null> $cadena ancestros del ambito (departamento, municipio, comuna, puesto, mesa)
  * @var list<array<string, mixed>> $alertas
  * @var list<string> $ambitos
  * @var bool $puedeRevisar
@@ -179,111 +179,73 @@ $this->section('content');
         </div>
     </section>
 <?php endif; ?>
-<form method="get" action="/dia-d" class="mb-6 grid gap-4 rounded-lg border border-gray-200 bg-white p-4 sm:grid-cols-4">
-    <div>
-        <label for="election_position_id" class="block text-sm font-medium text-gray-700">Cargo</label>
-        <select id="election_position_id" name="election_position_id" data-autoenviar
-                class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
-            <?php foreach ($cargos as $cargo): ?>
-                <option value="<?= (int) $cargo['id'] ?>" <?= $cargoId === (int) $cargo['id'] ? 'selected' : '' ?>>
-                    <?= $this->e($cargo['nombre']) ?>
-                </option>
+<form method="get" action="/dia-d" class="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+    <div class="grid gap-4 md:grid-cols-6">
+        <div class="md:col-span-2">
+            <label for="election_position_id" class="block text-sm font-medium text-gray-700">Cargo</label>
+            <select id="election_position_id" name="election_position_id" data-autoenviar
+                    class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
+                <?php foreach ($cargos as $cargo): ?>
+                    <option value="<?= (int) $cargo['id'] ?>" <?= $cargoId === (int) $cargo['id'] ? 'selected' : '' ?>>
+                        <?= $this->e($cargo['nombre']) ?>
+                    </option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <?php // Los cinco niveles del selector se llenan por JS (assets/js/tablero-territorio.js); no llevan name: cambiar de cargo abre su circunscripcion. ?>
+        <div class="grid gap-4 md:col-span-4 md:grid-cols-5" data-territorio data-cargo="<?= (int) $cargoId ?>"
+             data-cadena="<?= $this->e((string) json_encode($cadena ?? [])) ?>">
+            <?php foreach (['departamento' => 'Departamento', 'municipio' => 'Municipio', 'comuna' => 'Comuna', 'puesto' => 'Puesto', 'mesa' => 'Mesa'] as $nivel => $etiqueta): ?>
+                <div data-nivel-caja="<?= $nivel ?>">
+                    <label for="territorio-<?= $nivel ?>" class="block text-sm font-medium text-gray-700"><?= $etiqueta ?></label>
+                    <select id="territorio-<?= $nivel ?>" data-nivel="<?= $nivel ?>"
+                            class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"></select>
+                </div>
             <?php endforeach; ?>
-        </select>
+        </div>
     </div>
-    <div>
-        <label for="scope_type" class="block text-sm font-medium text-gray-700">Ambito</label>
-        <select id="scope_type" name="scope_type" class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
-            <?php foreach ($ambitos as $opcion): ?>
-                <option value="<?= $this->e($opcion) ?>" <?= $ambito === $opcion ? 'selected' : '' ?>>
-                    <?= $this->e(ucfirst(mb_strtolower($opcion))) ?>
-                </option>
-            <?php endforeach; ?>
-        </select>
-    </div>
-    <div>
-        <label for="scope_id" class="block text-sm font-medium text-gray-700">Id del ambito</label>
-        <input type="number" id="scope_id" name="scope_id" value="<?= $ambitoId ?>"
-               class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm">
-    </div>
-    <div class="flex items-end">
-        <button type="submit" class="w-full rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700">
-            Ver
-        </button>
-    </div>
+    <p class="mt-3 flex flex-wrap items-center gap-4 text-xs text-gray-500">
+        <span>Abre en la circunscripci&oacute;n del cargo: el reparto de curules solo se calcula all&iacute;.</span>
+        <a href="/dia-d/sala<?= $ambitoId > 0 ? '?scope_type=' . $this->e($ambito) . '&amp;scope_id=' . (int) $ambitoId : '' ?>"
+           class="font-medium text-primary-600 hover:text-primary-700">Abrir la sala de situaci&oacute;n</a>
+    </p>
 </form>
 
-<?php if ($resultados === null): ?>
+<?php if ($cargos === [] || $ambitoId <= 0): ?>
     <?= $this->include('components/vacio', [
-        'titulo' => 'Sin eleccion activa',
-        'texto' => 'Para seguir el preconteo hace falta una eleccion activa con sus cargos y un ambito territorial.',
+        'titulo' => $cargos === [] ? 'Sin eleccion activa' : 'Elige un territorio',
+        'texto' => $cargos === []
+            ? 'Para seguir el preconteo hace falta una eleccion activa con sus cargos y un ambito territorial.'
+            : 'El cargo no tiene un territorio propio: elige el departamento (y, si quieres, el municipio, la comuna, el puesto o la mesa).',
     ]) ?>
-<?php else: ?>
-    <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <?= $this->include('components/stat', [
-            'titulo' => 'Ambito',
-            'valor' => (string) ($info['nombre'] ?? '—'),
-            'detalle' => ucfirst(mb_strtolower($ambito)),
-            'icono' => 'bandera',
-        ]) ?>
-        <?= $this->include('components/stat', [
-            'titulo' => 'Mesas reportadas',
-            'valor' => (int) ($info['mesas_reportadas'] ?? 0) . ' / ' . (int) ($info['total_mesas'] ?? 0),
-            'detalle' => 'Avance del ' . ($info['porcentaje_avance'] ?? 0) . '%',
-            'icono' => 'check',
-        ]) ?>
-        <?= $this->include('components/stat', [
-            'titulo' => 'Votos contados',
-            'valor' => number_format((int) $resultados['total_votos'], 0, ',', '.'),
-            'icono' => 'grafico',
-        ]) ?>
-        <?= $this->include('components/stat', [
-            'titulo' => 'Alertas sin resolver',
-            'valor' => (string) count($alertas),
-            'detalle' => 'Criticas primero',
-            'icono' => 'alerta',
-        ]) ?>
-    </div>
+<?php endif; ?>
 
-    <div class="mt-6 grid gap-6 lg:grid-cols-3">
+<?php if ($cargos !== [] && $ambitoId > 0): ?>
+    <div class="grid gap-6 lg:grid-cols-3">
         <section class="rounded-lg border border-gray-200 bg-white lg:col-span-2">
-            <header class="flex items-center justify-between border-b border-gray-200 px-5 py-4">
-                <h2 class="text-sm font-semibold text-gray-900">Resultados</h2>
+            <header class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-5 py-4">
+                <h2 class="text-sm font-semibold text-gray-900">Resultados <span class="font-normal text-gray-500" data-nombre-ambito><?= $this->e((string) ($info['nombre'] ?? '')) ?></span></h2>
                 <span class="flex items-center gap-2 text-xs text-gray-500">
                     <span data-latido class="h-2 w-2 rounded-full bg-green-500"></span>
-                    <span data-actualizado>En vivo</span>
+                    <span data-actualizado role="status">En vivo</span>
                 </span>
             </header>
 
-            <div class="space-y-4 p-5" data-resultados
-                 data-cargo="<?= (int) $cargoId ?>" data-ambito="<?= $this->e((string) $ambito) ?>" data-ambito-id="<?= (int) $ambitoId ?>">
-                <?php if ($resultados['resultados'] === []): ?>
-                    <p class="py-6 text-center text-sm text-gray-500">Todavia no hay actas validadas en este ambito.</p>
-                <?php endif; ?>
+            <div class="flex flex-wrap items-center gap-4 border-b border-gray-100 px-5 py-3 text-sm" data-controles>
+                <label class="hidden items-center gap-2" data-control-segundo>
+                    <input type="checkbox" data-segundo class="h-4 w-4 rounded border-gray-300 text-primary-600">
+                    Simular curul del segundo (art. 112)
+                </label>
+                <button type="button" data-ver-traza
+                        class="hidden rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                    Ver traza del c&aacute;lculo
+                </button>
+            </div>
 
-                <?php foreach ($resultados['resultados'] as $fila): ?>
-                    <div class="<?= $fila['es_ganador'] ? 'rounded-lg border-2 border-primary-500 p-3' : 'p-3' ?>">
-                        <div class="mb-1 flex items-baseline justify-between gap-3">
-                            <div>
-                                <span class="text-sm font-medium text-gray-900"><?= $this->e($fila['candidate_nombre']) ?></span>
-                                <?php if ($fila['es_ganador']): ?>
-                                    <?= $this->include('components/badge', ['texto' => 'Lidera', 'variante' => 'info']) ?>
-                                <?php endif; ?>
-                                <?php if (!empty($fila['partido_politico'])): ?>
-                                    <span class="block text-xs text-gray-500"><?= $this->e($fila['partido_politico']) ?></span>
-                                <?php endif; ?>
-                            </div>
-                            <span class="whitespace-nowrap text-sm text-gray-700">
-                                <?= number_format((int) $fila['votos'], 0, ',', '.') ?>
-                                <span class="text-gray-400">(<?= $this->e($fila['porcentaje']) ?>%)</span>
-                            </span>
-                        </div>
-                        <div class="h-2.5 w-full rounded-full bg-gray-100">
-                            <div class="h-2.5 rounded-full <?= $fila['es_ganador'] ? 'bg-primary-600' : 'bg-primary-300' ?>"
-                                 style="width: <?= (float) $fila['porcentaje'] ?>%"></div>
-                        </div>
-                    </div>
-                <?php endforeach; ?>
+            <div class="p-5" data-resultados
+                 data-cargo="<?= (int) $cargoId ?>" data-ambito="<?= $this->e((string) $ambito) ?>" data-ambito-id="<?= (int) $ambitoId ?>">
+                <div data-cuerpo><p class="py-6 text-center text-sm text-gray-500">Cargando resultados...</p></div>
+                <div data-traza class="mt-6 hidden rounded-lg border border-gray-200 bg-gray-50 p-4" aria-live="polite"></div>
             </div>
         </section>
 
@@ -319,6 +281,8 @@ $this->section('content');
 <?php $this->endSection(); ?>
 
 <?php $this->section('scripts'); ?>
-<?php // Sin script en linea (CSP bloqueante): assets/js/preconteo.js lee data-cargo, data-ambito y data-ambito-id de [data-resultados]. ?>
-<script src="<?= asset('assets/js/preconteo.js') ?>" defer></script>
+<?php // Sin script en linea (CSP bloqueante): assets/js/tablero.js lee data-cargo, data-ambito y data-ambito-id de [data-resultados]. ?>
+<script src="<?= asset('assets/js/tablero-vista.js') ?>" defer></script>
+<script src="<?= asset('assets/js/tablero-territorio.js') ?>" defer></script>
+<script src="<?= asset('assets/js/tablero.js') ?>" defer></script>
 <?php $this->endSection(); ?>

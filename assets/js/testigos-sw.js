@@ -39,7 +39,8 @@ var ARMAZON = [
     '/assets/js/testigos-cola.js',
     '/assets/js/testigos-calidad-foto.js',
     '/assets/img/guia-encuadre.svg',
-    '/assets/js/testigos-cargos.js'
+    '/assets/js/testigos-cargos.js',
+    '/assets/js/testigos-listas.js'
 ];
 
 /** Consultas que van red primero con cache de respaldo. */

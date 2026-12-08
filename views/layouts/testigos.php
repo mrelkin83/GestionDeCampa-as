@@ -77,6 +77,7 @@ $navegacion = [
 
 <script src="<?= asset('assets/js/testigos-cola.js') ?>" defer></script>
 <script src="<?= asset('assets/js/testigos-cargos.js') ?>" defer></script>
+<script src="<?= asset('assets/js/testigos-listas.js') ?>" defer></script>
 <script src="<?= asset('assets/js/testigos-calidad-foto.js') ?>" defer></script>
 <script src="<?= asset('assets/js/testigos.js') ?>?v=<?= $this->e($version) ?>" defer></script>
 </body>

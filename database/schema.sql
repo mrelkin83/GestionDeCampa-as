@@ -1144,23 +1144,50 @@ CREATE TABLE IF NOT EXISTS `election_positions` (
     `nivel` VARCHAR(50) NOT NULL COMMENT 'municipal, departamental, nacional',
     `departamento_id` BIGINT UNSIGNED NULL COMMENT 'NULL = todo el pais',
     `municipio_id` BIGINT UNSIGNED NULL COMMENT 'NULL = no restringe por municipio',
+    `curules` SMALLINT NULL COMMENT 'Curules de la corporacion (1 a 200)',
+    `tipo_eleccion` ENUM('uninominal', 'corporacion') NULL COMMENT 'NULL = se deduce de tipo',
+    `zona_electoral_id` BIGINT UNSIGNED NULL COMMENT 'Comuna o corregimiento del cargo (JAL)',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
     KEY `election_positions_election_id_index` (`election_id`),
     KEY `election_positions_departamento_index` (`departamento_id`),
     KEY `election_positions_municipio_index` (`municipio_id`),
+    KEY `election_positions_zona_index` (`zona_electoral_id`),
     CONSTRAINT `election_positions_election_id_foreign`
         FOREIGN KEY (`election_id`) REFERENCES `elections` (`id`) ON DELETE CASCADE,
     CONSTRAINT `election_positions_departamento_foreign`
         FOREIGN KEY (`departamento_id`) REFERENCES `departamentos` (`id`) ON DELETE RESTRICT,
     CONSTRAINT `election_positions_municipio_foreign`
-        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE RESTRICT
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE RESTRICT,
+    CONSTRAINT `election_positions_zona_foreign`
+        FOREIGN KEY (`zona_electoral_id`) REFERENCES `zonas_electorales` (`id`) ON DELETE RESTRICT
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Listas de una corporacion (Fase T). Por cada lista hay una fila de candidates tipo 'agrupacion' (votos solo
+-- por el logo): ver database/migrations/2026_12_08_110_corporaciones.sql.
+CREATE TABLE IF NOT EXISTS `listas` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `numero` VARCHAR(20) NOT NULL COMMENT 'Numero de la lista en el tarjeton',
+    `nombre` VARCHAR(150) NOT NULL COMMENT 'Partido, movimiento, agrupacion o coalicion',
+    `tipo` ENUM('preferente', 'cerrada') NOT NULL DEFAULT 'preferente',
+    `es_coalicion` TINYINT(1) NOT NULL DEFAULT 0,
+    `activo` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `listas_cargo_numero_unique` (`election_position_id`, `numero`),
+    CONSTRAINT `listas_election_position_id_foreign`
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `candidates` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `lista_id` BIGINT UNSIGNED NULL,
+    `tipo` ENUM('candidato', 'agrupacion') NOT NULL DEFAULT 'candidato' COMMENT 'agrupacion = votos solo por el logo de la lista',
+    `orden_inscripcion` SMALLINT NULL COMMENT 'Posicion en la lista (lista cerrada: define los electos)',
     `nombre` VARCHAR(200) NOT NULL,
     `partido_politico` VARCHAR(150) NULL,
     `numero_tarjeton` VARCHAR(20) NULL,
@@ -1170,8 +1197,12 @@ CREATE TABLE IF NOT EXISTS `candidates` (
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
     KEY `candidates_position_activo_index` (`election_position_id`, `activo`),
+    KEY `candidates_lista_index` (`lista_id`, `activo`),
+    KEY `candidates_cargo_lista_numero_index` (`election_position_id`, `lista_id`, `numero_tarjeton`),
     CONSTRAINT `candidates_election_position_id_foreign`
-        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE CASCADE
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `candidates_lista_id_foreign`
+        FOREIGN KEY (`lista_id`) REFERENCES `listas` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- =====================================================================
@@ -1429,7 +1460,7 @@ CREATE TABLE IF NOT EXISTS `e14_oficiales` (
 
 CREATE TABLE IF NOT EXISTS `precount_aggregates` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `scope_type` ENUM('MESA', 'PUESTO', 'MUNICIPIO', 'DEPARTAMENTO') NOT NULL,
+    `scope_type` ENUM('MESA', 'PUESTO', 'COMUNA', 'MUNICIPIO', 'DEPARTAMENTO') NOT NULL,
     `scope_id` BIGINT UNSIGNED NOT NULL,
     `election_position_id` BIGINT UNSIGNED NOT NULL,
     `candidate_id` BIGINT UNSIGNED NOT NULL,
@@ -1454,7 +1485,7 @@ CREATE TABLE IF NOT EXISTS `precount_aggregates` (
 -- marcados (precount_aggregates es una fila por candidato). Sin claves ajenas.
 CREATE TABLE IF NOT EXISTS `precount_aggregate_totales` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `scope_type` ENUM('MESA', 'PUESTO', 'MUNICIPIO', 'DEPARTAMENTO') NOT NULL,
+    `scope_type` ENUM('MESA', 'PUESTO', 'COMUNA', 'MUNICIPIO', 'DEPARTAMENTO') NOT NULL,
     `scope_id` BIGINT UNSIGNED NOT NULL,
     `election_position_id` BIGINT UNSIGNED NOT NULL,
     `actas` INT NOT NULL DEFAULT 0 COMMENT 'Actas VALIDADA incluidas',

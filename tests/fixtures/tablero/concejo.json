@@ -1,0 +1,475 @@
+{
+    "scope": "MUNICIPIO",
+    "scope_id": 1125,
+    "scope_nombre": "Arauca",
+    "election_position_id": 9,
+    "total_votos": 10250,
+    "total_mesas": 5,
+    "mesas_reportadas": 5,
+    "porcentaje_avance": 100,
+    "resultados": [
+        {
+            "candidate_id": 47,
+            "candidate_nombre": "Votos solo por la agrupación (logo)",
+            "partido_politico": "Partido B",
+            "numero_tarjeton": null,
+            "votos": 3100,
+            "porcentaje": 30.24,
+            "es_ganador": true
+        },
+        {
+            "candidate_id": 48,
+            "candidate_nombre": "Votos solo por la agrupación (logo)",
+            "partido_politico": "Partido C",
+            "numero_tarjeton": null,
+            "votos": 1650,
+            "porcentaje": 16.1,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 40,
+            "candidate_nombre": "Votos solo por la agrupación (logo)",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": null,
+            "votos": 1200,
+            "porcentaje": 11.71,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 42,
+            "candidate_nombre": "Candidato A2",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": "2",
+            "votos": 900,
+            "porcentaje": 8.78,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 49,
+            "candidate_nombre": "Votos solo por la agrupación (logo)",
+            "partido_politico": "Partido D",
+            "numero_tarjeton": null,
+            "votos": 900,
+            "porcentaje": 8.78,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 43,
+            "candidate_nombre": "Candidato A3",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": "3",
+            "votos": 650,
+            "porcentaje": 6.34,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 44,
+            "candidate_nombre": "Candidato A4",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": "4",
+            "votos": 500,
+            "porcentaje": 4.88,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 45,
+            "candidate_nombre": "Candidato A5",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": "5",
+            "votos": 500,
+            "porcentaje": 4.88,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 50,
+            "candidate_nombre": "Votos solo por la agrupación (logo)",
+            "partido_politico": "Partido E",
+            "numero_tarjeton": null,
+            "votos": 400,
+            "porcentaje": 3.9,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 41,
+            "candidate_nombre": "Candidato A1",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": "1",
+            "votos": 300,
+            "porcentaje": 2.93,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 46,
+            "candidate_nombre": "Candidato A6",
+            "partido_politico": "Partido A",
+            "numero_tarjeton": "6",
+            "votos": 150,
+            "porcentaje": 1.46,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 51,
+            "candidate_nombre": "Candidato B1",
+            "partido_politico": "Partido B",
+            "numero_tarjeton": "1",
+            "votos": 0,
+            "porcentaje": 0,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 52,
+            "candidate_nombre": "Candidato B2",
+            "partido_politico": "Partido B",
+            "numero_tarjeton": "2",
+            "votos": 0,
+            "porcentaje": 0,
+            "es_ganador": false
+        }
+    ],
+    "ganador": null,
+    "cargo": {
+        "id": 9,
+        "tipo": "concejo",
+        "nombre": "Concejo de Arauca",
+        "curules": 7,
+        "municipio_id": 1125,
+        "departamento_id": 36,
+        "zona_electoral_id": null
+    },
+    "tipo_eleccion": "corporacion",
+    "totales": {
+        "actas": 5,
+        "total_sufragantes": 11420,
+        "votos_candidatos": 10250,
+        "votos_blanco": 750,
+        "votos_nulos": 300,
+        "votos_no_marcados": 120,
+        "porcentaje_blanco": 6.82,
+        "votos_validos": 11000
+    },
+    "participacion": {
+        "habilitados": 15000,
+        "sufragantes": 11420,
+        "porcentaje": 76.13,
+        "habilitados_mesas_validadas": 15000,
+        "porcentaje_sobre_informadas": 76.13
+    },
+    "avance": {
+        "mesas_total": 5,
+        "mesas_reportadas": 5,
+        "mesas_validadas": 5,
+        "porcentaje_reportadas": 100,
+        "porcentaje_validadas": 100
+    },
+    "provisional": {
+        "provisional": true,
+        "pct_mesas_informadas": 100,
+        "nota": "Preconteo: resultado provisional, no oficial"
+    },
+    "actualizado": "2027-10-24T16:00:00-05:00",
+    "listas": [
+        {
+            "id": 14,
+            "numero": "1",
+            "nombre": "Partido A",
+            "tipo": "preferente",
+            "es_coalicion": false,
+            "votos_logo": 1200,
+            "votos_candidatos": 3000,
+            "votos": 4200,
+            "pct": 38.18,
+            "candidatos": [
+                {
+                    "id": 42,
+                    "numero": "2",
+                    "nombre": "Candidato A2",
+                    "votos": 900,
+                    "orden_inscripcion": 2
+                },
+                {
+                    "id": 43,
+                    "numero": "3",
+                    "nombre": "Candidato A3",
+                    "votos": 650,
+                    "orden_inscripcion": 3
+                },
+                {
+                    "id": 44,
+                    "numero": "4",
+                    "nombre": "Candidato A4",
+                    "votos": 500,
+                    "orden_inscripcion": 4
+                },
+                {
+                    "id": 45,
+                    "numero": "5",
+                    "nombre": "Candidato A5",
+                    "votos": 500,
+                    "orden_inscripcion": 5
+                },
+                {
+                    "id": 41,
+                    "numero": "1",
+                    "nombre": "Candidato A1",
+                    "votos": 300,
+                    "orden_inscripcion": 1
+                },
+                {
+                    "id": 46,
+                    "numero": "6",
+                    "nombre": "Candidato A6",
+                    "votos": 150,
+                    "orden_inscripcion": 6
+                }
+            ]
+        },
+        {
+            "id": 15,
+            "numero": "2",
+            "nombre": "Partido B",
+            "tipo": "cerrada",
+            "es_coalicion": false,
+            "votos_logo": 3100,
+            "votos_candidatos": 0,
+            "votos": 3100,
+            "pct": 28.18,
+            "candidatos": [
+                {
+                    "id": 51,
+                    "numero": "1",
+                    "nombre": "Candidato B1",
+                    "votos": 0,
+                    "orden_inscripcion": 1
+                },
+                {
+                    "id": 52,
+                    "numero": "2",
+                    "nombre": "Candidato B2",
+                    "votos": 0,
+                    "orden_inscripcion": 2
+                }
+            ]
+        },
+        {
+            "id": 16,
+            "numero": "3",
+            "nombre": "Partido C",
+            "tipo": "preferente",
+            "es_coalicion": false,
+            "votos_logo": 1650,
+            "votos_candidatos": 0,
+            "votos": 1650,
+            "pct": 15,
+            "candidatos": []
+        },
+        {
+            "id": 17,
+            "numero": "4",
+            "nombre": "Partido D",
+            "tipo": "preferente",
+            "es_coalicion": false,
+            "votos_logo": 900,
+            "votos_candidatos": 0,
+            "votos": 900,
+            "pct": 8.18,
+            "candidatos": []
+        },
+        {
+            "id": 18,
+            "numero": "5",
+            "nombre": "Partido E",
+            "tipo": "preferente",
+            "es_coalicion": false,
+            "votos_logo": 400,
+            "votos_candidatos": 0,
+            "votos": 400,
+            "pct": 3.64,
+            "candidatos": []
+        }
+    ],
+    "reparto": {
+        "metodo": "cifra_repartidora",
+        "votos_validos": 11000,
+        "votos_blanco": 750,
+        "votos_nulos": 300,
+        "votos_no_marcados": 120,
+        "curules": 7,
+        "curules_reparto": 7,
+        "cociente": 1571.4286,
+        "umbral": 785.7143,
+        "umbral_pct": 50,
+        "umbral_comparacion": ">=",
+        "ninguna_alcanza_umbral": false,
+        "cifra_repartidora": 1050,
+        "repeticion_blanco": false,
+        "indicativo": false,
+        "blanco": {
+            "votos": 750,
+            "pct": 6.8182,
+            "votos_faltan_para_repeticion": 9501,
+            "alerta": "ninguna"
+        },
+        "listas": [
+            {
+                "id": 14,
+                "nombre": "Partido A",
+                "tipo": "preferente",
+                "votos_logo": 1200,
+                "votos_candidatos": 3000,
+                "votos": 4200,
+                "pct_validos": 38.1818,
+                "alcanza_umbral": true,
+                "habilitada": true,
+                "votos_faltan_umbral": null,
+                "curules_firmes": 4,
+                "curules_en_sorteo": 0,
+                "votos_para_curul_adicional": 1051,
+                "margen_ultima_curul": 0,
+                "electos": [
+                    {
+                        "id": 42,
+                        "nombre": "Candidato A2",
+                        "orden_inscripcion": 2,
+                        "votos": 900
+                    },
+                    {
+                        "id": 43,
+                        "nombre": "Candidato A3",
+                        "orden_inscripcion": 3,
+                        "votos": 650
+                    },
+                    {
+                        "id": 44,
+                        "nombre": "Candidato A4",
+                        "orden_inscripcion": 4,
+                        "votos": 500
+                    },
+                    {
+                        "id": 45,
+                        "nombre": "Candidato A5",
+                        "orden_inscripcion": 5,
+                        "votos": 500
+                    }
+                ],
+                "candidatos_en_sorteo": null,
+                "candidato_si_gana_sorteo": null
+            },
+            {
+                "id": 15,
+                "nombre": "Partido B",
+                "tipo": "cerrada",
+                "votos_logo": 3100,
+                "votos_candidatos": 0,
+                "votos": 3100,
+                "pct_validos": 28.1818,
+                "alcanza_umbral": true,
+                "habilitada": true,
+                "votos_faltan_umbral": null,
+                "curules_firmes": 2,
+                "curules_en_sorteo": 0,
+                "votos_para_curul_adicional": 51,
+                "margen_ultima_curul": 999,
+                "electos": [
+                    {
+                        "id": 51,
+                        "nombre": "Candidato B1",
+                        "orden_inscripcion": 1,
+                        "votos": 0
+                    },
+                    {
+                        "id": 52,
+                        "nombre": "Candidato B2",
+                        "orden_inscripcion": 2,
+                        "votos": 0
+                    }
+                ],
+                "candidatos_en_sorteo": null,
+                "candidato_si_gana_sorteo": null
+            },
+            {
+                "id": 16,
+                "nombre": "Partido C",
+                "tipo": "preferente",
+                "votos_logo": 1650,
+                "votos_candidatos": 0,
+                "votos": 1650,
+                "pct_validos": 15,
+                "alcanza_umbral": true,
+                "habilitada": true,
+                "votos_faltan_umbral": null,
+                "curules_firmes": 1,
+                "curules_en_sorteo": 0,
+                "votos_para_curul_adicional": 451,
+                "margen_ultima_curul": 599,
+                "electos": [],
+                "candidatos_en_sorteo": null,
+                "candidato_si_gana_sorteo": null
+            },
+            {
+                "id": 17,
+                "nombre": "Partido D",
+                "tipo": "preferente",
+                "votos_logo": 900,
+                "votos_candidatos": 0,
+                "votos": 900,
+                "pct_validos": 8.1818,
+                "alcanza_umbral": true,
+                "habilitada": true,
+                "votos_faltan_umbral": null,
+                "curules_firmes": 0,
+                "curules_en_sorteo": 0,
+                "votos_para_curul_adicional": 151,
+                "margen_ultima_curul": null,
+                "electos": [],
+                "candidatos_en_sorteo": null,
+                "candidato_si_gana_sorteo": null
+            },
+            {
+                "id": 18,
+                "nombre": "Partido E",
+                "tipo": "preferente",
+                "votos_logo": 400,
+                "votos_candidatos": 0,
+                "votos": 400,
+                "pct_validos": 3.6364,
+                "alcanza_umbral": false,
+                "habilitada": false,
+                "votos_faltan_umbral": 386,
+                "curules_firmes": 0,
+                "curules_en_sorteo": 0,
+                "votos_para_curul_adicional": null,
+                "margen_ultima_curul": null,
+                "electos": [],
+                "candidatos_en_sorteo": null,
+                "candidato_si_gana_sorteo": null
+            }
+        ],
+        "sorteos": [],
+        "supuestos": [
+            "Un voto de lista es votos_logo + votos de sus candidatos; los nulos y no marcados no cuentan como validos.",
+            "Comparacion del umbral segun las reglas CO-2026.12: '>=' (umbral_general, estado operativa)."
+        ],
+        "avisos": [],
+        "version_reglas": "CO-2026.12"
+    },
+    "reparto_motivo": null,
+    "segundo_acepta": false,
+    "supuestos": [
+        {
+            "clave": "umbral_general",
+            "estado": "operativa",
+            "resumen": "Mas de 2 curules: 50 % del cociente. CUE (Circular Unica Electoral, seccion umbral, ~p. 248): \"las listas que obtengan o superen ... el umbral\" => >=. La Con..."
+        },
+        {
+            "clave": "umbral_dos_curules",
+            "estado": "literal_pendiente_juridica",
+            "resumen": "Dos curules: 30 % del cociente. Constitucion art. 263 inc. 3: \"entre las listas que superen en votos el 30% de dicho cuociente\"; la CUE lo transcribe igual. ..."
+        },
+        {
+            "clave": "curul_segundo_base",
+            "estado": "supuesto",
+            "resumen": "Curul del segundo (Constitucion art. 112; Ley 1909\/2018 art. 25): se reparten N-1. Base del cociente y del umbral: \"restantes\" (N-1, por defecto) o \"total\" (..."
+        }
+    ],
+    "segundo_permitido": true
+}

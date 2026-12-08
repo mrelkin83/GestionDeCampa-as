@@ -16,6 +16,9 @@ final class Candidato extends Model
 
     protected static array $fillable = [
         'election_position_id',
+        'lista_id',
+        'tipo',
+        'orden_inscripcion',
         'nombre',
         'partido_politico',
         'numero_tarjeton',

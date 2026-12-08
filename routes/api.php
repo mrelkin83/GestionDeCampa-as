@@ -141,6 +141,8 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             $router->delete('/electoral/cargos/{id}', [EleccionController::class, 'destroyCargo']);
             $router->get('/electoral/cargos/{id}/candidatos', [EleccionController::class, 'candidatos']);
             $router->post('/electoral/cargos/{id}/candidatos', [EleccionController::class, 'storeCandidato']);
+            $router->get('/electoral/cargos/{id}/listas', [EleccionController::class, 'listas']);
+            $router->post('/electoral/cargos/{id}/listas', [EleccionController::class, 'storeLista']);
             $router->get('/electoral/candidatos/plantilla', [EleccionController::class, 'plantilla']);
             $router->put('/electoral/candidatos/{id}', [EleccionController::class, 'updateCandidato']);
             $router->delete('/electoral/candidatos/{id}', [EleccionController::class, 'destroyCandidato']);
@@ -552,12 +554,14 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
     | autenticado, lo que los hacia inaccesibles justo a quien los
     | necesitaba.
     */
-    $router->get('/preconteo/elecciones', [PrecountController::class, 'getElecciones']);
-    $router->get('/preconteo/elecciones/{id}/cargos', [PrecountController::class, 'getCargosByEleccion']);
-    $router->get('/preconteo/candidatos', [PrecountController::class, 'getCandidatosByCargo']);
-    $router->get('/preconteo/resultados', [PrecountController::class, 'getResultados']);
-    $router->get('/preconteo/progreso', [PrecountController::class, 'getProgreso']);
-    $router->get('/preconteo/alertas', [PrecountController::class, 'getAlertas']);
+    // Sin sesion: limite por IP (120 por minuto y ruta; el sondeo del tablero hace ~12). El flujo SSE
+    // no lleva este limite: ya tiene su propio cupo de conexiones (PreconteoStreamSupport).
+    $router->get('/preconteo/elecciones', [PrecountController::class, 'getElecciones'])->middleware('throttle:120,1');
+    $router->get('/preconteo/elecciones/{id}/cargos', [PrecountController::class, 'getCargosByEleccion'])->middleware('throttle:120,1');
+    $router->get('/preconteo/candidatos', [PrecountController::class, 'getCandidatosByCargo'])->middleware('throttle:120,1');
+    $router->get('/preconteo/resultados', [PrecountController::class, 'getResultados'])->middleware('throttle:120,1');
+    $router->get('/preconteo/progreso', [PrecountController::class, 'getProgreso'])->middleware('throttle:120,1');
+    $router->get('/preconteo/alertas', [PrecountController::class, 'getAlertas'])->middleware('throttle:120,1');
     // Resultados en vivo por eventos del servidor (SSE), en lugar del
     // WebSocket del servicio de Node: el tablero solo recibe, asi que
     // el canal de vuelta no se usaba para nada.

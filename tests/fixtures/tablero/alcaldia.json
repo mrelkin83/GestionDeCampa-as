@@ -1,0 +1,154 @@
+{
+    "scope": "MUNICIPIO",
+    "scope_id": 1125,
+    "scope_nombre": "Arauca",
+    "election_position_id": 8,
+    "total_votos": 8500,
+    "total_mesas": 5,
+    "mesas_reportadas": 5,
+    "porcentaje_avance": 100,
+    "resultados": [
+        {
+            "candidate_id": 53,
+            "candidate_nombre": "Candidato a",
+            "partido_politico": "Pa",
+            "numero_tarjeton": "1",
+            "votos": 4000,
+            "porcentaje": 47.06,
+            "es_ganador": true
+        },
+        {
+            "candidate_id": 54,
+            "candidate_nombre": "Candidato b",
+            "partido_politico": "Pb",
+            "numero_tarjeton": "2",
+            "votos": 3500,
+            "porcentaje": 41.18,
+            "es_ganador": false
+        },
+        {
+            "candidate_id": 55,
+            "candidate_nombre": "Candidato c",
+            "partido_politico": "Pc",
+            "numero_tarjeton": "3",
+            "votos": 1000,
+            "porcentaje": 11.76,
+            "es_ganador": false
+        }
+    ],
+    "ganador": {
+        "candidate_id": 53,
+        "candidate_nombre": "Candidato a",
+        "partido_politico": "Pa",
+        "numero_tarjeton": "1",
+        "votos": 4000,
+        "porcentaje": 47.06,
+        "es_ganador": true
+    },
+    "cargo": {
+        "id": 8,
+        "tipo": "alcaldia",
+        "nombre": "Alcaldia de Arauca",
+        "curules": null,
+        "municipio_id": 1125,
+        "departamento_id": 36,
+        "zona_electoral_id": null
+    },
+    "tipo_eleccion": "uninominal",
+    "totales": {
+        "actas": 5,
+        "total_sufragantes": 9040,
+        "votos_candidatos": 8500,
+        "votos_blanco": 500,
+        "votos_nulos": 40,
+        "votos_no_marcados": 0,
+        "porcentaje_blanco": 5.56,
+        "votos_validos": 9000
+    },
+    "participacion": {
+        "habilitados": 15000,
+        "sufragantes": 9040,
+        "porcentaje": 60.27,
+        "habilitados_mesas_validadas": 15000,
+        "porcentaje_sobre_informadas": 60.27
+    },
+    "avance": {
+        "mesas_total": 5,
+        "mesas_reportadas": 5,
+        "mesas_validadas": 5,
+        "porcentaje_reportadas": 100,
+        "porcentaje_validadas": 100
+    },
+    "provisional": {
+        "provisional": true,
+        "pct_mesas_informadas": 100,
+        "nota": "Preconteo: resultado provisional, no oficial"
+    },
+    "actualizado": "2027-10-24T16:00:00-05:00",
+    "resultado": {
+        "metodo": "mayoria_simple",
+        "votos_validos": 9000,
+        "votos_candidatos": 8500,
+        "votos_blanco": 500,
+        "votos_nulos": 40,
+        "votos_no_marcados": 0,
+        "pct_blanco": 5.5556,
+        "repeticion_blanco": false,
+        "indicativo": false,
+        "candidatos": [
+            {
+                "id": 53,
+                "nombre": "Candidato a",
+                "partido": "Pa",
+                "votos": 4000,
+                "pct_validos": 44.4444
+            },
+            {
+                "id": 54,
+                "nombre": "Candidato b",
+                "partido": "Pb",
+                "votos": 3500,
+                "pct_validos": 38.8889
+            },
+            {
+                "id": 55,
+                "nombre": "Candidato c",
+                "partido": "Pc",
+                "votos": 1000,
+                "pct_validos": 11.1111
+            }
+        ],
+        "ganador": {
+            "id": 53,
+            "nombre": "Candidato a",
+            "partido": "Pa",
+            "votos": 4000,
+            "pct_validos": 44.4444
+        },
+        "segundo": {
+            "id": 54,
+            "nombre": "Candidato b",
+            "partido": "Pb",
+            "votos": 3500,
+            "pct_validos": 38.8889
+        },
+        "diferencia_votos": 500,
+        "diferencia_puntos": 5.5556,
+        "bogota": null,
+        "segunda_vuelta": false,
+        "finalistas": [],
+        "sorteos": [],
+        "supuestos": [
+            "Votos validos = votos de candidatos + voto en blanco (sin nulos ni no marcados)."
+        ],
+        "avisos": []
+    },
+    "es_bogota": false,
+    "supuestos": [
+        {
+            "clave": "bogota",
+            "estado": "supuesto",
+            "resumen": "Alcalde Mayor de Bogota (Constitucion art. 323, AL 03\/2019): 40 % y 10 puntos sobre el segundo. Comparacion (>= o >) y base (votos validos) son supuestos pen..."
+        }
+    ]
+}
