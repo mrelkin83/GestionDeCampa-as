@@ -53,12 +53,15 @@ $campo = 'mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm'
 
         <?php if ($r['evidencias'] !== []): ?>
             <div class="rounded-lg border border-gray-200 bg-white p-4">
-                <h2 class="mb-2 text-sm font-semibold text-gray-900">Fotos (<?= count($r['evidencias']) ?>)</h2>
+                <h2 class="mb-2 text-sm font-semibold text-gray-900">Fotos (<?= count($r['evidencias']) ?>) <?php if ($r['requiere_revision_foto']): ?><?= $this->include('components/badge', ['texto' => 'Foto a revisar', 'variante' => 'aviso']) ?><?php endif; ?></h2>
                 <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
                     <?php foreach ($r['evidencias'] as $e): ?>
-                        <a href="<?= $this->e($e['url']) ?>" target="_blank" rel="noopener">
-                            <img src="<?= $this->e($e['url']) ?>" alt="Foto de la reclamación" loading="lazy" class="h-40 w-full rounded-lg border border-gray-200 object-cover">
-                        </a>
+                        <div>
+                            <a href="<?= $this->e($e['url']) ?>" target="_blank" rel="noopener">
+                                <img src="<?= $this->e($e['url']) ?>" alt="Foto de la reclamación" loading="lazy" class="h-40 w-full rounded-lg border border-gray-200 object-cover">
+                            </a>
+                            <?= $this->include('components/calidad-evidencia', ['calidad' => $e['calidad']]) ?>
+                        </div>
                     <?php endforeach; ?>
                 </div>
             </div>

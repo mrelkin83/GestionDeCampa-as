@@ -38,7 +38,7 @@ final class NovedadesWebController extends WebController
 
     public function incidencias(Request $request): Response
     {
-        $filtros = $request->only(['estado', 'gravedad', 'tipo', 'municipio_id']);
+        $filtros = $request->only(['estado', 'gravedad', 'tipo', 'municipio_id', 'foto_revisar']);
         $resultado = $this->novedades->listarIncidencias($filtros, $request->integer('page', 1), 20);
 
         return $this->vista($request, 'pages/novedades/incidencias', [
@@ -83,7 +83,7 @@ final class NovedadesWebController extends WebController
 
     public function exportarIncidencias(Request $request): Response
     {
-        $filtros = $request->only(['estado', 'gravedad', 'tipo', 'municipio_id']);
+        $filtros = $request->only(['estado', 'gravedad', 'tipo', 'municipio_id', 'foto_revisar']);
 
         return Descarga::respuesta($this->documentos->incidenciasExcel($filtros), 'incidencias.xlsx', Descarga::MIME_XLSX);
     }
@@ -94,7 +94,7 @@ final class NovedadesWebController extends WebController
 
     public function reclamaciones(Request $request): Response
     {
-        $filtros = $request->only(['estado', 'respuesta_jurado', 'causal', 'municipio_id']);
+        $filtros = $request->only(['estado', 'respuesta_jurado', 'causal', 'municipio_id', 'foto_revisar']);
         $resultado = $this->novedades->listarReclamaciones($filtros, $request->integer('page', 1), 20);
 
         return $this->vista($request, 'pages/novedades/reclamaciones', [
@@ -139,7 +139,7 @@ final class NovedadesWebController extends WebController
 
     public function exportarReclamaciones(Request $request): Response
     {
-        $filtros = $request->only(['estado', 'respuesta_jurado', 'causal', 'municipio_id']);
+        $filtros = $request->only(['estado', 'respuesta_jurado', 'causal', 'municipio_id', 'foto_revisar']);
 
         return Descarga::respuesta($this->documentos->reclamacionesExcel($filtros), 'reclamaciones.xlsx', Descarga::MIME_XLSX);
     }

@@ -1121,7 +1121,7 @@
         });
     }
 
-    /** Reduce a 2000 px de lado largo y recodifica en JPEG 0.85. Resuelve con un Blob. */
+    /** Reduce al lado largo del tipo de foto (acta 3200 px; novedad 2000 px) y recodifica en JPEG. Resuelve con un Blob. */
     function comprimirImagen(archivo) {
         return procesarImagen(archivo, false).then(function (resultado) {
             return resultado.blob;
@@ -1131,14 +1131,15 @@
     /**
      * Comprime y, si `analizar`, mide la calidad en la misma pasada (sin decodificar dos veces).
      * Resuelve con {blob, calidad}; calidad es null si no se analizo o el analisis fallo.
+     * `tipo` ('acta' por defecto, o 'novedad') fija el lado largo maximo (Cola.ladoMaxPara).
      */
-    function procesarImagen(archivo, analizar) {
+    function procesarImagen(archivo, analizar, tipo) {
         return cargarImagen(archivo).then(function (imagen) {
             var lienzo = document.createElement('canvas');
             var calidad = null;
 
             try {
-                var medidas = Cola.calcularDimensiones(imagen.ancho, imagen.alto, Cola.LADO_MAX);
+                var medidas = Cola.calcularDimensiones(imagen.ancho, imagen.alto, Cola.ladoMaxPara(tipo === 'novedad' ? 'novedad' : 'acta'));
                 lienzo.width = medidas.ancho;
                 lienzo.height = medidas.alto;
 
@@ -1265,7 +1266,7 @@
                 }).then(function (leidos) {
                     metadatos = leidos;
 
-                    return procesarImagen(archivo, true);
+                    return procesarImagen(archivo, true, revisarQrActa ? 'acta' : 'novedad');
                 }).then(function (procesada) {
                     var blob = procesada.blob;
                     var calidad = procesada.calidad;
@@ -2176,13 +2177,20 @@
                 destino.boton.disabled = true;
                 avisoNovedades('Adjuntando la foto...');
 
-                procesarImagen(archivo, true).then(function (procesada) {
+                var forzada = false;
+                var intentosAdjunto = 0;
+                var calidadAdjunto = null;
+
+                procesarImagen(archivo, true, 'novedad').then(function (procesada) {
                     var calidad = procesada.calidad;
+
+                    calidadAdjunto = calidad;
 
                     // Evidencia de una novedad: mismo rechazo y misma valvula (3 rechazos, confirmacion explicita).
                     if (calidad && calidad.nivel === 'mala' && rechazos) {
                         var clave = 'adjunto:' + destino.ruta + ':' + destino.id;
                         var intentos = rechazos.registrar(clave);
+                        intentosAdjunto = intentos;
                         var texto = Calidad.mensajeRechazo(calidad).motivos.map(function (m) {
                             return m.texto + ' (' + m.consejo + ')';
                         }).join(' ');
@@ -2194,10 +2202,23 @@
 
                             return null;
                         }
+
+                        forzada = true;
                     }
 
                     return blobADataUrl(procesada.blob).then(function (url) {
-                        return api.pedir('POST', '/api/testigos/' + destino.ruta + '/' + destino.id + '/evidencias', { imagenes: [url] });
+                        var cuerpoAdjunto = { imagenes: [url] };
+
+                        // Indicio de calidad del telefono; el servidor hace su propia evaluacion.
+                        if (Calidad) {
+                            var resumen = Calidad.resumenParaServidor(calidadAdjunto, forzada, intentosAdjunto || undefined);
+
+                            if (resumen && resumen.nivel) {
+                                cuerpoAdjunto.calidad_fotos = [resumen];
+                            }
+                        }
+
+                        return api.pedir('POST', '/api/testigos/' + destino.ruta + '/' + destino.id + '/evidencias', cuerpoAdjunto);
                     });
                 }).then(function (respuesta) {
                     if (!respuesta) {
@@ -2342,6 +2363,20 @@
             }, Promise.resolve([])).then(function (urls) {
                 if (urls.length > 0) {
                     cuerpo.imagenes = urls;
+
+                    // Calidad medida en el telefono, mismo indice que imagenes. Viaja en el cuerpo,
+                    // asi que la cola offline la guarda y la reenvia con las fotos.
+                    if (Calidad) {
+                        var calidadesNovedad = fotos.map(function (foto) {
+                            return Calidad.resumenParaServidor(foto.calidad, foto.forzada === true, foto.intentos);
+                        });
+
+                        if (calidadesNovedad.some(function (c) {
+                            return c && c.nivel;
+                        })) {
+                            cuerpo.calidad_fotos = calidadesNovedad;
+                        }
+                    }
                 }
 
                 return modo === 'incidencia' ? obtenerPosicion() : null;

@@ -411,3 +411,42 @@ test('testigos.js usa el modulo: gate de calidad, valvula y calidad_fotos en el 
     // Sin "Usar de todos modos": la unica salida de una foto rechazada es otra foto o la revision manual.
     assert.doesNotMatch(js, /Usar de todos modos/);
 });
+
+test('cola: calidad_fotos viaja en incidencias y reclamaciones junto a las imagenes', async () => {
+    globalThis.indexedDB = crearIndexedDBFalso();
+
+    const calidades = [Calidad.resumenParaServidor(analizar(desenfocar(nitida(), 12)), true, 3)];
+
+    await Cola.cola.encolar({ tipo: 'incidencia', cuerpo: { tipo: 'compra_votos', descripcion: 'x'.repeat(12), imagenes: ['data:image/jpeg;base64,AAAA'], calidad_fotos: calidades } });
+    await Cola.cola.encolar({ tipo: 'reclamacion', cuerpo: { mesa_id: 1, causal: 'otra', hechos: 'x'.repeat(12), imagenes: ['data:image/jpeg;base64,BBBB'], calidad_fotos: calidades } });
+
+    const enviados = [];
+    const f = (url, opciones) => {
+        enviados.push({ url, cuerpo: JSON.parse(opciones.body) });
+
+        return Promise.resolve(respuesta(201, { success: true, data: { id: 1 } }));
+    };
+    const resumen = await Cola.enviarCola({ token: 'tok', fetch: f });
+
+    assert.equal(resumen.enviadas, 2);
+    assert.equal(enviados.length, 2);
+
+    enviados.forEach((e) => {
+        assert.deepEqual(e.cuerpo.calidad_fotos, calidades);
+        assert.equal(e.cuerpo.calidad_fotos[0].forzada, true);
+    });
+});
+
+test('testigos.js: las fotos de novedad usan 2000 px y envian calidad_fotos (nuevas y adjuntas)', () => {
+    const js = fs.readFileSync(path.join(__dirname, '../../assets/js/testigos.js'), 'utf8');
+
+    assert.equal(Cola.ladoMaxPara('novedad'), 2000);
+    assert.equal(Cola.ladoMaxPara('acta'), 3200);
+    assert.match(js, /Cola\.ladoMaxPara\(tipo === 'novedad' \? 'novedad' : 'acta'\)/);
+    assert.doesNotMatch(js, /calcularDimensiones\([^)]*Cola\.LADO_MAX\)/);
+    assert.match(js, /procesarImagen\(archivo, true, revisarQrActa \? 'acta' : 'novedad'\)/);
+    assert.match(js, /procesarImagen\(archivo, true, 'novedad'\)/);
+    assert.match(js, /cuerpo\.calidad_fotos = calidadesNovedad/);
+    assert.match(js, /cuerpoAdjunto\.calidad_fotos = \[resumen\]/);
+    assert.doesNotMatch(js, /Reduce a 2000 px/);
+});

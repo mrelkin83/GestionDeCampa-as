@@ -25,7 +25,7 @@ $filas = [];
 foreach ($resultado['data'] as $i) {
     $filas[] = [
         ['html' => $this->include('components/badge', ['texto' => ucfirst((string) $i['gravedad']), 'variante' => $gravedadVariante[$i['gravedad']] ?? 'neutro'])],
-        $i['tipo_etiqueta'],
+        ['html' => $this->e((string) $i['tipo_etiqueta']) . ($i['requiere_revision_foto'] ? ' ' . $this->include('components/badge', ['texto' => 'Foto a revisar', 'variante' => 'aviso']) : '')],
         ($i['mesa_numero'] !== null ? 'Mesa ' . $i['mesa_numero'] . ' · ' : 'Puesto · ') . $i['puesto'] . ' (' . $i['municipio'] . ')',
         ['html' => $this->include('components/badge', ['texto' => $nombreEstado((string) $i['estado']), 'variante' => $estadoVariante[$i['estado']] ?? 'neutro'])],
         (string) $i['ocurrida_at'],
@@ -69,6 +69,10 @@ foreach ($resultado['data'] as $i) {
             <option value="<?= (int) $m['id'] ?>" <?= (int) ($filtros['municipio_id'] ?? 0) === $m['id'] ? 'selected' : '' ?>><?= $this->e($m['nombre']) ?></option>
         <?php endforeach; ?>
     </select>
+    <label class="flex items-center gap-2 text-sm text-gray-700">
+        <input type="checkbox" name="foto_revisar" value="1" <?= ($filtros['foto_revisar'] ?? '') === '1' ? 'checked' : '' ?> class="rounded border-gray-300">
+        Solo con foto a revisar
+    </label>
     <button type="submit" class="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800">Filtrar</button>
 </form>
 

@@ -26,6 +26,7 @@ use App\Core\App;
 use App\Core\Config;
 use App\Core\Database;
 use App\Core\Hash;
+use App\Core\View;
 use App\Models\Campana;
 use App\Models\CargoElectoral;
 use App\Models\Departamento;
@@ -265,6 +266,38 @@ comprobar('sin fotos no se escribe entrada de calidad', $r8['creada'] === true &
 
 $r9 = incidencia($servicio, ['esto-no-es-una-imagen!!']);
 comprobar('una imagen invalida se cuenta como rechazada y no escribe calidad', $r9['imagenes_rechazadas'] === 1 && entradasCalidad('incidencia', (int) $r9['registro']['id']) === []);
+
+echo "=== 7. Calidad consultable: columnas, insignia y filtro ===\n";
+
+$flag = static fn (string $tabla, int $id): int => (int) ($db->selectOne("SELECT `requiere_revision_foto` AS f FROM `{$tabla}` WHERE `id` = ?", [$id])['f'] ?? -1);
+comprobar('foto buena: requiere_revision_foto = 0', $flag('incidencias_mesa', $id6) === 0 && $flag('incidencias_mesa', (int) $r7['registro']['id']) === 0);
+comprobar('foto mala: requiere_revision_foto = 1 en la incidencia', $flag('incidencias_mesa', $id2) === 1);
+comprobar('foto forzada (servidor la ve buena): requiere_revision_foto = 1', $flag('incidencias_mesa', $id3) === 1);
+comprobar('reclamacion con una foto mala: requiere_revision_foto = 1', $flag('reclamaciones_mesa', $id4) === 1);
+comprobar('adjuntar una foto mala marca una incidencia que estaba limpia', $flag('incidencias_mesa', $id1) === 1);
+
+$col = $db->select('SELECT `id`, `calidad_foto` FROM `novedad_evidencias` WHERE `entidad` = ? AND `entidad_id` = ? ORDER BY `id`', ['incidencia', $id2]);
+$jsonCol = json_decode((string) ($col[0]['calidad_foto'] ?? ''), true);
+comprobar('la calidad queda en novedad_evidencias.calidad_foto (JSON)', is_array($jsonCol) && ($jsonCol['servidor']['nivel'] ?? '') === 'mala' && ($jsonCol['mala'] ?? null) === true, json_encode($col));
+
+// evidencias() da prioridad a la columna (la auditoria es solo de insercion y queda como respaldo).
+$db->affectingStatement('UPDATE `novedad_evidencias` SET `calidad_foto` = ? WHERE `id` = ?', [json_encode(['servidor' => ['nivel' => 'aviso', 'motivos' => []], 'cliente' => null, 'mala' => false]), (int) $col[0]['id']]);
+$ev7 = $servicio->evidencias('incidencia', $id2, $urlFoto);
+comprobar('evidencias() lee la columna', ($ev7[0]['calidad']['servidor']['nivel'] ?? '') === 'aviso' && ($ev7[0]['calidad']['mala'] ?? null) === false, json_encode($ev7[0]['calidad'] ?? null));
+
+$lista = $servicio->listarIncidencias(['foto_revisar' => '1']);
+$ids = array_column($lista['data'], 'id');
+comprobar('filtro foto_revisar en incidencias: solo las marcadas', in_array($id3, $ids, true) && in_array($id1, $ids, true) && !in_array($id6, $ids, true) && !in_array((int) $r7['registro']['id'], $ids, true), json_encode($ids));
+comprobar('el listado expone requiere_revision_foto', ($lista['data'][0]['requiere_revision_foto'] ?? null) === true);
+comprobar('sin filtro: salen todas', count($servicio->listarIncidencias([])['data']) > count($ids));
+$listaR = $servicio->listarReclamaciones(['foto_revisar' => '1']);
+comprobar('filtro foto_revisar en reclamaciones', array_column($listaR['data'], 'id') === [$id4], json_encode($listaR['data']));
+
+echo "=== 8. Vistas: insignia y calidad por evidencia ===\n";
+
+$htmlCal = View::render('components/calidad-evidencia', ['calidad' => ['servidor' => ['nivel' => 'mala', 'motivos' => ['borrosa', 'oscura']], 'cliente' => ['nivel' => 'mala', 'forzada' => true, 'intentos' => 3], 'mala' => true]]);
+comprobar('detalle de evidencia: nivel, motivos y envio por excepcion', str_contains($htmlCal, 'Calidad mala') && str_contains($htmlCal, 'borrosa, muy oscura') && str_contains($htmlCal, 'por excepción'), $htmlCal);
+comprobar('sin calidad: indica "sin análisis"', str_contains(View::render('components/calidad-evidencia', ['calidad' => null]), 'sin análisis'));
 
 $db->exec('DELETE FROM novedad_evidencias');
 

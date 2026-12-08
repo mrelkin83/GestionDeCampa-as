@@ -479,6 +479,8 @@ final class NovedadService
                 'requiere_revision' => $revisar,
             ], $usuario);
 
+            $this->guardarCalidad($entidad, $id, $fotos, $revisar);
+
             if ($revisar) {
                 Logger::warning('Foto de novedad de baja calidad o enviada por excepcion: requiere revision', [
                     'entidad' => $entidad,
@@ -494,7 +496,36 @@ final class NovedadService
     }
 
     /**
+     * Deja la calidad en la columna de cada evidencia y, si hace falta, marca la novedad con
+     * requiere_revision_foto = 1 (nunca la baja: una foto buena posterior no borra la alerta).
+     *
+     * @param list<array<string, mixed>> $fotos
+     */
+    private function guardarCalidad(string $entidad, int $id, array $fotos, bool $revisar): void
+    {
+        $db = Database::connection();
+
+        foreach ($fotos as $foto) {
+            $db->affectingStatement(
+                'UPDATE `novedad_evidencias` SET `calidad_foto` = ? WHERE `id` = ?',
+                [json_encode([
+                    'servidor' => $foto['servidor'],
+                    'cliente' => $foto['cliente'],
+                    'mala' => $foto['mala'],
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), (int) $foto['evidencia_id']]
+            );
+        }
+
+        if ($revisar) {
+            $tabla = $entidad === 'incidencia' ? 'incidencias_mesa' : 'reclamaciones_mesa';
+            $db->affectingStatement("UPDATE `{$tabla}` SET `requiere_revision_foto` = 1 WHERE `id` = ?", [$id]);
+        }
+    }
+
+    /**
      * Calidad registrada por evidencia: evidencia_id => {servidor, cliente, mala}. Nunca lanza.
+     * Fuente principal: la columna novedad_evidencias.calidad_foto; respaldo para filas anteriores
+     * a la columna: la auditoria de la novedad.
      *
      * @return array<int, array<string, mixed>>
      */
@@ -518,6 +549,21 @@ final class NovedadService
                             'mala' => ($foto['mala'] ?? false) === true,
                         ];
                     }
+                }
+            }
+
+            foreach (Database::connection()->select(
+                'SELECT `id`, `calidad_foto` FROM `novedad_evidencias` WHERE `entidad` = ? AND `entidad_id` = ? AND `calidad_foto` IS NOT NULL',
+                [$entidad, $id]
+            ) as $fila) {
+                $datos = json_decode((string) $fila['calidad_foto'], true);
+
+                if (is_array($datos)) {
+                    $resultado[(int) $fila['id']] = [
+                        'servidor' => $datos['servidor'] ?? null,
+                        'cliente' => $datos['cliente'] ?? null,
+                        'mala' => ($datos['mala'] ?? false) === true,
+                    ];
                 }
             }
 
@@ -580,6 +626,10 @@ final class NovedadService
             }
         }
 
+        if (self::filtroActivo($filtros['foto_revisar'] ?? null)) {
+            $donde[] = 'i.`requiere_revision_foto` = 1';
+        }
+
         $where = $donde === [] ? '' : ' WHERE ' . implode(' AND ', $donde);
         $orden = " ORDER BY (i.`estado` IN ('resuelta', 'descartada')) ASC, FIELD(i.`gravedad`, 'critica', 'alta', 'media', 'baja'),"
             . ' i.`created_at` DESC, i.`id` DESC';
@@ -617,6 +667,10 @@ final class NovedadService
                 $donde[] = $columna . ' = ?';
                 $bind[] = (int) $filtros[$campo];
             }
+        }
+
+        if (self::filtroActivo($filtros['foto_revisar'] ?? null)) {
+            $donde[] = 'r.`requiere_revision_foto` = 1';
         }
 
         $where = $donde === [] ? '' : ' WHERE ' . implode(' AND ', $donde);
@@ -1039,6 +1093,12 @@ final class NovedadService
     // Internos
     // =================================================================
 
+    /** Filtro "solo con foto a revisar": acepta 1, '1', true, 'on', 'si'. */
+    private static function filtroActivo(mixed $valor): bool
+    {
+        return in_array(strtolower(trim((string) $valor)), ['1', 'true', 'on', 'si'], true);
+    }
+
     private function selectIncidencias(): string
     {
         return 'SELECT i.*, m.`numero` AS mesa_numero, p.`nombre` AS puesto, p.`codigo` AS puesto_codigo,'
@@ -1099,6 +1159,7 @@ final class NovedadService
             'resuelta_at' => $f['resuelta_at'],
             'nota_resolucion' => $f['nota_resolucion'],
             'fotos' => (int) $f['fotos'],
+            'requiere_revision_foto' => (int) ($f['requiere_revision_foto'] ?? 0) === 1,
             'created_at' => $f['created_at'],
             'updated_at' => $f['updated_at'],
         ];
@@ -1137,6 +1198,7 @@ final class NovedadService
             'cerrada_at' => $f['cerrada_at'],
             'cerrada_por' => $f['cerrada_por'] === null ? null : (int) $f['cerrada_por'],
             'fotos' => (int) $f['fotos'],
+            'requiere_revision_foto' => (int) ($f['requiere_revision_foto'] ?? 0) === 1,
             'created_at' => $f['created_at'],
             'updated_at' => $f['updated_at'],
         ];

@@ -100,3 +100,20 @@ candidatos si es voto preferente, "Total lista" en vivo). El payload no cambia: 
 
 `php tests/TableroTest.php` (escenario completo por la API real), `npm run test:js` (formulario por listas, vista del tablero, escape de textos),
 `php scripts/validar-motor-electoral.php`. Las instantaneas de ejemplo de `tests/fixtures/tablero/` salen de ese escenario.
+
+## Configurar las curules (Arauca)
+
+El tablero solo reparte curules de un concejo o de la asamblea si el cargo tiene `curules` y es una corporacion. Los datos reales de Arauca
+(concejos: Arauca 15, Arauquita 13, Saravena 13, Tame 13, Fortul 13, Puerto Rondon 7, Cravo Norte 7 = 81; asamblea: 11 diputados; dato
+suministrado por la campana el 2026-12-08) estan en `database/seeds/data/curules_arauca.csv` con el codigo DANE de cada municipio.
+
+```
+php scripts/configurar-curules.php --simular     # ver que cambiaria, sin escribir
+php scripts/configurar-curules.php               # aplicar a la eleccion activa (o --eleccion=ID, --archivo=otro.csv)
+```
+
+Es idempotente (repetirlo no cambia nada), no crea cargos (informa los que no encuentra y los de concejo o asamblea que siguen sin curules)
+y deja una entrada de auditoria `cargo.curules_configuradas` por cada cargo modificado. Si `municipios.poblacion` tiene dato, avisa cuando el
+numero de concejales no coincide con la tabla de la Ley 136 de 1994 (aviso informativo; la tabla no esta cotejada con el texto de la ley, ver
+`docs/SUPUESTOS-JURIDICOS-ELECTORALES.md`). La base actual no trae poblacion por municipio, asi que ese chequeo se omite hasta que se cargue.
+Prueba: `php tests/ConfigurarCurulesTest.php`.
