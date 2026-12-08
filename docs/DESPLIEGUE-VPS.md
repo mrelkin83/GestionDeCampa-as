@@ -101,6 +101,9 @@ sudo bash scripts/setup.sh \
     --db-root-defaults=/etc/mysql/debian.cnf
 ```
 
+- **Opciones de seguridad y cron**: `--trusted-proxies=LISTA` (IPs o CIDR separados por coma; por defecto `127.0.0.1,::1`, porque nginx/Apache corre en el mismo VPS), `--ses-sns-topic-arn=ARN` (opcional; formato `arn:aws:sns:REGION:CUENTA(12 dígitos):TEMA`) y `--sin-cron` (no instala el cron). Se validan antes de escribir nada. Si el `.env` ya existe, `TRUSTED_PROXIES` solo se fija cuando está vacía o ausente (y `SES_SNS_TOPIC_ARN` solo si se pasó por argumento y está vacío); el resto del `.env` no se toca. **No dejar `TRUSTED_PROXIES` vacía**: con nginx en el mismo VPS toda IP llega como `127.0.0.1` y el límite `LOGIN_MAX_POR_IP` afecta a todos los usuarios juntos.
+- **Verificación del `.env`**: al final `setup.sh` ejecuta `php scripts/verificar-env-produccion.php` y muestra su resultado (los avisos no detienen la instalación; los `[ERROR]` se señalan con claridad al final). Puede ejecutarlo cuando quiera, también sobre otro archivo con `--env=RUTA`. **Nunca imprime valores**, solo el nombre de la variable, `OK`/`AVISO`/`ERROR` y el motivo; sale con código 1 si hay algún error. Comprueba: `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY` válida para el cifrado, `APP_URL` con https, `DB_PASSWORD` no vacía, `DB_MIGRATE_USERNAME`/`DB_MIGRATE_PASSWORD` presentes y distintos de los de la app, `TRUSTED_PROXIES` bien formada, `SES_SNS_TOPIC_ARN` (aviso si está vacío con SES/AWS configurado; error si está mal formado), `ACTAS_PATH` (aviso si está vacía o dentro de `public/`) y `CORS_ALLOWED_ORIGINS` sin `*`.
+- **Cron**: como root, `setup.sh` instala `deploy/cron/plataforma` en `/etc/cron.d/plataforma` (permisos 644; sustituye la línea `APP=` por la ruta real del proyecto; si ya existía y es distinto guarda la anterior como `/etc/cron.d/plataforma.bak`, que cron ignora). La copia horaria del Día D queda **desactivada** (ver sección 10).
 - Sin `--db-root-defaults` se asume que la base y el usuario ya existen y que sus datos están en `.env`. En ese caso, antes de instalar, ejecute como administrador de MySQL `SET PERSIST log_bin_trust_function_creators = 1;`: MySQL 8 trae el binlog activo y, sin ese ajuste, el usuario de la aplicación no puede crear los triggers de auditoría (`ERROR 1419`). Con `--db-root-defaults` el script lo fija solo.
 - Requisitos previos del servidor: PHP 8.3 con `pdo_mysql`, `gd`, `mbstring`, `curl`, `xml`, `zip`, `intl` (y `exif`, recomendada), cliente y servidor MySQL 8 y `composer`. Instalación probada de punta a punta en un Ubuntu 24.04 limpio (instalación, reinstalación idempotente, login por API con token y backup).
 - Si no se da `DB_PASSWORD`, se genera una aleatoria que queda solo en `.env` (permisos 640, grupo `www-data`).
@@ -109,6 +112,18 @@ sudo bash scripts/setup.sh \
 - Las semillas (`database/seeds/`, en orden alfabético) traen los roles y permisos (01), los 33 departamentos (02) y los **1.122 municipios DANE** (03, fuente: DIVIPOLA del DANE; ver `database/seeds/data/README.md`). El importador DIVIPOL resuelve los municipios de la Registraduría por nombre contra ellos, así que no hay que cargarlos aparte. En una base que ya tiene tablas no se cargan solas: aplique `02_departamentos_dane.sql` y `03_municipios_dane.sql` con `mysql` (son idempotentes).
 - Carga `schema.sql` y las semillas si la base está vacía; si una carga anterior quedó a medias, un reintento la completa (repite `schema.sql`, que es idempotente, hasta que existe `schema_migrations`, y siembra roles/permisos, departamentos y municipios cuando esas tablas están vacías). Luego `scripts/migrar.php`. Las migraciones son idempotentes: repasar las que ya vienen dentro de `schema.sql` no tiene efecto y solo las deja registradas.
 - Para automatizar: `ADMIN_NOMBRE`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` (mínimo 12 caracteres), `ADMIN_DOCUMENTO` (opcional). Más tarde: `php scripts/crear-admin.php` (idempotente por correo; también sirve para restablecer la contraseña del administrador).
+
+**Configurar la IA de lectura del E-14 por consola (tras `setup.sh`).** `scripts/configurar-ia.php` hace lo mismo que Ajustes > IA, es idempotente por nombre de proveedor y no llama a la API de IA. La clave **nunca** va por argumento: se lee de la variable `IA_API_KEY` (o se pide en la terminal; sin terminal, solo con `--stdin`). Requiere `APP_KEY` en el `.env`.
+
+```bash
+IA_API_KEY='<SU-CLAVE-DE-API>' php scripts/configurar-ia.php \
+    --nombre=MiProveedor --base-url=https://api.proveedor.example.com \
+    --modelo=claude-sonnet-5-5 --respaldo-modelo=claude-opus-5-5 --activar
+# precios opcionales (USD por millón de tokens): --precio-entrada= --precio-salida= --precio-respaldo-entrada= --precio-respaldo-salida=
+php scripts/configurar-ia.php --listar      # id, nombre, modelo, activo, prioridad y solo los últimos 4 de la clave
+```
+
+`--respaldo-modelo` crea o actualiza un segundo proveedor `<nombre> (respaldo <MODELO>)` con la misma URL y clave y lo fija como respaldo con prioridad 1 (formato `anthropic`; los demás respaldos que hubiera pasan detrás). Si el proveedor ya existe y no se da clave, se conserva la guardada. El modelo por defecto es `claude-sonnet-5-5`. Luego pruebe la conexión desde Ajustes > IA y deje la lectura habilitada solo tras el banco de pruebas.
 
 Edite `/var/www/plataforma/.env` y complete lo propio de la campaña: proveedores (Twilio, SES, WhatsApp), `GOOGLE_MAPS_API_KEY`, y para la IA de E-14 `ANTHROPIC_API_KEY` (deje `ANTHROPIC_E14_HABILITADA=false` hasta pasar el banco de pruebas; ver `scripts/evaluar-e14.php`).
 
@@ -179,7 +194,7 @@ Ambas configuraciones (nginx vía `plataforma-seguridad.conf` y Apache vía `.ht
 
 `scripts/migrar.php` se conecta con el usuario de migración si `DB_MIGRATE_USERNAME` está definido (si no, usa las credenciales normales: instalaciones locales de un solo usuario) y, al terminar, reajusta los permisos del usuario de ejecución tabla por tabla (`scripts/sincronizar-permisos-bd.php` hace solo eso). Como MySQL no permite quitar un privilegio de una tabla concedido a nivel de base, los permisos se dan por tabla y por eso se repiten tras cada migración. Si el usuario de ejecución ya existía con permisos amplios (instalación anterior), el primer `migrar.php` se los retira. Verificación: con el usuario de ejecución, `DROP TRIGGER auditoria_no_update`, `DELETE FROM auditoria` y `UPDATE auditoria ...` deben dar `ERROR 1142`.
 
-Otras variables de seguridad: `TRUSTED_PROXIES` (IPs o rangos CIDR de nginx/balanceador; se recorre `X-Forwarded-For` de derecha a izquierda y se toma la primera IP que no sea de confianza) y `SES_SNS_TOPIC_ARN` (sin él el webhook de SES rechaza todo y no autoconfirma suscripciones).
+Otras variables de seguridad: `TRUSTED_PROXIES` (`setup.sh` la fija a `127.0.0.1,::1` si falta; IPs o rangos CIDR de nginx/balanceador; se recorre `X-Forwarded-For` de derecha a izquierda y se toma la primera IP que no sea de confianza) y `SES_SNS_TOPIC_ARN` (sin él el webhook de SES rechaza todo y no autoconfirma suscripciones).
 
 ## 8. Trabajadores de cola (systemd)
 
@@ -203,12 +218,13 @@ La instancia es el nombre de la cola; un sufijo `-N` permite varios trabajadores
 ## 9. Cron y rotación de logs
 
 ```bash
-cp deploy/cron/plataforma /etc/cron.d/plataforma && chmod 644 /etc/cron.d/plataforma
+# El cron ya lo instaló setup.sh (como root, sin --sin-cron). A mano:
+cp deploy/cron/plataforma /etc/cron.d/plataforma && chmod 644 /etc/cron.d/plataforma   # y ajuste la línea APP=
 cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
 logrotate -d /etc/logrotate.d/plataforma     # simulación
 ```
 
-El cron programa el backup diario (03:30) y la limpieza del contador de intentos (`storage/cache/throttle/`, más de 1 día). Los registros de `storage/logs/*.log` se conservan 30 días comprimidos.
+El cron programa el backup diario (03:30), la pasada de anomalías y la limpieza del contador de intentos (`storage/cache/throttle/`, más de 1 día); la copia horaria de la base del Día D viene comentada (sección 10). Los registros de `storage/logs/*.log` se conservan 30 días comprimidos.
 
 ## 10. Backups y restauración
 
@@ -221,12 +237,23 @@ Genera `BACKUP_DIR/AAAA-MM-DD_HHMMSS/` con `bd.sql.gz` (mysqldump `--single-tran
 | Variable | Por defecto | Uso |
 |---|---|---|
 | `BACKUP_DIR` | `/var/backups/plataforma` | destino local |
-| `RETENCION_DIAS` | `14` | días a conservar |
+| `RETENCION_DIAS` | `14` | días a conservar los backups completos |
+| `RETENCION_HORAS` | `48` | horas a conservar los backups de `--solo-bd` (solo la subcarpeta `horario/`) |
 | `ACTAS_PATH` | el de `.env` o `storage/uploads/actas` | fotos |
 | `RSYNC_DESTINO` | vacío | copia remota, p. ej. `backup@otro-servidor:/backups/campana1/` |
 | `RSYNC_SSH` | `ssh` | opciones, p. ej. `ssh -i /root/.ssh/backup_key` |
 
 Defina las variables en `/etc/cron.d/plataforma` (línea `BACKUP_DIR=...`) si no usa los valores por defecto. **Un backup que está solo en el mismo VPS no es un backup**: configure `RSYNC_DESTINO` hacia otra máquina o proveedor.
+
+**Copia horaria del Día D (`--solo-bd`).** `bash scripts/backup.sh --solo-bd` vuelca **solo la base de datos** (verificada con `gzip -t`), sin fotos ni `.env` (las fotos ya están en el diario y en `RSYNC_DESTINO`; comprimirlas cada hora llenaría el disco), en `BACKUP_DIR/horario/AAAA-MM-DD_HHMMSS/` y con retención propia (`RETENCION_HORAS`, 48 por defecto, aplicada solo a esa subcarpeta; la retención diaria no la toca). Usa su propio candado, así que no choca con el backup diario: si la copia horaria anterior sigue corriendo, la nueva se omite sin error. Para activarla o desactivarla en `/etc/cron.d/plataforma` (requiere root; idempotente):
+
+```bash
+bash scripts/respaldo-dia-d.sh estado        # código 0 si está activa, 3 si no
+bash scripts/respaldo-dia-d.sh activar       # la víspera del Día D
+bash scripts/respaldo-dia-d.sh desactivar    # al cerrar el escrutinio
+```
+
+**Recomendado: defina `RSYNC_DESTINO`** (línea `RSYNC_DESTINO=usuario@otro-servidor:/backups/campana1/` en `/etc/cron.d/plataforma`, encima de las tareas) para que cada copia horaria salga del VPS; sin ella el RPO de 1 hora solo protege contra errores lógicos, no contra la pérdida del servidor. Para restaurar desde una copia horaria: `bash scripts/restaurar.sh /var/backups/plataforma/horario/<carpeta> --solo-bd` (el `.env` y las fotos salen del backup diario más reciente). Prueba de escritorio: con `CRON_FILE=/ruta/de/prueba` el script opera sobre otro archivo sin pedir root.
 
 Restaurar (reemplaza la base actual; pide escribir el nombre de la base):
 
@@ -263,7 +290,7 @@ Tiempos medidos (base de 16 MB, 15,6 MB de fotos comprimidas; el tiempo de la ba
 
 **RTO** (tiempo hasta volver a operar): ~1 minuto con una base pequeña; **~10 minutos para una base nacional** (la carga del volcado domina) más el tiempo de desempaquetar las fotos (no medido a esa escala: ~104 KB por acta) y de aprovisionar un servidor si se perdió el anterior (típicamente 5 a 15 minutos con un VPS nuevo + `setup.sh`). Planifique 30 minutos como cifra honesta para un servidor perdido.
 
-**RPO** (datos que se pueden perder): lo fija la frecuencia del backup. Con el cron por defecto (una vez al día, 03:30) es **de hasta 24 horas**; **inaceptable el Día D**. Descomente en `/etc/cron.d/plataforma` la línea cada hora (`0 * * * * ... backup.sh`) desde la víspera hasta el cierre del escrutinio: RPO de hasta 1 hora. No hay *binary logs* ni réplica configurados, por lo que no hay recuperación a un punto exacto en el tiempo; si el Día D exige RPO de minutos, añada una réplica MySQL o `log_bin` (no probado). Un backup de fotos completo cada hora tiene el costo de disco indicado en la sección 1.
+**RPO** (datos que se pueden perder): lo fija la frecuencia del backup. Con el cron por defecto (una vez al día, 03:30) es **de hasta 24 horas**; **inaceptable el Día D**. Active la copia horaria de la base (`bash scripts/respaldo-dia-d.sh activar`, que descomenta la línea `0 * * * * ... backup.sh --solo-bd`) desde la víspera hasta el cierre del escrutinio y desactívela después (`desactivar`): RPO de hasta 1 hora. No hay *binary logs* ni réplica configurados, por lo que no hay recuperación a un punto exacto en el tiempo; si el Día D exige RPO de minutos, añada una réplica MySQL o `log_bin` (no probado). La copia horaria no incluye fotos (`--solo-bd`), así que su costo de disco es solo el de la base por 48 horas; las fotos viajan en el backup diario y en `RSYNC_DESTINO`.
 
 Defectos encontrados por el simulacro y corregidos:
 
@@ -334,6 +361,9 @@ Crea o borra `storage/mantenimiento.flag`. Mientras exista, `index.php` responde
 
 - [ ] Actualizar a la versión final (`actualizar.sh`) y **congelar** cambios hasta pasar el escrutinio
 - [ ] Backup completo y restauración probada en un servidor de prueba
+- [ ] `php scripts/verificar-env-produccion.php` sin `[ERROR]` (y sin avisos sin entender); `TRUSTED_PROXIES` fijada
+- [ ] `RSYNC_DESTINO` definido en `/etc/cron.d/plataforma` y una copia remota comprobada
+- [ ] Copia horaria activada la víspera: `bash scripts/respaldo-dia-d.sh activar` y `... estado` la muestra ACTIVA (desactivar al cerrar el escrutinio)
 - [ ] Banco de pruebas de la IA pasado (`scripts/evaluar-e14.php`) y `ANTHROPIC_E14_HABILITADA` decidido
 - [ ] Testigos con la PWA instalada, GPS y cámara probados, usuarios y mesas asignadas
 - [ ] Certificado vigente (`certbot certificates`; caduca en más de 30 días)

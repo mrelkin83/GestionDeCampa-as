@@ -67,7 +67,10 @@ jobs:
 
       - name: Revisar scripts de shell
         run: |
-          for f in scripts/*.sh deploy/bin/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh scripts/pruebas-docker/*.sh scripts/lib/*.sh deploy/bin/*.sh; do
+            [ -e "$f" ] || continue
+            bash -n "$f"
+          done
 
       - name: Revisar sintaxis y pruebas de JavaScript
         run: |

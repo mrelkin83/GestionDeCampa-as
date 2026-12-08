@@ -15,11 +15,21 @@
 #                              Con el, el script crea la base y el usuario con permisos minimos.
 #                              En Ubuntu como root puede usarse /etc/mysql/debian.cnf.
 #   --sin-admin                no crea el super_admin al final
+#   --trusted-proxies=LISTA    IPs o CIDR (coma) de los proxies de confianza (TRUSTED_PROXIES; por
+#                              defecto 127.0.0.1,::1: nginx/Apache corre en el mismo VPS). Sin esto,
+#                              toda IP llega como 127.0.0.1 y LOGIN_MAX_POR_IP afecta a todos juntos.
+#   --ses-sns-topic-arn=ARN    tema(s) SNS autorizados para el webhook de SES (SES_SNS_TOPIC_ARN;
+#                              opcional, formato arn:aws:sns:REGION:CUENTA:TEMA)
+#   --sin-cron                 no instala deploy/cron/plataforma en /etc/cron.d/plataforma
 #   --ayuda
 #
 # Variables de entorno equivalentes (para automatizar): APP_URL, DB_HOST, DB_PORT,
 # DB_DATABASE, DB_USERNAME, DB_PASSWORD, MYSQL_ROOT_DEFAULTS, ADMIN_NOMBRE,
-# ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_DOCUMENTO, FORZAR_ENV.
+# ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_DOCUMENTO, FORZAR_ENV, TRUSTED_PROXIES, SES_SNS_TOPIC_ARN.
+#
+# Si el .env ya existe, TRUSTED_PROXIES se fija solo cuando esta vacia o ausente (y
+# SES_SNS_TOPIC_ARN solo si se pasa por argumento y esta vacia); el resto del .env no se toca.
+# Al final se ejecuta scripts/verificar-env-produccion.php y se muestra su resultado.
 #
 # Si ya existe un .env con APP_ENV distinto de production o APP_DEBUG=true, el
 # script se detiene (un VPS de produccion no debe quedar en modo depuracion);
@@ -35,6 +45,9 @@ APP="$(pwd)"
 DEV=0
 FORZAR=0
 SIN_ADMIN=0
+SIN_CRON=0
+TRUSTED_PROXIES_ARG="${TRUSTED_PROXIES:-}"
+SES_SNS_TOPIC_ARN_ARG="${SES_SNS_TOPIC_ARN:-}"
 APP_URL="${APP_URL:-}"
 DB_HOST="${DB_HOST:-}"
 DB_PORT="${DB_PORT:-}"
@@ -53,16 +66,41 @@ for arg in "$@"; do
         --dev) DEV=1 ;;
         --forzar) FORZAR=1 ;;
         --sin-admin) SIN_ADMIN=1 ;;
+        --sin-cron) SIN_CRON=1 ;;
+        --trusted-proxies=*) TRUSTED_PROXIES_ARG="${arg#*=}" ;;
+        --ses-sns-topic-arn=*) SES_SNS_TOPIC_ARN_ARG="${arg#*=}" ;;
         --url=*) APP_URL="${arg#*=}" ;;
         --db-host=*) DB_HOST="${arg#*=}" ;;
         --db-port=*) DB_PORT="${arg#*=}" ;;
         --db-name=*) DB_DATABASE="${arg#*=}" ;;
         --db-user=*) DB_USERNAME="${arg#*=}" ;;
         --db-root-defaults=*) MYSQL_ROOT_DEFAULTS="${arg#*=}" ;;
-        --ayuda|-h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --ayuda|-h|--help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fallar "Opcion desconocida: ${arg} (use --ayuda)" ;;
     esac
 done
+
+# Validaciones de TRUSTED_PROXIES y SES_SNS_TOPIC_ARN: una sola definicion, la de
+# App\Support\VerificadorEnvProduccion (la misma que usa verificar-env-produccion.php).
+# Imprime el motivo (sin el valor) y devuelve 1 si no es valido.
+validar_con_php() {
+    command -v php >/dev/null || fallar "Falta PHP 8.2 o superior."
+    VALIDAR_METODO="$1" VALIDAR_VALOR="$2" php -r '
+        require "app/Core/Autoloader.php";
+        (new App\Core\Autoloader())->addNamespace("App", "app")->register();
+        $m = (string) getenv("VALIDAR_METODO");
+        $r = App\Support\VerificadorEnvProduccion::$m((string) getenv("VALIDAR_VALOR"));
+        if ($r !== null) { echo $r; exit(1); }
+    '
+}
+
+if [[ -n "${TRUSTED_PROXIES_ARG}" ]]; then
+    motivo="$(validar_con_php validarProxies "${TRUSTED_PROXIES_ARG}")"         || fallar "TRUSTED_PROXIES no es valida: ${motivo} (use IPs v4/v6 o CIDR separados por coma, sin espacios ni comillas)."
+fi
+if [[ -n "${SES_SNS_TOPIC_ARN_ARG}" ]]; then
+    motivo="$(validar_con_php validarArnSns "${SES_SNS_TOPIC_ARN_ARG}")"         || fallar "SES_SNS_TOPIC_ARN no es valido: ${motivo}."
+fi
+TRUSTED_PROXIES_FINAL="${TRUSTED_PROXIES_ARG:-127.0.0.1,::1}"
 
 INTERACTIVO=0
 [[ -t 0 && -t 1 ]] && INTERACTIVO=1
@@ -219,6 +257,28 @@ if [[ -z "$(leer_env APP_KEY)" ]]; then
     info "APP_KEY generada en .env. RESPALDELA (scripts/backup.sh incluye el .env): sin ella las claves cifradas se pierden."
 else
     info "APP_KEY ya definida: se conserva."
+fi
+
+# Proxies de confianza: nginx/Apache corre en el mismo VPS, asi que sin esto toda IP llega como
+# 127.0.0.1 y el limite de intentos de login (LOGIN_MAX_POR_IP) afecta a todos juntos. Solo se
+# fija si falta o esta vacia; un valor ya definido se respeta. En --dev (php -S, sin proxy) solo
+# se toca si se pidio con --trusted-proxies.
+if [[ "${DEV}" -eq 0 || -n "${TRUSTED_PROXIES_ARG}" ]]; then
+    if [[ -z "$(leer_env TRUSTED_PROXIES)" ]]; then
+        fijar_env TRUSTED_PROXIES "${TRUSTED_PROXIES_FINAL}"
+        info "TRUSTED_PROXIES fijada a ${TRUSTED_PROXIES_FINAL}."
+    else
+        info "TRUSTED_PROXIES ya definida: se conserva."
+        [[ -z "${TRUSTED_PROXIES_ARG}" || "$(leer_env TRUSTED_PROXIES)" == "${TRUSTED_PROXIES_ARG}" ]]             || aviso "TRUSTED_PROXIES del .env difiere del argumento; no se modifica (edite el .env o use --forzar)."
+    fi
+fi
+if [[ -n "${SES_SNS_TOPIC_ARN_ARG}" ]]; then
+    if [[ -z "$(leer_env SES_SNS_TOPIC_ARN)" ]]; then
+        fijar_env SES_SNS_TOPIC_ARN "${SES_SNS_TOPIC_ARN_ARG}"
+        info "SES_SNS_TOPIC_ARN fijado."
+    else
+        info "SES_SNS_TOPIC_ARN ya definido: se conserva."
+    fi
 fi
 
 # Permisos del .env: solo el propietario y el grupo del servidor web.
@@ -391,12 +451,60 @@ else
 fi
 
 # ---------------------------------------------------------------------
+# Cron (deploy/cron/plataforma -> /etc/cron.d/plataforma). Solo en produccion y como root. La ruta
+# de la aplicacion (linea APP=) se sustituye por la real. La copia horaria del Dia D queda DESACTIVADA
+# (se activa con scripts/respaldo-dia-d.sh); si el cron instalado ya la tenia activa, se conserva.
+CRON_DESTINO="${CRON_DESTINO:-/etc/cron.d/plataforma}"
+if [[ "${DEV}" -eq 0 ]]; then
+    paso "Tareas programadas (cron)"
+    if [[ "${SIN_CRON}" -eq 1 ]]; then
+        info "Omitido (--sin-cron)."
+    elif [[ "$(id -u)" -ne 0 && "${CRON_DESTINO}" == "/etc/cron.d/plataforma" ]]; then
+        aviso "no se ejecuto como root: instale el cron a mano  cp deploy/cron/plataforma /etc/cron.d/plataforma  (y ajuste APP=)."
+    elif [[ ! -f deploy/cron/plataforma ]]; then
+        aviso "no se encontro deploy/cron/plataforma."
+    else
+        CRON_NUEVO="$(mktemp)"
+        TMP_FILES+=("${CRON_NUEVO}")
+        RUTA_APP="${APP}" awk '/^APP=/ { print "APP=" ENVIRON["RUTA_APP"]; next } { print }' deploy/cron/plataforma > "${CRON_NUEVO}"
+        if [[ -f "${CRON_DESTINO}" ]] && grep -Eq '^0 \* \* \* \* root .*--solo-bd' "${CRON_DESTINO}"; then
+            CRON_FILE="${CRON_NUEVO}" bash scripts/respaldo-dia-d.sh activar >/dev/null
+            info "La copia horaria del Dia D estaba ACTIVA: se mantiene activa."
+        fi
+        if [[ -f "${CRON_DESTINO}" ]] && cmp -s "${CRON_NUEVO}" "${CRON_DESTINO}"; then
+            info "${CRON_DESTINO} ya esta al dia."
+        else
+            if [[ -f "${CRON_DESTINO}" ]]; then
+                cp -p "${CRON_DESTINO}" "${CRON_DESTINO}.bak"
+                info "Copia del cron anterior en ${CRON_DESTINO}.bak (cron ignora archivos con punto; puede borrarla)."
+            fi
+            install -m 644 -o root -g root "${CRON_NUEVO}" "${CRON_DESTINO}" 2>/dev/null                 || { cp "${CRON_NUEVO}" "${CRON_DESTINO}" && chmod 644 "${CRON_DESTINO}"; }
+            info "Cron instalado en ${CRON_DESTINO} (APP=${APP})."
+        fi
+        info "Respaldo diario 03:30 activo. La copia horaria de la base queda desactivada: el Dia D ejecute"
+        info "    bash scripts/respaldo-dia-d.sh activar     (y 'desactivar' al terminar el escrutinio)"
+    fi
+fi
+
+# ---------------------------------------------------------------------
 if [[ "${SIN_ADMIN}" -eq 0 && "${HAY_MYSQL}" -eq 1 ]]; then
     paso "Usuario administrador (super_admin)"
     if [[ "${INTERACTIVO}" -eq 1 || ( -n "${ADMIN_EMAIL:-}" && -n "${ADMIN_PASSWORD:-}" ) ]]; then
         php scripts/crear-admin.php
     else
         info "Sin terminal ni ADMIN_EMAIL/ADMIN_PASSWORD: ejecute despues  php scripts/crear-admin.php"
+    fi
+fi
+
+# ---------------------------------------------------------------------
+if [[ "${DEV}" -eq 0 ]]; then
+    paso "Verificacion del .env de produccion"
+    set +e
+    php scripts/verificar-env-produccion.php
+    VERIF_CODIGO=$?
+    set -e
+    if [[ "${VERIF_CODIGO}" -ne 0 ]]; then
+        printf '\n!!! ERROR: el .env NO esta listo para produccion (ver [ERROR] arriba). Corrijalo y vuelva a ejecutar:\n!!!        php scripts/verificar-env-produccion.php\n' >&2
     fi
 fi
 
@@ -421,7 +529,8 @@ Siguientes pasos (guia completa: docs/DESPLIEGUE-VPS.md):
   3. HTTPS:        certbot certonly --webroot -w /var/www/certbot -d SU.DOMINIO
   4. Trabajadores: cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
                    systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad plataforma-worker@anomalias plataforma-worker@ia-1
-  5. Cron:         cp deploy/cron/plataforma /etc/cron.d/plataforma
+  5. Cron:         instalado por este script en /etc/cron.d/plataforma (salvo --sin-cron o sin root).
+                   Dia D: bash scripts/respaldo-dia-d.sh activar   (copia horaria de la BD; 'desactivar' al final)
   6. Logrotate:    cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
   7. Backups:      bash scripts/backup.sh   (compruebe una restauracion de prueba)
   8. Verifique:    curl -fsS ${APP_URL:-https://SU.DOMINIO}/api/health

@@ -156,6 +156,27 @@ final class Env
         };
     }
 
+    /**
+     * Lee un archivo .env con el mismo analizador, SIN cargarlo en el entorno de la aplicacion,
+     * y devuelve las variables tal cual (cadenas, sin conversion de true/false). Lo usan las
+     * herramientas que auditan un .env (scripts/verificar-env-produccion.php).
+     *
+     * @return array<string, string>
+     */
+    public static function leerArchivo(string $path): array
+    {
+        $guardadas = self::$vars;
+        self::$vars = [];
+
+        try {
+            self::read($path);
+
+            return self::$vars;
+        } finally {
+            self::$vars = $guardadas;
+        }
+    }
+
     public static function isLoaded(): bool
     {
         return self::$loaded;

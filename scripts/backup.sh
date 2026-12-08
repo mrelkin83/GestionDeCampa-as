@@ -2,11 +2,13 @@
 #
 # Copia de seguridad: base de datos (mysqldump) + fotos de actas (tar).
 #
-#   bash scripts/backup.sh
+#   bash scripts/backup.sh             # completo: base de datos + fotos + .env (diario)
+#   bash scripts/backup.sh --solo-bd   # solo la base de datos, en BACKUP_DIR/horario/ (Dia D, cada hora)
 #
 # Configuracion por variables de entorno (todas opcionales):
 #   BACKUP_DIR       destino local            (por defecto /var/backups/plataforma)
 #   RETENCION_DIAS   dias que se conservan    (por defecto 14)
+#   RETENCION_HORAS  horas que se conservan los respaldos de --solo-bd (por defecto 48)
 #   ACTAS_PATH       directorio de fotos      (por defecto el de .env, o storage/uploads/actas)
 #   RSYNC_DESTINO    copia remota opcional, p. ej. usuario@servidor:/backups/campana1/
 #   RSYNC_SSH        opciones de ssh para rsync, p. ej. "ssh -i /root/.ssh/backup_key -p 2222"
@@ -21,8 +23,23 @@
 # VPS (RSYNC_DESTINO) use un destino de confianza y con acceso restringido.
 #
 # Salida: BACKUP_DIR/AAAA-MM-DD_HHMMSS/{bd.sql.gz,actas.tar.gz,env.respaldo,COMPLETO}
+#
+# --solo-bd: solo el volcado de la base (verificado con gzip -t), sin fotos ni .env: las fotos ya
+# quedan en el respaldo diario y en RSYNC_DESTINO, y comprimirlas cada hora llenaria el disco. Sale en
+# BACKUP_DIR/horario/AAAA-MM-DD_HHMMSS/{bd.sql.gz,COMPLETO} con su propia retencion (RETENCION_HORAS) y
+# su propio candado, asi que nunca choca con el respaldo diario. Se activa el Dia D con
+# scripts/respaldo-dia-d.sh. Si se define RSYNC_DESTINO, tambien se sincroniza BACKUP_DIR completo.
 set -euo pipefail
 umask 077
+
+SOLO_BD=0
+for arg in "$@"; do
+    case "${arg}" in
+        --solo-bd) SOLO_BD=1 ;;
+        --ayuda|-h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Opcion desconocida: ${arg} (use --ayuda)" >&2; exit 1 ;;
+    esac
+done
 
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${APP}/.env"
@@ -61,6 +78,8 @@ fi
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/plataforma}"
 RETENCION_DIAS="${RETENCION_DIAS:-14}"
 [[ "${RETENCION_DIAS}" =~ ^[0-9]+$ && "${RETENCION_DIAS}" -ge 1 ]] || fallar "RETENCION_DIAS debe ser un entero >= 1."
+RETENCION_HORAS="${RETENCION_HORAS:-48}"
+[[ "${RETENCION_HORAS}" =~ ^[0-9]+$ && "${RETENCION_HORAS}" -ge 1 ]] || fallar "RETENCION_HORAS debe ser un entero >= 1."
 
 ACTAS="${ACTAS_PATH:-$(leer_env ACTAS_PATH)}"
 ACTAS="${ACTAS:-storage/uploads/actas}"
@@ -69,17 +88,33 @@ ACTAS="${ACTAS:-storage/uploads/actas}"
 mkdir -p "${BACKUP_DIR}"
 chmod 700 "${BACKUP_DIR}"
 
-# Evita dos backups simultaneos.
-exec 9>"${BACKUP_DIR}/.backup.lock"
-if command -v flock >/dev/null; then
-    flock -n 9 || fallar "Ya hay un backup en curso."
+# Evita dos backups simultaneos del mismo tipo. El horario (--solo-bd) usa otro candado: el diario
+# no lo bloquea. Si el horario anterior sigue corriendo, este se omite sin error (llegara el siguiente).
+if [[ "${SOLO_BD}" -eq 1 ]]; then
+    mkdir -p "${BACKUP_DIR}/horario"
+    chmod 700 "${BACKUP_DIR}/horario"
+    exec 9>"${BACKUP_DIR}/.backup-horario.lock"
+    if command -v flock >/dev/null; then
+        flock -n 9 || { log "Ya hay un backup horario en curso: se omite esta ejecucion."; exit 0; }
+    else
+        log "Aviso: flock no esta disponible; no se evita la ejecucion simultanea."
+    fi
 else
-    log "Aviso: flock no esta disponible; no se evita la ejecucion simultanea."
+    exec 9>"${BACKUP_DIR}/.backup.lock"
+    if command -v flock >/dev/null; then
+        flock -n 9 || fallar "Ya hay un backup en curso."
+    else
+        log "Aviso: flock no esta disponible; no se evita la ejecucion simultanea."
+    fi
 fi
 
 # Archivo de credenciales temporal (600), borrado siempre al salir.
 CNF="$(mktemp)"
-DESTINO="${BACKUP_DIR}/$(date '+%F_%H%M%S')"
+if [[ "${SOLO_BD}" -eq 1 ]]; then
+    DESTINO="${BACKUP_DIR}/horario/$(date '+%F_%H%M%S')"
+else
+    DESTINO="${BACKUP_DIR}/$(date '+%F_%H%M%S')"
+fi
 limpiar() {
     rm -f "${CNF}"
     # Si el backup quedo a medias, no se deja un directorio incompleto.
@@ -109,11 +144,15 @@ mysqldump --defaults-extra-file="${CNF}" \
     "${DB_NAME}" | gzip -9 > "${DESTINO}/bd.sql.gz"
 gzip -t "${DESTINO}/bd.sql.gz" || fallar "El volcado quedo corrupto."
 
-log "Copiando .env (incluye APP_KEY)"
-cp "${ENV_FILE}" "${DESTINO}/env.respaldo"
-chmod 600 "${DESTINO}/env.respaldo"
+if [[ "${SOLO_BD}" -eq 0 ]]; then
+    log "Copiando .env (incluye APP_KEY)"
+    cp "${ENV_FILE}" "${DESTINO}/env.respaldo"
+    chmod 600 "${DESTINO}/env.respaldo"
+fi
 
-if [[ -d "${ACTAS}" ]]; then
+if [[ "${SOLO_BD}" -eq 1 ]]; then
+    log "Modo --solo-bd: se omiten las fotos de actas y el .env (estan en el respaldo diario)."
+elif [[ -d "${ACTAS}" ]]; then
     log "Comprimiendo fotos de actas de ${ACTAS}"
     tar -czf "${DESTINO}/actas.tar.gz" -C "$(dirname "${ACTAS}")" "$(basename "${ACTAS}")"
 else
@@ -123,15 +162,21 @@ fi
 {
     echo "fecha=$(date '+%F %T')"
     echo "base=${DB_NAME}"
-    echo "actas=${ACTAS}"
+    if [[ "${SOLO_BD}" -eq 1 ]]; then echo "modo=solo-bd"; else echo "actas=${ACTAS}"; fi
     echo "version=$(git -C "${APP}" rev-parse --short HEAD 2>/dev/null || echo desconocida)"
 } > "${DESTINO}/COMPLETO"
 
 log "Backup listo en ${DESTINO} ($(du -sh "${DESTINO}" | cut -f1))"
 
-# Retencion: elimina backups con mas de N dias.
-find "${BACKUP_DIR}" -mindepth 1 -maxdepth 1 -type d -mtime "+${RETENCION_DIAS}" -exec rm -rf {} +
-log "Retencion aplicada: ${RETENCION_DIAS} dias"
+# Retencion. Diario: backups con mas de N dias (sin tocar la carpeta horario/, que tiene la suya).
+# Horario: solo dentro de horario/, con mas de N horas.
+if [[ "${SOLO_BD}" -eq 1 ]]; then
+    find "${BACKUP_DIR}/horario" -mindepth 1 -maxdepth 1 -type d -mmin "+$((RETENCION_HORAS * 60))" -exec rm -rf {} +
+    log "Retencion horaria aplicada: ${RETENCION_HORAS} horas"
+else
+    find "${BACKUP_DIR}" -mindepth 1 -maxdepth 1 -type d ! -name horario -mtime "+${RETENCION_DIAS}" -exec rm -rf {} +
+    log "Retencion aplicada: ${RETENCION_DIAS} dias"
+fi
 
 # Copia remota opcional.
 if [[ -n "${RSYNC_DESTINO:-}" ]]; then

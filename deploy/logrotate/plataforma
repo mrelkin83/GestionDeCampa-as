@@ -17,7 +17,7 @@
     create 0640 www-data www-data
 }
 
-/var/log/plataforma-backup.log /var/log/php8.3-fpm-plataforma.log /var/log/php8.3-fpm-plataforma-slow.log {
+/var/log/plataforma-backup.log /var/log/plataforma-backup-horario.log /var/log/php8.3-fpm-plataforma.log /var/log/php8.3-fpm-plataforma-slow.log {
     weekly
     rotate 8
     compress

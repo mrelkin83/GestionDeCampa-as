@@ -44,6 +44,8 @@ $suites = [
     'Testigos: gestion, cobertura y llegada' => __DIR__ . '/TestigosTest.php',
     'Seguridad: autorizacion por permiso en todas las rutas' => __DIR__ . '/AutorizacionRutasTest.php',
     'Seguridad: SSE, SNS, IP, version, imagenes, formulas, CSP' => __DIR__ . '/SeguridadComplementariaTest.php',
+    'Despliegue: verificador del .env de produccion' => __DIR__ . '/VerificadorEnvProduccionTest.php',
+    'Despliegue: configurar-ia.php (proveedor y respaldo)' => __DIR__ . '/ConfigurarIaCliTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 
