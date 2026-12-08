@@ -49,6 +49,15 @@ $menu = [
         ['titulo' => 'Anomalías', 'href' => '/dia-d/anomalias', 'permiso' => 'diad.tablero.view'],
         ['titulo' => 'Conciliación', 'href' => '/dia-d/conciliacion', 'permiso' => 'diad.tablero.view'],
     ]],
+    // Logistica del dia D (movilizacion): cada opcion se ve solo con su permiso; sin ninguna, el grupo se oculta.
+    ['titulo' => 'Logística', 'icono' => 'bandera', 'href' => '/logistica/movilizacion', 'ocultarSinHijos' => true, 'hijos' => [
+        ['titulo' => 'Movilización', 'href' => '/logistica/movilizacion', 'permiso' => 'movilizacion.view'],
+        ['titulo' => 'Marcar votantes', 'href' => '/logistica/movilizacion/marcar', 'permiso' => 'movilizacion.marcar'],
+        ['titulo' => 'Rutas', 'href' => '/logistica/rutas', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Vehículos', 'href' => '/logistica/vehiculos', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Conductores', 'href' => '/logistica/conductores', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Puntos de encuentro', 'href' => '/logistica/puntos-encuentro', 'permiso' => 'logistica.view'],
+    ]],
     // Testigos (Fase C): el menu y cada opcion solo se ven con su permiso.
     ['titulo' => 'Testigos', 'icono' => 'usuarios', 'href' => '/gestion/testigos', 'permiso' => 'testigos.view', 'hijos' => [
         ['titulo' => 'Listado', 'href' => '/gestion/testigos'],
@@ -79,6 +88,12 @@ foreach ($menu as $i => $item) {
         ));
     }
 }
+
+// Un grupo marcado 'ocultarSinHijos' desaparece si el usuario no puede ver ninguna de sus opciones.
+$menu = array_values(array_filter(
+    $menu,
+    static fn (array $item): bool => empty($item['ocultarSinHijos']) || ($item['hijos'] ?? []) !== []
+));
 
 /** Un destino esta activo si la ruta coincide o cuelga de el. */
 $activo = static function (string $href) use ($ruta): bool {

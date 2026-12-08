@@ -14,6 +14,8 @@ use App\Models\Contacto;
 use App\Models\Municipio;
 use App\Models\Votante;
 use App\Services\ConsentimientoService;
+use App\Services\Logistica\MovilizacionService;
+use App\Services\Logistica\PuntoEncuentroService;
 
 /**
  * CRM de votantes en la interfaz web.
@@ -140,6 +142,7 @@ final class VotanteWebController extends WebController
         return $this->vista($request, 'pages/votantes/detalle', [
             'titulo' => (string) $votante->getAttribute('nombre_completo'),
             'votante' => $votante,
+            'participacion' => $this->participacion($request, $votante),
             'contactos' => $votante->contactos()
                 ->orderBy('contactos.created_at', 'desc')
                 ->orderBy('contactos.id', 'desc')
@@ -161,6 +164,7 @@ final class VotanteWebController extends WebController
             'votante' => $votante,
             'municipios' => $this->municipios(),
             'intenciones' => self::INTENCIONES,
+            'transporte' => $this->datosTransporte($request, $votante),
         ]);
     }
 
@@ -200,6 +204,23 @@ final class VotanteWebController extends WebController
         }
 
         $votante->update($datos);
+
+        // Logistica del dia D: solo si el formulario trajo la seccion de transporte y el usuario puede marcar.
+        if ($request->has('_transporte_form') && $this->puedeMarcar($request)) {
+            try {
+                (new MovilizacionService())->actualizarTransporte(
+                    (int) $votante->getAttribute('campana_id'),
+                    (int) $votante->getKey(),
+                    $request->has('necesita_transporte'),
+                    $request->filled('punto_encuentro_id') ? $request->integer('punto_encuentro_id') : null,
+                    $request->user()?->getKey() === null ? null : (int) $request->user()->getKey()
+                );
+            } catch (ValidationException $e) {
+                Session::recordarFormulario($request->except(['_token', 'password']), $e->errors());
+
+                return $this->conError('/votantes/' . $id . '/editar', implode(' ', array_merge(...array_values($e->errors()))));
+            }
+        }
 
         return $this->conExito('/votantes/' . $id, 'Votante actualizado.');
     }
@@ -286,6 +307,59 @@ final class VotanteWebController extends WebController
 
             return null;
         }
+    }
+
+    private function puedeMarcar(Request $request): bool
+    {
+        $usuario = $request->user();
+
+        return $usuario !== null && ($usuario->hasRole('super_admin') || $usuario->hasPermission('movilizacion.marcar'));
+    }
+
+    /**
+     * Participacion y transporte del dia D para la ficha (solo lectura). Null si el usuario no puede ver
+     * la movilizacion.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function participacion(Request $request, Votante $votante): ?array
+    {
+        $usuario = $request->user();
+
+        if ($usuario === null || !($usuario->hasRole('super_admin') || $usuario->hasPermission('movilizacion.view') || $usuario->hasPermission('movilizacion.marcar'))) {
+            return null;
+        }
+
+        $campanaId = (int) $votante->getAttribute('campana_id');
+        $marca = (int) $votante->getAttribute('ya_voto') === 1
+            ? (new MovilizacionService())->ultimaMarca($campanaId, (int) $votante->getKey())
+            : null;
+
+        return [
+            'ya_voto' => (int) $votante->getAttribute('ya_voto') === 1,
+            'fecha' => $marca['fecha'] ?? null,
+            'por' => $marca['nombre'] ?? '',
+            'necesita_transporte' => (int) $votante->getAttribute('necesita_transporte') === 1,
+        ];
+    }
+
+    /**
+     * Datos de la seccion de transporte del formulario de edicion.
+     *
+     * @return array{puedeEditar: bool, puntos: list<array{valor: string, texto: string}>}
+     */
+    private function datosTransporte(Request $request, Votante $votante): array
+    {
+        $campanaId = (int) $votante->getAttribute('campana_id');
+        $actual = $votante->getAttribute('punto_encuentro_id');
+
+        return [
+            'puedeEditar' => $this->puedeMarcar($request),
+            'puntos' => array_map(
+                static fn (\App\Core\Model $p): array => ['valor' => (string) $p->getKey(), 'texto' => (string) $p->getAttribute('nombre')],
+                (new PuntoEncuentroService())->opciones($campanaId, $actual === null ? null : (int) $actual)
+            ),
+        ];
     }
 
     /** @return list<array{valor: string, texto: string}> */

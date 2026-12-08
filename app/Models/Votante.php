@@ -72,6 +72,9 @@ final class Votante extends Model
         'verificado_por_id',
         'fecha_verificacion',
         'datos_adicionales',
+        // Logistica (movilizacion): solo el transporte es editable aqui; ya_voto se marca con MovilizacionService.
+        'necesita_transporte',
+        'punto_encuentro_id',
     ];
 
     protected static array $casts = [
@@ -96,6 +99,9 @@ final class Votante extends Model
         'es_verificado' => 'boolean',
         'fecha_verificacion' => 'datetime',
         'datos_adicionales' => 'array',
+        'ya_voto' => 'boolean',
+        'ya_voto_at' => 'datetime',
+        'necesita_transporte' => 'boolean',
     ];
 
     protected static array $appends = [

@@ -31,6 +31,11 @@ use App\Controllers\Web\FinanzasWebController;
 use App\Controllers\Web\GestionTestigosWebController;
 use App\Controllers\Web\NovedadesWebController;
 use App\Controllers\Web\ImportacionDivipolWebController;
+use App\Controllers\Web\ConductorWebController;
+use App\Controllers\Web\MovilizacionWebController;
+use App\Controllers\Web\PuntoEncuentroWebController;
+use App\Controllers\Web\RutaTransporteWebController;
+use App\Controllers\Web\VehiculoWebController;
 use App\Controllers\Web\RevisionActaWebController;
 use App\Controllers\Web\SegmentoWebController;
 use App\Controllers\Web\TestigoWebController;
@@ -350,6 +355,72 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
         ->middleware('permission:gastos.create');
     $router->post('/gastos/{id}/resolver', [FinanzasWebController::class, 'resolverGasto'])
         ->middleware('permission:gastos.edit');
+
+    // Logistica del dia D (entrega 1: movilizacion). Leer = logistica.view; escribir = logistica.manage.
+    // Las rutas fijas (nuevo, nueva) van antes de las que llevan {id}.
+    foreach ([
+        'vehiculos' => VehiculoWebController::class,
+        'conductores' => ConductorWebController::class,
+        'puntos-encuentro' => PuntoEncuentroWebController::class,
+    ] as $segmento => $controlador) {
+        $router->get('/logistica/' . $segmento, [$controlador, 'index'])
+            ->middleware('permission:logistica.view');
+        $router->get('/logistica/' . $segmento . '/nuevo', [$controlador, 'crear'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/' . $segmento, [$controlador, 'guardar'])
+            ->middleware('permission:logistica.manage');
+        $router->get('/logistica/' . $segmento . '/{id}/editar', [$controlador, 'editar'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/' . $segmento . '/{id}', [$controlador, 'actualizar'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/' . $segmento . '/{id}/estado', [$controlador, 'estado'])
+            ->middleware('permission:logistica.manage');
+    }
+
+    $router->get('/logistica/rutas', [RutaTransporteWebController::class, 'index'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/rutas/nueva', [RutaTransporteWebController::class, 'crear'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas', [RutaTransporteWebController::class, 'guardar'])
+        ->middleware('permission:logistica.manage');
+    $router->get('/logistica/rutas/{id}', [RutaTransporteWebController::class, 'ver'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/rutas/{id}/hoja', [RutaTransporteWebController::class, 'hoja'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/rutas/{id}/editar', [RutaTransporteWebController::class, 'editar'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}', [RutaTransporteWebController::class, 'actualizar'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}/estado', [RutaTransporteWebController::class, 'estado'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}/paradas', [RutaTransporteWebController::class, 'agregarParada'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}/paradas/{paradaId}/mover', [RutaTransporteWebController::class, 'moverParada'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}/paradas/{paradaId}/quitar', [RutaTransporteWebController::class, 'quitarParada'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}/viajes', [RutaTransporteWebController::class, 'registrarViaje'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/rutas/{id}/viajes/{viajeId}/llegada', [RutaTransporteWebController::class, 'registrarLlegada'])
+        ->middleware('permission:logistica.manage');
+
+    // Movilizacion: tablero (movilizacion.view) y marcador (movilizacion.marcar). Registra participacion, no el voto.
+    $router->get('/logistica/movilizacion', [MovilizacionWebController::class, 'tablero'])
+        ->middleware('permission:movilizacion.view');
+    $router->get('/logistica/movilizacion/datos', [MovilizacionWebController::class, 'datos'])
+        ->middleware('permission:movilizacion.view');
+    $router->get('/logistica/movilizacion/pendientes.csv', [MovilizacionWebController::class, 'pendientesCsv'])
+        ->middleware('permission:movilizacion.view');
+    $router->get('/logistica/movilizacion/marcar', [MovilizacionWebController::class, 'marcar'])
+        ->middleware('permission:movilizacion.marcar');
+    $router->get('/logistica/movilizacion/lista', [MovilizacionWebController::class, 'lista'])
+        ->middleware('permission:movilizacion.marcar');
+    $router->post('/logistica/movilizacion/votantes/{id}/voto', [MovilizacionWebController::class, 'votar'])
+        ->middleware('permission:movilizacion.marcar');
+    $router->post('/logistica/movilizacion/votantes/{id}/transporte', [MovilizacionWebController::class, 'transporte'])
+        ->middleware('permission:movilizacion.marcar');
+    $router->post('/logistica/movilizacion/importar', [MovilizacionWebController::class, 'importar'])
+        ->middleware('permission:movilizacion.marcar');
 
     // Analitica y reportes
     $router->get('/analytics', [AnalyticsWebController::class, 'panel'])

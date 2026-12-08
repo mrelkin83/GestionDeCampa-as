@@ -52,6 +52,8 @@ $suites = [
     'Calidad de fotos de novedades (incidencias y reclamaciones)' => __DIR__ . '/NovedadCalidadFotoTest.php',
     'Tablero del Dia D: corporaciones, listas, reparto, sala y territorio (Fase T)' => __DIR__ . '/TableroTest.php',
     'Curules reales de Arauca: configurar-curules.php' => __DIR__ . '/ConfigurarCurulesTest.php',
+    'Logistica: catalogos, rutas, permisos, migracion' => __DIR__ . '/LogisticaTest.php',
+    'Movilizacion del Dia D: marcas, resumen, privacidad, rendimiento' => __DIR__ . '/MovilizacionTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 

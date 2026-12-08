@@ -163,6 +163,32 @@ $opcionesMedio = array_map(static fn (string $m): array => [
         </div>
     </section>
 
+    <?php if ($editando && isset($transporte)): ?>
+        <section class="rounded-lg border border-gray-200 bg-white p-5">
+            <h2 class="mb-1 text-sm font-semibold text-gray-900">Transporte el dia de las elecciones</h2>
+            <p class="mb-4 text-xs text-gray-500">
+                Es un servicio logistico: no depende de por quien piense votar la persona. Solo se registra si necesita que la lleven.
+            </p>
+            <input type="hidden" name="_transporte_form" value="1">
+            <?php $necesita = isset($old['_transporte_form']) ? isset($old['necesita_transporte']) : (int) $votante->getAttribute('necesita_transporte') === 1; ?>
+            <div class="grid gap-4 sm:grid-cols-2">
+                <label class="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="checkbox" name="necesita_transporte" value="1" <?= $necesita ? 'checked' : '' ?>
+                           <?= $transporte['puedeEditar'] ? '' : 'disabled' ?>
+                           class="mt-0.5 h-4 w-4 rounded border-gray-300 text-primary-600">
+                    Necesita transporte para ir a votar
+                </label>
+                <?= $this->include('components/campo', [
+                    'nombre' => 'punto_encuentro_id', 'etiqueta' => 'Punto de encuentro', 'tipo' => 'select',
+                    'vacio' => 'Sin definir', 'opciones' => $transporte['puntos'],
+                    'old' => $old, 'errores' => $errores, 'valor' => $votante->getAttribute('punto_encuentro_id') ?? '',
+                    'deshabilitado' => !$transporte['puedeEditar'],
+                    'ayuda' => $transporte['puedeEditar'] ? null : 'Tu rol no puede modificar el transporte.',
+                ]) ?>
+            </div>
+        </section>
+    <?php endif; ?>
+
     <div class="flex items-center gap-3">
         <button type="submit" class="rounded-lg bg-primary-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-primary-700">
             <?= $editando ? 'Guardar cambios' : 'Registrar votante' ?>

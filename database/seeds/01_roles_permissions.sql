@@ -20,19 +20,19 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
- '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*"]', 1, NOW(), NOW()),
 
 ('operador_call_center', 'Operador Call Center',
  'Registro de contactos y actualizacion de votantes',
- '["crm.view","crm.edit","comunicacion.view"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","comunicacion.view","movilizacion.view","movilizacion.marcar"]', 1, NOW(), NOW()),
 
 ('analista', 'Analista',
  'Solo visualizacion de datos y reportes',
- '["*.view","reportes.*","diad.tablero.view","diad.incidencias.view","diad.reclamaciones.view"]', 1, NOW(), NOW()),
+ '["*.view","reportes.*","diad.tablero.view","diad.incidencias.view","diad.reclamaciones.view","logistica.view","movilizacion.view"]', 1, NOW(), NOW()),
 
 ('testigo', 'Testigo Electoral',
  'Acceso solo a la aplicacion de Dia D para reportar actas',
@@ -80,5 +80,10 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 ('testigos', 'manage', 'testigos', 'testigos.manage', 'Registrar, importar, editar y asignar testigos', NOW(), NOW()),
 -- Auditoria
 ('auditoria', 'view', 'auditoria', 'auditoria.view', 'Consultar la auditoria de acciones sensibles', NOW(), NOW()),
+-- Logistica y movilizacion del dia D
+('logistica', 'view', 'logistica', 'logistica.view', 'Ver vehiculos, conductores, puntos de encuentro y rutas de transporte', NOW(), NOW()),
+('logistica', 'manage', 'logistica', 'logistica.manage', 'Gestionar vehiculos, conductores, puntos de encuentro, rutas y viajes', NOW(), NOW()),
+('movilizacion', 'view', 'movilizacion', 'movilizacion.view', 'Ver el tablero de movilizacion del dia D', NOW(), NOW()),
+('movilizacion', 'marcar', 'movilizacion', 'movilizacion.marcar', 'Marcar quien ya voto y quien necesita transporte', NOW(), NOW()),
 -- Ajustes
 ('ajustes', 'ia', 'ia', 'ajustes.ia', 'Configurar el proveedor de IA, su clave y el modelo de lectura del E-14', NOW(), NOW());

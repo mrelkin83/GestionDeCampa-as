@@ -11,6 +11,8 @@
 module.exports = {
   content: [
     './views/**/*.php',
+    './app/Controllers/Web/Logistica*.php',
+    './app/Controllers/Web/*LogisticaWebController.php',
     './assets/js/**/*.js',
   ],
   theme: {

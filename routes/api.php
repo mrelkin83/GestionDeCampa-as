@@ -25,6 +25,11 @@ use App\Controllers\Api\DonacionController;
 use App\Controllers\Api\DonanteController;
 use App\Controllers\Api\EventoController;
 use App\Controllers\Api\GastoController;
+use App\Controllers\Api\ConductorController;
+use App\Controllers\Api\MovilizacionController;
+use App\Controllers\Api\PuntoEncuentroController;
+use App\Controllers\Api\RutaTransporteController;
+use App\Controllers\Api\VehiculoController;
 use App\Controllers\Api\MunicipioController;
 use App\Controllers\Api\NovedadController;
 use App\Controllers\Api\PrecountController;
@@ -310,6 +315,64 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->post('/gastos/{id}/reportar-cne', [GastoController::class, 'reportarCNE'])
             ->middleware('permission:gastos.edit')
             ->middleware('role:admin_campana,super_admin');
+        /*
+        |--------------------------------------------------------------
+        | Logistica del dia D (entrega 1: movilizacion)
+        |--------------------------------------------------------------
+        | Leer = logistica.view; escribir = logistica.manage. El tablero y las marcas de "ya voto" van con
+        | movilizacion.view / movilizacion.marcar. Todo se limita a la campana (otra campana = 404).
+        */
+        foreach ([
+            'vehiculos' => VehiculoController::class,
+            'conductores' => ConductorController::class,
+            'puntos-encuentro' => PuntoEncuentroController::class,
+        ] as $segmento => $controlador) {
+            $router->get('/logistica/' . $segmento, [$controlador, 'index'])
+                ->middleware('permission:logistica.view');
+            $router->post('/logistica/' . $segmento, [$controlador, 'store'])
+                ->middleware('permission:logistica.manage');
+            $router->get('/logistica/' . $segmento . '/{id}', [$controlador, 'show'])
+                ->middleware('permission:logistica.view');
+            $router->put('/logistica/' . $segmento . '/{id}', [$controlador, 'update'])
+                ->middleware('permission:logistica.manage');
+            $router->delete('/logistica/' . $segmento . '/{id}', [$controlador, 'destroy'])
+                ->middleware('permission:logistica.manage');
+            $router->post('/logistica/' . $segmento . '/{id}/activar', [$controlador, 'activar'])
+                ->middleware('permission:logistica.manage');
+        }
+
+        $router->get('/logistica/rutas', [RutaTransporteController::class, 'index'])
+            ->middleware('permission:logistica.view');
+        $router->post('/logistica/rutas', [RutaTransporteController::class, 'store'])
+            ->middleware('permission:logistica.manage');
+        $router->get('/logistica/rutas/{id}', [RutaTransporteController::class, 'show'])
+            ->middleware('permission:logistica.view');
+        $router->put('/logistica/rutas/{id}', [RutaTransporteController::class, 'update'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/rutas/{id}/estado', [RutaTransporteController::class, 'estado'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/rutas/{id}/paradas', [RutaTransporteController::class, 'agregarParada'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/rutas/{id}/paradas/{paradaId}/mover', [RutaTransporteController::class, 'moverParada'])
+            ->middleware('permission:logistica.manage');
+        $router->delete('/logistica/rutas/{id}/paradas/{paradaId}', [RutaTransporteController::class, 'quitarParada'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/rutas/{id}/viajes', [RutaTransporteController::class, 'registrarViaje'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/rutas/{id}/viajes/{viajeId}/llegada', [RutaTransporteController::class, 'registrarLlegada'])
+            ->middleware('permission:logistica.manage');
+
+        $router->get('/movilizacion/resumen', [MovilizacionController::class, 'resumen'])
+            ->middleware('permission:movilizacion.view');
+        $router->get('/movilizacion/votantes', [MovilizacionController::class, 'votantes'])
+            ->middleware('permission:movilizacion.view');
+        $router->get('/movilizacion/pendientes.csv', [MovilizacionController::class, 'pendientesCsv'])
+            ->middleware('permission:movilizacion.view');
+        $router->post('/movilizacion/votantes/{id}/voto', [MovilizacionController::class, 'marcar'])
+            ->middleware('permission:movilizacion.marcar');
+        $router->post('/movilizacion/votantes/{id}/transporte', [MovilizacionController::class, 'transporte'])
+            ->middleware('permission:movilizacion.marcar');
+
         /*
         |--------------------------------------------------------------
         | Comunicacion - Plantillas

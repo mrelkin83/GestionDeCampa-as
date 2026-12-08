@@ -30,6 +30,15 @@ $datos = [
             . ($votante->getAttribute('consentimiento_revocado_fecha') ? ' (revocada)' : ''),
     'Datos sensibles' => (int) $votante->getAttribute('consentimiento_sensibles') === 1 ? 'Autorizados' : 'Sin autorizacion',
 ];
+
+// Movilizacion del dia D (solo para quien tiene permiso): participacion, nunca por quien voto.
+if (!empty($participacion)) {
+    $datos['Participacion (dia D)'] = $participacion['ya_voto']
+        ? 'Ya voto' . ($participacion['fecha'] ? ' el ' . substr((string) $participacion['fecha'], 8, 2) . '/' . substr((string) $participacion['fecha'], 5, 2) . '/' . substr((string) $participacion['fecha'], 0, 4) . ' ' . substr((string) $participacion['fecha'], 11, 5) : '')
+            . ($participacion['por'] !== '' ? ', marcado por ' . $participacion['por'] : '')
+        : 'Aun no se ha marcado que haya votado';
+    $datos['Necesita transporte'] = $participacion['necesita_transporte'] ? 'Si' : 'No';
+}
 ?>
 <?= $this->include('components/encabezado', [
     'titulo' => (string) $votante->getAttribute('nombre_completo'),
