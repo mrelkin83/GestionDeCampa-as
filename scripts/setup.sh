@@ -133,9 +133,12 @@ command -v php >/dev/null || fallar "Falta PHP 8.2 o superior."
 php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' || fallar "Se necesita PHP 8.2 o superior (hay $(php -r 'echo PHP_VERSION;'))."
 info "PHP $(php -r 'echo PHP_VERSION;')"
 
+# php -m va a una variable: con "php -m | grep -q" y pipefail, grep cierra la tuberia al primer
+# acierto, php muere por SIGPIPE y la comprobacion fallaba al azar (visto en el simulacro de recuperacion).
+MODULOS_PHP="$(php -m)"
 FALTAN=()
 for ext in pdo_mysql mbstring json curl gd; do
-    php -m | grep -qix "${ext}" || FALTAN+=("${ext}")
+    grep -qix "${ext}" <<<"${MODULOS_PHP}" || FALTAN+=("${ext}")
 done
 if [[ "${#FALTAN[@]}" -gt 0 ]]; then
     if [[ "${DEV}" -eq 1 ]]; then
@@ -144,7 +147,7 @@ if [[ "${#FALTAN[@]}" -gt 0 ]]; then
         fallar "Faltan extensiones de PHP: ${FALTAN[*]}  (Ubuntu: apt install php8.3-mysql php8.3-mbstring php8.3-curl php8.3-gd php8.3-xml php8.3-zip)"
     fi
 fi
-php -m | grep -qix exif || aviso "falta la extension 'exif' (recomendada: corrige la orientacion de las fotos de actas; apt install php8.3-exif / php-common)."
+grep -qix exif <<<"${MODULOS_PHP}" || aviso "falta la extension 'exif' (recomendada: corrige la orientacion de las fotos de actas; apt install php8.3-exif / php-common)."
 
 HAY_MYSQL=1
 command -v mysql >/dev/null || HAY_MYSQL=0
@@ -232,6 +235,25 @@ DB_USERNAME="$(leer_env DB_USERNAME)"
 DB_PASSWORD="$(leer_env DB_PASSWORD)"
 [[ -n "${DB_DATABASE}" && -n "${DB_USERNAME}" ]] || fallar "DB_DATABASE o DB_USERNAME estan vacios en .env."
 
+# Dos usuarios MySQL (solo con --db-root-defaults, es decir, produccion):
+#  - DB_USERNAME ejecuta la app: SELECT/INSERT/UPDATE/DELETE/EXECUTE por tabla, sin DDL ni
+#    TRIGGER (no puede DROP TRIGGER sobre la auditoria) y solo SELECT/INSERT sobre `auditoria`.
+#  - DB_MIGRATE_USERNAME (<app>_migra) tiene DDL y lo usan solo setup.sh, migrar.php, backup.sh
+#    y restaurar.sh. Sin --db-root-defaults (desarrollo / base ya creada) se usa un solo usuario.
+DB_MIGRATE_USERNAME="$(leer_env DB_MIGRATE_USERNAME)"
+DB_MIGRATE_PASSWORD="$(leer_env DB_MIGRATE_PASSWORD)"
+if [[ -n "${MYSQL_ROOT_DEFAULTS}" && "${DEV}" -eq 0 ]]; then
+    [[ -n "${DB_MIGRATE_USERNAME}" ]] || DB_MIGRATE_USERNAME="${DB_USERNAME}_migra"
+    [[ -n "${DB_MIGRATE_PASSWORD}" ]] || { DB_MIGRATE_PASSWORD="$(aleatorio)"; info "Contrasena del usuario de migracion generada (queda solo en .env)."; }
+    [[ "${DB_MIGRATE_USERNAME}" =~ ^[A-Za-z0-9_]+$ && "${#DB_MIGRATE_USERNAME}" -le 32 ]] || fallar "DB_MIGRATE_USERNAME solo admite letras, numeros y guion bajo (maximo 32)."
+    case "${DB_MIGRATE_PASSWORD}" in
+        *\"*|*\'*|*\\*|*\$*|*\`*|*$'\n'*) fallar "DB_MIGRATE_PASSWORD no puede contener comillas, barra invertida, \$ ni saltos de linea." ;;
+    esac
+    [[ "${DB_MIGRATE_USERNAME}" != "${DB_USERNAME}" ]] || fallar "DB_MIGRATE_USERNAME debe ser distinto de DB_USERNAME."
+    fijar_env DB_MIGRATE_USERNAME "${DB_MIGRATE_USERNAME}"
+    fijar_env DB_MIGRATE_PASSWORD "\"${DB_MIGRATE_PASSWORD}\""
+fi
+
 # ---------------------------------------------------------------------
 paso "Dependencias de PHP"
 if [[ "${HAY_COMPOSER}" -eq 1 ]]; then
@@ -263,9 +285,17 @@ else
 CREATE DATABASE IF NOT EXISTS \`${DB_DATABASE}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USERNAME}'@'${HOST_USUARIO}' IDENTIFIED BY '${DB_PASSWORD}';
 ALTER USER '${DB_USERNAME}'@'${HOST_USUARIO}' IDENTIFIED BY '${DB_PASSWORD}';
+-- Usuario de MIGRACION: DDL, triggers y GRANT OPTION (para reajustar los permisos del usuario
+-- de ejecucion tras cada migracion). Solo lo usan setup.sh, migrar.php, backup.sh y restaurar.sh.
+CREATE USER IF NOT EXISTS '${DB_MIGRATE_USERNAME}'@'${HOST_USUARIO}' IDENTIFIED BY '${DB_MIGRATE_PASSWORD}';
+ALTER USER '${DB_MIGRATE_USERNAME}'@'${HOST_USUARIO}' IDENTIFIED BY '${DB_MIGRATE_PASSWORD}';
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES, LOCK TABLES,
       CREATE ROUTINE, ALTER ROUTINE, EXECUTE, TRIGGER, EVENT, SHOW VIEW, CREATE VIEW
-      ON \`${DB_DATABASE}\`.* TO '${DB_USERNAME}'@'${HOST_USUARIO}';
+      ON \`${DB_DATABASE}\`.* TO '${DB_MIGRATE_USERNAME}'@'${HOST_USUARIO}' WITH GRANT OPTION;
+-- Usuario de EJECUCION: sin DDL ni TRIGGER. Aqui solo EXECUTE; scripts/migrar.php retira cualquier
+-- concesion amplia anterior (instalaciones previas) y aplica los permisos por tabla
+-- (SELECT/INSERT/UPDATE/DELETE, y solo SELECT/INSERT en auditoria) al terminar de migrar.
+GRANT EXECUTE ON \`${DB_DATABASE}\`.* TO '${DB_USERNAME}'@'${HOST_USUARIO}';
 FLUSH PRIVILEGES;
 -- MySQL 8 trae el binlog activo: sin esto un usuario sin SUPER no puede crear
 -- los triggers de auditoria (ERROR 1419) ni en schema.sql ni en migraciones.
@@ -282,6 +312,13 @@ SQL
     CNF_APP="$(crear_cnf "${DB_HOST}" "${DB_PORT}" "${DB_USERNAME}" "${DB_PASSWORD}")"
     mysql --defaults-extra-file="${CNF_APP}" "${DB_DATABASE}" -e "SELECT 1" >/dev/null 2>&1 \
         || fallar "No se pudo conectar a MySQL con las credenciales de .env (${DB_USERNAME}@${DB_HOST}:${DB_PORT}/${DB_DATABASE})."
+
+    # Con dos usuarios, el esquema y las semillas se cargan con el de migracion (DDL).
+    if [[ -n "${DB_MIGRATE_USERNAME}" ]]; then
+        CNF_APP="$(crear_cnf "${DB_HOST}" "${DB_PORT}" "${DB_MIGRATE_USERNAME}" "${DB_MIGRATE_PASSWORD}")"
+        mysql --defaults-extra-file="${CNF_APP}" "${DB_DATABASE}" -e "SELECT 1" >/dev/null 2>&1 \
+            || fallar "No se pudo conectar a MySQL con el usuario de migracion (${DB_MIGRATE_USERNAME}@${DB_HOST}:${DB_PORT}/${DB_DATABASE})."
+    fi
 
     consulta() { mysql --defaults-extra-file="${CNF_APP}" -N -B "${DB_DATABASE}" -e "$1" 2>/dev/null || echo 0; }
     sql_archivo() { mysql --defaults-extra-file="${CNF_APP}" --default-character-set=utf8mb4 "${DB_DATABASE}" < "$1"; }
@@ -380,10 +417,10 @@ Instalacion terminada en ${APP}
 
 Siguientes pasos (guia completa: docs/DESPLIEGUE-VPS.md):
   1. Servidor web: nginx  (deploy/nginx/plataforma.conf)  o  Apache (deploy/apache/plataforma.conf)
-  2. PHP-FPM:      deploy/php-fpm/plataforma.conf y deploy/php-fpm/opcache.ini
+  2. PHP-FPM:      deploy/php-fpm/plataforma.conf, deploy/php-fpm/plataforma-sse.conf (pool del stream SSE) y deploy/php-fpm/opcache.ini
   3. HTTPS:        certbot certonly --webroot -w /var/www/certbot -d SU.DOMINIO
   4. Trabajadores: cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
-                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad plataforma-worker@ia-1
+                   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad plataforma-worker@anomalias plataforma-worker@ia-1
   5. Cron:         cp deploy/cron/plataforma /etc/cron.d/plataforma
   6. Logrotate:    cp deploy/logrotate/plataforma /etc/logrotate.d/plataforma
   7. Backups:      bash scripts/backup.sh   (compruebe una restauracion de prueba)

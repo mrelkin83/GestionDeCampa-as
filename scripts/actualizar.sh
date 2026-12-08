@@ -88,7 +88,7 @@ php scripts/migrar.php
 log "6/7 Reiniciando servicios"
 if command -v systemctl >/dev/null 2>&1; then
     # Trabajadores de cola: se reinician para que carguen el codigo nuevo.
-    if systemctl list-units --all --plain --no-legend 'plataforma-worker@*' | grep -q .; then
+    if [[ -n "$(systemctl list-units --all --plain --no-legend 'plataforma-worker@*')" ]]; then
         ${SUDO} systemctl restart 'plataforma-worker@*'
         log "    trabajadores reiniciados"
     else

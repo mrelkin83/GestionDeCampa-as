@@ -172,22 +172,31 @@ final class AgregadosService
         };
 
         // Con cargo, solo cuentan las mesas a las que el cargo aplica: la Alcaldia
-        // de Arauca no tiene mesas pendientes en Saravena.
-        $mesaIds = $this->mesasDelAmbito($ambito, $ambitoId, $cargoId);
-        $total = count($mesaIds);
+        // de Arauca no tiene mesas pendientes en Saravena. Se cuenta en SQL con JOIN:
+        // materializar los ids de las mesas del ambito (16.000 en un departamento
+        // grande) y pasarlos en un IN costaba 150-450 ms por consulta a escala nacional.
+        [$donde, $bindings] = $this->condicionAmbito($ambito, $ambitoId, $cargoId);
+        $total = 0;
         $reportadas = 0;
 
-        if ($cargoId !== null && $mesaIds !== []) {
-            $marcadores = implode(', ', array_fill(0, count($mesaIds), '?'));
-            $estados = implode(', ', array_fill(0, 3, '?'));
+        if ($donde !== null) {
+            $total = (int) (Database::connection()->selectOne(
+                'SELECT COUNT(*) AS total' . self::DESDE_MESAS . ' WHERE ' . $donde,
+                $bindings
+            )['total'] ?? 0);
 
-            $fila = Database::connection()->selectOne(
-                'SELECT COUNT(*) AS total FROM `mesa_cargo_status`'
-                . " WHERE `mesa_id` IN ({$marcadores}) AND `cargo_id` = ? AND `estado` IN ({$estados})",
-                [...$mesaIds, $cargoId, 'REPORTADA', 'OBSERVADA', 'VALIDADA']
-            );
+            if ($cargoId !== null && $total > 0) {
+                $estados = implode(', ', array_fill(0, 3, '?'));
 
-            $reportadas = (int) ($fila['total'] ?? 0);
+                $reportadas = (int) (Database::connection()->selectOne(
+                    'SELECT COUNT(*) AS total FROM `mesa_cargo_status` s'
+                    . ' INNER JOIN `mesas` m ON m.`id` = s.`mesa_id`'
+                    . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+                    . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
+                    . " WHERE s.`cargo_id` = ? AND s.`estado` IN ({$estados}) AND " . $donde,
+                    [$cargoId, 'REPORTADA', 'OBSERVADA', 'VALIDADA', ...$bindings]
+                )['total'] ?? 0);
+            }
         }
 
         return [
@@ -196,6 +205,70 @@ final class AgregadosService
             'mesas_reportadas' => $reportadas,
             'porcentaje_avance' => $total > 0 ? round(($reportadas / $total) * 100, 2) : 0.0,
         ];
+    }
+
+    /** Mesas con su puesto y municipio, para filtrar por territorio sin listas de ids. */
+    private const DESDE_MESAS = ' FROM `mesas` m INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+        . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`';
+
+    /**
+     * Condicion SQL (sobre los alias m, p y mu) que acota las mesas a un ambito y, si se da
+     * cargo, a su territorio. Sirve para filtrar con un JOIN o una subconsulta en vez de
+     * enlazar miles de ids de mesa. Devuelve [null, []] si el ambito no existe.
+     *
+     * @return array{0: string|null, 1: list<int>}
+     */
+    public function condicionAmbito(string $ambito, int $ambitoId, ?int $cargoId = null): array
+    {
+        $condicion = match ($ambito) {
+            'MESA' => 'm.`id` = ?',
+            'PUESTO' => 'p.`id` = ?',
+            'MUNICIPIO' => 'mu.`id` = ?',
+            'DEPARTAMENTO' => 'mu.`departamento_id` = ?',
+            default => null,
+        };
+
+        if ($condicion === null) {
+            return [null, []];
+        }
+
+        $bindings = [$ambitoId];
+
+        if ($cargoId !== null) {
+            $cargo = Database::connection()->selectOne(
+                'SELECT `departamento_id`, `municipio_id` FROM `election_positions` WHERE `id` = ?',
+                [$cargoId]
+            );
+
+            if ($cargo !== null && $cargo['municipio_id'] !== null) {
+                $condicion .= ' AND p.`municipio_id` = ?';
+                $bindings[] = (int) $cargo['municipio_id'];
+            }
+
+            if ($cargo !== null && $cargo['departamento_id'] !== null) {
+                $condicion .= ' AND mu.`departamento_id` = ?';
+                $bindings[] = (int) $cargo['departamento_id'];
+            }
+        }
+
+        return [$condicion, $bindings];
+    }
+
+    /**
+     * Subconsulta de ids de mesa de un ambito (para `columna IN (subconsulta)`), sin enlazar
+     * miles de ids. Con ambito desconocido devuelve una subconsulta vacia.
+     *
+     * @return array{0: string, 1: list<int>}
+     */
+    public function subconsultaMesas(string $ambito, int $ambitoId, ?int $cargoId = null): array
+    {
+        [$donde, $bindings] = $this->condicionAmbito($ambito, $ambitoId, $cargoId);
+
+        if ($donde === null) {
+            return ['SELECT m.`id`' . self::DESDE_MESAS . ' WHERE 1 = 0', []];
+        }
+
+        return ['SELECT m.`id`' . self::DESDE_MESAS . ' WHERE ' . $donde, $bindings];
     }
 
     /**
@@ -299,23 +372,13 @@ final class AgregadosService
 
     private function recalcularAmbito(string $ambito, int $ambitoId, int $cargoId): void
     {
-        $mesaIds = $this->mesasDelAmbito($ambito, $ambitoId);
+        $db = Database::connection();
+        $ahora = Dates::nowString();
+        [$totales, $suma] = $this->sumasDelAmbito($ambito, $ambitoId, $cargoId);
 
-        if ($mesaIds === []) {
+        if ($totales === null) {
             return;
         }
-
-        $marcadores = implode(', ', array_fill(0, count($mesaIds), '?'));
-
-        $totales = Database::connection()->select(
-            'SELECT v.`candidate_id`, SUM(v.`votos`) AS votos'
-            . ' FROM `precount_votes` v'
-            . ' INNER JOIN `precount_records` r ON r.`id` = v.`precount_record_id`'
-            . ' WHERE r.`estado` = ? AND r.`election_position_id` = ?'
-            . " AND r.`polling_table_id` IN ({$marcadores})"
-            . ' GROUP BY v.`candidate_id`',
-            [PrecountRecord::ESTADO_VALIDADA, $cargoId, ...$mesaIds]
-        );
 
         $totalAmbito = 0;
 
@@ -323,77 +386,172 @@ final class AgregadosService
             $totalAmbito += (int) $fila['votos'];
         }
 
-        $ahora = Dates::nowString();
-        $candidatosConVotos = [];
+        if ($totales !== []) {
+            // Orden de candidato fijo: dos validaciones simultaneas toman los bloqueos de las
+            // filas del mismo ambito en el mismo orden y no se interbloquean.
+            $marcadores = implode(', ', array_fill(0, count($totales), '(?, ?, ?, ?, ?, ?, ?)'));
+            $valores = [];
 
-        foreach ($totales as $fila) {
-            $candidatoId = (int) $fila['candidate_id'];
-            $votos = (int) $fila['votos'];
-            $candidatosConVotos[] = $candidatoId;
-
-            $porcentaje = $totalAmbito > 0 ? round(($votos / $totalAmbito) * 100, 2) : 0;
-
-            $existente = PrecountAggregate::where('precount_aggregates.scope_type', '=', $ambito)
-                ->where('precount_aggregates.scope_id', '=', $ambitoId)
-                ->where('precount_aggregates.election_position_id', '=', $cargoId)
-                ->where('precount_aggregates.candidate_id', '=', $candidatoId)
-                ->first();
-
-            if ($existente instanceof PrecountAggregate) {
-                $existente->update([
-                    'votos' => $votos,
-                    'porcentaje' => $porcentaje,
-                    'updated_at' => $ahora,
-                ]);
-
-                continue;
+            foreach ($totales as $fila) {
+                $votos = (int) $fila['votos'];
+                array_push(
+                    $valores,
+                    $ambito,
+                    $ambitoId,
+                    $cargoId,
+                    (int) $fila['candidate_id'],
+                    $votos,
+                    $totalAmbito > 0 ? round(($votos / $totalAmbito) * 100, 2) : 0,
+                    $ahora
+                );
             }
 
-            PrecountAggregate::create([
-                'scope_type' => $ambito,
-                'scope_id' => $ambitoId,
-                'election_position_id' => $cargoId,
-                'candidate_id' => $candidatoId,
-                'votos' => $votos,
-                'porcentaje' => $porcentaje,
-                'updated_at' => $ahora,
-            ]);
+            $db->affectingStatement(
+                'INSERT INTO `precount_aggregates`'
+                . ' (`scope_type`, `scope_id`, `election_position_id`, `candidate_id`, `votos`, `porcentaje`, `updated_at`)'
+                . " VALUES {$marcadores}"
+                . ' ON DUPLICATE KEY UPDATE `votos` = VALUES(`votos`), `porcentaje` = VALUES(`porcentaje`),'
+                . ' `updated_at` = VALUES(`updated_at`)',
+                $valores
+            );
         }
 
-        $this->recalcularTotales($ambito, $ambitoId, $cargoId, $mesaIds, $ahora);
+        $this->recalcularTotales($ambito, $ambitoId, $cargoId, $suma, $ahora);
 
         // Candidatos que se quedaron sin votos en el ambito: su fila ya no
         // representa nada y falsearia el total.
-        $sobrantes = PrecountAggregate::where('precount_aggregates.scope_type', '=', $ambito)
-            ->where('precount_aggregates.scope_id', '=', $ambitoId)
-            ->where('precount_aggregates.election_position_id', '=', $cargoId);
+        $candidatos = array_map(static fn (array $f): int => (int) $f['candidate_id'], $totales);
+        $sql = 'DELETE FROM `precount_aggregates` WHERE `scope_type` = ? AND `scope_id` = ? AND `election_position_id` = ?';
+        $bindings = [$ambito, $ambitoId, $cargoId];
 
-        if ($candidatosConVotos !== []) {
-            $sobrantes->whereNotIn('precount_aggregates.candidate_id', $candidatosConVotos);
+        if ($candidatos !== []) {
+            $sql .= ' AND `candidate_id` NOT IN (' . implode(', ', array_fill(0, count($candidatos), '?')) . ')';
+            $bindings = [...$bindings, ...$candidatos];
         }
 
-        $sobrantes->delete();
+        $db->affectingStatement($sql, $bindings);
+    }
+
+    /**
+     * Votos por candidato y totales del ambito. MESA y PUESTO se calculan de las actas VALIDADA
+     * (pocas filas); MUNICIPIO y DEPARTAMENTO se suman de las filas ya calculadas del nivel de
+     * abajo (puestos del municipio, municipios del departamento): recorrer las 8.000 actas y
+     * 65.000 votos de un departamento grande tardaba ~0,5 s por validacion. Es consistente porque
+     * las validaciones del mismo cargo y departamento se serializan con bloquear().
+     *
+     * @return array{0: list<array<string, mixed>>|null, 1: array<string, mixed>} [votos por candidato, totales]
+     */
+    private function sumasDelAmbito(string $ambito, int $ambitoId, int $cargoId): array
+    {
+        $db = Database::connection();
+
+        if ($ambito === 'MUNICIPIO' || $ambito === 'DEPARTAMENTO') {
+            [$hijo, $tabla, $col] = $ambito === 'MUNICIPIO'
+                ? ['PUESTO', 'puestos_votacion', 'municipio_id']
+                : ['MUNICIPIO', 'municipios', 'departamento_id'];
+
+            $votos = $db->select(
+                'SELECT a.`candidate_id`, SUM(a.`votos`) AS votos FROM `precount_aggregates` a'
+                . " INNER JOIN `{$tabla}` t ON t.`id` = a.`scope_id`"
+                . " WHERE a.`scope_type` = ? AND a.`election_position_id` = ? AND t.`{$col}` = ?"
+                . ' GROUP BY a.`candidate_id` ORDER BY a.`candidate_id`',
+                [$hijo, $cargoId, $ambitoId]
+            );
+            $suma = $db->selectOne(
+                'SELECT COALESCE(SUM(a.`actas`), 0) AS actas, COALESCE(SUM(a.`total_sufragantes`), 0) AS sufragantes,'
+                . ' COALESCE(SUM(a.`votos_blanco`), 0) AS blanco, COALESCE(SUM(a.`votos_nulos`), 0) AS nulos,'
+                . ' COALESCE(SUM(a.`votos_no_marcados`), 0) AS no_marcados FROM `precount_aggregate_totales` a'
+                . " INNER JOIN `{$tabla}` t ON t.`id` = a.`scope_id`"
+                . " WHERE a.`scope_type` = ? AND a.`election_position_id` = ? AND t.`{$col}` = ?",
+                [$hijo, $cargoId, $ambitoId]
+            ) ?? [];
+
+            return [$votos, $suma];
+        }
+
+        [$donde, $bind] = $this->condicionAmbito($ambito, $ambitoId);
+
+        if ($donde === null) {
+            return [null, []];
+        }
+
+        $votos = $db->select(
+            'SELECT v.`candidate_id`, SUM(v.`votos`) AS votos'
+            . ' FROM `precount_records` r'
+            . ' INNER JOIN `precount_votes` v ON v.`precount_record_id` = r.`id`'
+            . ' INNER JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
+            . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+            . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
+            . ' WHERE r.`estado` = ? AND r.`election_position_id` = ? AND ' . $donde
+            . ' GROUP BY v.`candidate_id` ORDER BY v.`candidate_id`',
+            [PrecountRecord::ESTADO_VALIDADA, $cargoId, ...$bind]
+        );
+        $suma = $db->selectOne(
+            'SELECT COUNT(*) AS actas, COALESCE(SUM(r.`total_sufragantes`), 0) AS sufragantes,'
+            . ' COALESCE(SUM(r.`votos_blanco`), 0) AS blanco, COALESCE(SUM(r.`votos_nulos`), 0) AS nulos,'
+            . ' COALESCE(SUM(r.`votos_no_marcados`), 0) AS no_marcados'
+            . ' FROM `precount_records` r'
+            . ' INNER JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
+            . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+            . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
+            . ' WHERE r.`estado` = ? AND r.`election_position_id` = ? AND ' . $donde,
+            [PrecountRecord::ESTADO_VALIDADA, $cargoId, ...$bind]
+        ) ?? [];
+
+        return [$votos, $suma];
+    }
+
+    /**
+     * Candado de aplicacion que serializa las validaciones del mismo cargo y departamento. Sin el,
+     * dos validaciones simultaneas se interbloqueaban sobre las filas del agregado departamental
+     * (prueba de carga: 65 % de errores 500 con 20 a la vez) y, aun sin error, la segunda
+     * sobrescribia el total con una suma que no incluia el acta de la primera (instantanea de
+     * REPEATABLE READ). Hay que tomarlo ANTES de abrir la transaccion de la validacion, para que
+     * esta lea lo ya confirmado por la anterior.
+     *
+     * @return string|null nombre del candado tomado, o null si no se obtuvo en 30 s (se sigue sin el)
+     */
+    public function bloquear(PrecountRecord $record): ?string
+    {
+        $jerarquia = $this->jerarquia((int) $record->getAttribute('polling_table_id'));
+
+        if ($jerarquia === null) {
+            return null;
+        }
+
+        $nombre = 'agregados:' . (int) $record->getAttribute('election_position_id') . ':' . $jerarquia['DEPARTAMENTO'];
+
+        try {
+            $fila = Database::connection()->selectOne('SELECT GET_LOCK(?, 30) AS ok', [$nombre]);
+
+            return (int) ($fila['ok'] ?? 0) === 1 ? $nombre : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    public function liberar(?string $nombre): void
+    {
+        if ($nombre === null) {
+            return;
+        }
+
+        try {
+            Database::connection()->selectOne('SELECT RELEASE_LOCK(?) AS ok', [$nombre]);
+        } catch (\Throwable) {
+            // Se libera solo al cerrar la conexion.
+        }
     }
 
     /**
      * Totales del ambito (sufragantes, blanco, nulos, no marcados) de las
      * actas validadas. Sin actas validadas la fila se borra.
      *
-     * @param list<int> $mesaIds
+     * @param array<string, mixed> $suma
      */
-    private function recalcularTotales(string $ambito, int $ambitoId, int $cargoId, array $mesaIds, string $ahora): void
+    private function recalcularTotales(string $ambito, int $ambitoId, int $cargoId, array $suma, string $ahora): void
     {
-        $marcadores = implode(', ', array_fill(0, count($mesaIds), '?'));
         $db = Database::connection();
-
-        $suma = $db->selectOne(
-            'SELECT COUNT(*) AS actas, COALESCE(SUM(`total_sufragantes`), 0) AS sufragantes,'
-            . ' COALESCE(SUM(`votos_blanco`), 0) AS blanco, COALESCE(SUM(`votos_nulos`), 0) AS nulos,'
-            . ' COALESCE(SUM(`votos_no_marcados`), 0) AS no_marcados'
-            . ' FROM `precount_records`'
-            . " WHERE `estado` = ? AND `election_position_id` = ? AND `polling_table_id` IN ({$marcadores})",
-            [PrecountRecord::ESTADO_VALIDADA, $cargoId, ...$mesaIds]
-        ) ?? [];
 
         if ((int) ($suma['actas'] ?? 0) === 0) {
             $db->affectingStatement(

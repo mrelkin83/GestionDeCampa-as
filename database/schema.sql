@@ -1204,6 +1204,8 @@ CREATE TABLE IF NOT EXISTS `precount_records` (
     KEY `idx_records_election_mesa_estado` (`election_position_id`, `polling_table_id`, `estado`),
     KEY `idx_records_estado_created` (`estado`, `created_at`),
     KEY `idx_records_cargo_estado` (`election_position_id`, `estado`),
+    KEY `idx_records_created` (`created_at`),
+    KEY `idx_records_cargo_created` (`election_position_id`, `created_at`),
     CONSTRAINT `precount_records_election_position_id_foreign`
         FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE RESTRICT
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
@@ -1277,7 +1279,8 @@ CREATE TABLE IF NOT EXISTS `precount_validations` (
         'EVIDENCIA_ALTERADA', 'DISCREPANCIA_IA_DUDOSA',
         'QR_NO_DETECTADO', 'QR_INVALIDO', 'QR_DUPLICADO_OTRA_MESA', 'QR_CAMBIA_EN_MESA',
         'FOTO_DUPLICADA', 'FOTO_EDITADA', 'FOTO_FUERA_DE_JORNADA', 'CAPTURA_LEJOS_DEL_PUESTO',
-        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA'
+        'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA',
+        'PARTICIPACION_IMPOSIBLE', 'RESULTADOS_CLONADOS', 'DIFERENCIA_FUENTES'
     ) NOT NULL,
     `severidad` ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL DEFAULT 'WARNING',
     `mensaje` TEXT NOT NULL,
@@ -1303,7 +1306,11 @@ CREATE TABLE IF NOT EXISTS `precount_lecturas_ia` (
     `precount_evidence_id` BIGINT UNSIGNED NOT NULL,
     `precount_record_id` BIGINT UNSIGNED NOT NULL,
     `modelo` VARCHAR(60) NOT NULL,
-    `estado` ENUM('pendiente', 'completada', 'fallida', 'rechazada') NOT NULL DEFAULT 'pendiente',
+    `proveedor_id` BIGINT UNSIGNED NULL COMMENT 'Proveedor que produjo la lectura (NULL = .env)',
+    `proveedor_nombre` VARCHAR(100) NULL,
+    `modelo_usado` VARCHAR(150) NULL COMMENT 'Modelo que respondio',
+    `conmutada` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 si la leyo un proveedor de respaldo',
+    `estado` ENUM('pendiente', 'completada', 'fallida', 'rechazada', 'omitida_politica') NOT NULL DEFAULT 'pendiente',
     `resultado` JSON NULL COMMENT 'Salida estructurada completa del modelo',
     `coincide` TINYINT(1) NULL COMMENT 'Digitado == IA',
     `diferencias` JSON NULL COMMENT '[{campo, candidate_id, digitado, ia}]',
@@ -1311,8 +1318,11 @@ CREATE TABLE IF NOT EXISTS `precount_lecturas_ia` (
     `tokens_entrada` INT NULL,
     `tokens_salida` INT NULL,
     `costo_usd` DECIMAL(10, 5) NULL,
+    `costo_desconocido` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 si no habia precio configurado: costo_usd es una estimacion conservadora',
     `duracion_ms` INT NULL,
     `error` TEXT NULL,
+    `razon_omision` VARCHAR(255) NULL COMMENT 'Por que la politica de lectura no la leyo',
+    `trazabilidad` JSON NULL COMMENT 'Intentos por proveedor: [{proveedor, modelo, resultado, http}]',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
@@ -1327,8 +1337,6 @@ CREATE TABLE IF NOT EXISTS `precount_lecturas_ia` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Autenticidad del E-14 (Fase G5): QR, huella perceptual, EXIF y lugar de captura por foto.
-CREATE TABLE IF NOT EXISTS se pueden repetir.
-
 ALTER TABLE `precount_validations` MODIFY `tipo` ENUM(
     'SUMA_INVALIDA', 'VOTOS_SUPERAN_SUFRAGANTES', 'ACTA_ILEGIBLE',
     'MESA_DUPLICADA', 'VERSION_DUPLICADA',
@@ -1336,7 +1344,8 @@ ALTER TABLE `precount_validations` MODIFY `tipo` ENUM(
     'EVIDENCIA_ALTERADA', 'DISCREPANCIA_IA_DUDOSA',
     'QR_NO_DETECTADO', 'QR_INVALIDO', 'QR_DUPLICADO_OTRA_MESA', 'QR_CAMBIA_EN_MESA',
     'FOTO_DUPLICADA', 'FOTO_EDITADA', 'FOTO_FUERA_DE_JORNADA', 'CAPTURA_LEJOS_DEL_PUESTO',
-    'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA'
+    'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA',
+    'PARTICIPACION_IMPOSIBLE', 'RESULTADOS_CLONADOS', 'DIFERENCIA_FUENTES'
 ) NOT NULL;
 
 CREATE TABLE IF NOT EXISTS `acta_autenticidad` (
@@ -1362,12 +1371,30 @@ CREATE TABLE IF NOT EXISTS `acta_autenticidad` (
     `resultado` JSON NULL COMMENT 'Resumen de los chequeos y alertas generadas',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    `phash_b0` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 1, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b1` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 8, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b2` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 15, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b3` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 22, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b4` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 29, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b5` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 36, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b6` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 43, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b7` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 50, 7), 16, 10) AS UNSIGNED)) STORED NULL,
+    `phash_b8` INT UNSIGNED GENERATED ALWAYS AS (CAST(CONV(SUBSTRING(`phash`, 57, 7), 16, 10) AS UNSIGNED)) STORED NULL,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uq_acta_autenticidad_evidencia` (`precount_evidence_id`),
     KEY `idx_acta_autenticidad_record` (`precount_record_id`),
     KEY `idx_acta_autenticidad_mesa` (`mesa_id`, `election_position_id`),
     KEY `idx_acta_autenticidad_huella` (`huella_formulario`),
     KEY `idx_acta_autenticidad_phash` (`phash`),
+    KEY `idx_acta_phash_b0` (`phash_b0`),
+    KEY `idx_acta_phash_b1` (`phash_b1`),
+    KEY `idx_acta_phash_b2` (`phash_b2`),
+    KEY `idx_acta_phash_b3` (`phash_b3`),
+    KEY `idx_acta_phash_b4` (`phash_b4`),
+    KEY `idx_acta_phash_b5` (`phash_b5`),
+    KEY `idx_acta_phash_b6` (`phash_b6`),
+    KEY `idx_acta_phash_b7` (`phash_b7`),
+    KEY `idx_acta_phash_b8` (`phash_b8`),
     CONSTRAINT `acta_autenticidad_evidencia_foreign`
         FOREIGN KEY (`precount_evidence_id`) REFERENCES `precount_evidence` (`id`) ON DELETE CASCADE,
     CONSTRAINT `acta_autenticidad_record_foreign`
@@ -1375,8 +1402,6 @@ CREATE TABLE IF NOT EXISTS `acta_autenticidad` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- E-14 publicados por la Registraduria, para el cotejo con las fotos de los testigos.
-CREATE TABLE IF NOT EXISTS.
-
 CREATE TABLE IF NOT EXISTS `e14_oficiales` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `mesa_id` BIGINT UNSIGNED NOT NULL,
@@ -1454,7 +1479,8 @@ CREATE TABLE IF NOT EXISTS `mesa_cargo_status` (
     KEY `idx_mesa_cargo_status` (`mesa_id`, `cargo_id`),
     KEY `idx_mesa_cargo_estado` (`estado`),
     KEY `idx_status_mesa_cargo_estado` (`mesa_id`, `cargo_id`, `estado`),
-    KEY `idx_status_estado_updated` (`estado`, `updated_at`)
+    KEY `idx_status_estado_updated` (`estado`, `updated_at`),
+    KEY `idx_status_cargo_estado` (`cargo_id`, `estado`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `preconteo_snapshots` (
@@ -1719,10 +1745,42 @@ CREATE TABLE IF NOT EXISTS `ia_proveedores` (
     `soporta_output_config` TINYINT(1) NOT NULL DEFAULT 0,
     `soporta_saldo` TINYINT(1) NOT NULL DEFAULT 0,
     `activo` TINYINT(1) NOT NULL DEFAULT 1,
+    `prioridad_respaldo` INT NULL COMMENT 'Orden en la cadena de respaldo; NULL = no es respaldo',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_ia_proveedores_nombre` (`nombre`)
+    UNIQUE KEY `uk_ia_proveedores_nombre` (`nombre`),
+    KEY `idx_ia_proveedores_respaldo` (`prioridad_respaldo`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Fase D4: precios por proveedor + modelo y estado del cortacircuitos (migracion 2026_12_08_080).
+CREATE TABLE IF NOT EXISTS `ia_precios_modelo` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `proveedor_id` BIGINT UNSIGNED NOT NULL,
+    `modelo` VARCHAR(150) NOT NULL,
+    `precio_entrada_millon` DECIMAL(10, 4) NOT NULL,
+    `precio_salida_millon` DECIMAL(10, 4) NOT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_ia_precios_proveedor_modelo` (`proveedor_id`, `modelo`),
+    CONSTRAINT `ia_precios_modelo_proveedor_foreign`
+        FOREIGN KEY (`proveedor_id`) REFERENCES `ia_proveedores` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Sin clave foranea a proposito: el proveedor 0 representa al del .env (sin fila en ia_proveedores).
+CREATE TABLE IF NOT EXISTS `ia_proveedor_estado` (
+    `proveedor_id` BIGINT UNSIGNED NOT NULL,
+    `estado` ENUM('cerrado', 'abierto', 'semiabierto') NOT NULL DEFAULT 'cerrado',
+    `fallos` JSON NULL COMMENT 'Marcas de tiempo (epoch) de los fallos transitorios dentro de la ventana',
+    `abierto_hasta` BIGINT NULL COMMENT 'Epoch hasta el que permanece abierto',
+    `prueba_hasta` BIGINT NULL COMMENT 'Epoch hasta el que una llamada de prueba (semiabierto) tiene la reserva',
+    `ultimo_error` VARCHAR(255) NULL,
+    `ultimo_error_at` BIGINT NULL,
+    `ultimo_exito_at` BIGINT NULL,
+    `cambiado_at` BIGINT NULL COMMENT 'Epoch de la ultima transicion de estado',
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`proveedor_id`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `ajustes` (
@@ -1847,6 +1905,69 @@ CREATE TABLE IF NOT EXISTS `novedad_evidencias` (
     KEY `novedad_evidencias_creada_por_foreign` (`creada_por`),
     CONSTRAINT `novedad_evidencias_creada_por_foreign`
         FOREIGN KEY (`creada_por`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Fase K: anomalias y conciliacion de resultados (deterministas, indicios para revision humana).
+CREATE TABLE IF NOT EXISTS `anomalias` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `nivel` ENUM('mesa', 'puesto', 'municipio') NOT NULL,
+    `mesa_id` BIGINT UNSIGNED NULL,
+    `puesto_id` BIGINT UNSIGNED NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `municipio_codigo` VARCHAR(10) NULL COMMENT 'Codigo DANE del municipio, para exportar sin joins',
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `precount_record_id` BIGINT UNSIGNED NULL COMMENT 'Acta vigente sobre la que se detecto (enlace a la revision)',
+    `tipo` VARCHAR(40) NOT NULL,
+    `severidad` ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL DEFAULT 'WARNING',
+    `detalle` JSON NULL COMMENT 'Valores, umbral usado y comparables',
+    `estado` ENUM('abierta', 'revisada', 'descartada', 'confirmada') NOT NULL DEFAULT 'abierta',
+    `revisada_por` BIGINT UNSIGNED NULL,
+    `revisada_at` TIMESTAMP NULL DEFAULT NULL,
+    `nota_revision` TEXT NULL,
+    `huella` CHAR(64) NOT NULL COMMENT 'sha256(tipo|nivel|ambito|cargo)',
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_anomalias_huella` (`huella`),
+    KEY `idx_anomalias_estado_severidad` (`estado`, `severidad`),
+    KEY `idx_anomalias_tipo` (`tipo`, `estado`),
+    KEY `idx_anomalias_municipio` (`municipio_id`, `estado`),
+    KEY `idx_anomalias_cargo_nivel` (`election_position_id`, `nivel`),
+    KEY `idx_anomalias_mesa` (`mesa_id`),
+    KEY `idx_anomalias_puesto` (`puesto_id`),
+    CONSTRAINT `anomalias_mesa_foreign`
+        FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `anomalias_puesto_foreign`
+        FOREIGN KEY (`puesto_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `anomalias_municipio_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `anomalias_cargo_foreign`
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `anomalias_record_foreign`
+        FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `anomalias_revisada_por_foreign`
+        FOREIGN KEY (`revisada_por`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `conciliacion_mesas` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `mesa_id` BIGINT UNSIGNED NOT NULL,
+    `election_position_id` BIGINT UNSIGNED NOT NULL,
+    `precount_record_id` BIGINT UNSIGNED NULL COMMENT 'Acta vigente (enlace a la revision)',
+    `estado` ENUM('conciliada', 'una_fuente', 'discrepante') NOT NULL,
+    `fuentes` JSON NULL COMMENT 'Matriz de fuentes: digitado vigente, otras versiones, lectura de IA, E-14 oficial',
+    `discrepancias` JSON NULL COMMENT 'Casillas en las que las fuentes difieren',
+    `calculada_at` DATETIME NOT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uq_conciliacion_mesa_cargo` (`mesa_id`, `election_position_id`),
+    KEY `idx_conciliacion_estado` (`estado`),
+    KEY `idx_conciliacion_cargo_estado` (`election_position_id`, `estado`),
+    CONSTRAINT `conciliacion_mesa_foreign`
+        FOREIGN KEY (`mesa_id`) REFERENCES `mesas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `conciliacion_cargo_foreign`
+        FOREIGN KEY (`election_position_id`) REFERENCES `election_positions` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `conciliacion_record_foreign`
+        FOREIGN KEY (`precount_record_id`) REFERENCES `precount_records` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Control de migraciones incrementales (scripts/migrar.php).

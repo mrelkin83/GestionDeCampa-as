@@ -512,12 +512,7 @@ final class AutenticidadService
         }
 
         $maximo = (int) Config::get('autenticidad.hamming_max', 8);
-        $candidatas = $db->select(
-            'SELECT `mesa_id`, `phash` FROM `acta_autenticidad`'
-            . ' WHERE `phash` IS NOT NULL AND `mesa_id` <> ? AND `precount_evidence_id` <> ? LIMIT '
-            . max(1, (int) Config::get('autenticidad.max_comparaciones', 100000)),
-            [$mesaId, $evidenciaId]
-        );
+        $candidatas = $this->candidatasPorHuella($phash, $maximo, $mesaId, $evidenciaId);
 
         $mejor = null;
 
@@ -532,6 +527,42 @@ final class AutenticidadService
         return $mejor === null
             ? null
             : sprintf('es casi igual (huella perceptual a %d de 256 bits) a una foto enviada para la %s', $mejor[0], $this->describirMesa($mejor[1]));
+    }
+
+    /**
+     * Huellas que pueden estar a distancia <= $maximo de $phash. Con $maximo <= 8 y la huella en
+     * hexadecimal de 64 digitos usa las 9 bandas indexadas (migracion 060): si dos huellas
+     * difieren en 8 bits o menos, alguna de las 9 bandas coincide exacta. Si las columnas no
+     * existen todavia o la huella no encaja, cae a la lectura acotada de siempre.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function candidatasPorHuella(string $phash, int $maximo, int $mesaId, int $evidenciaId): array
+    {
+        $db = Database::connection();
+        $tope = max(1, (int) Config::get('autenticidad.max_comparaciones', 100000));
+
+        if ($maximo <= 8 && preg_match('/^[0-9a-f]{64}$/i', $phash) === 1) {
+            $partes = [];
+            $bindings = [];
+
+            for ($banda = 0; $banda < 9; ++$banda) {
+                $partes[] = "(SELECT `mesa_id`, `phash` FROM `acta_autenticidad` WHERE `phash_b{$banda}` = ? AND `mesa_id` <> ? AND `precount_evidence_id` <> ?)";
+                array_push($bindings, hexdec(substr($phash, $banda * 7, 7)), $mesaId, $evidenciaId);
+            }
+
+            try {
+                return $db->select(implode(' UNION ', $partes) . ' LIMIT ' . $tope, $bindings);
+            } catch (\PDOException) {
+                // Esquema sin la migracion 060: lectura acotada.
+            }
+        }
+
+        return $db->select(
+            'SELECT `mesa_id`, `phash` FROM `acta_autenticidad`'
+            . ' WHERE `phash` IS NOT NULL AND `mesa_id` <> ? AND `precount_evidence_id` <> ? LIMIT ' . $tope,
+            [$mesaId, $evidenciaId]
+        );
     }
 
     /** "mesa 003 del puesto X (Municipio)". */

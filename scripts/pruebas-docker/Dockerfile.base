@@ -1,0 +1,9 @@
+# Imagen base LIMPIA para los simulacros de instalacion y recuperacion (Ubuntu 24.04 + los
+# paquetes que instala el VPS). No contiene la aplicacion ni datos: la aplicacion se
+# instala dentro con scripts/setup.sh, igual que en un servidor nuevo.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq \
+ && apt-get install -y -qq php-cli php-mysql php-gd php-mbstring php-curl php-xml php-zip php-intl \
+    mysql-server unzip composer git curl gzip tar procps \
+ && rm -rf /var/lib/apt/lists/*

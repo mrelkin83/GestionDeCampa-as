@@ -49,6 +49,14 @@ final class AutenticidadConsultaService
      */
     public function resumen(): array
     {
+        // Agrupa las 240.000 filas de acta_autenticidad (1,6 s a escala nacional): el
+        // resultado se comparte 30 s entre quienes abren la pantalla.
+        return \App\Support\CacheCorta::recordar('autenticidad.resumen', 30, fn (): array => $this->calcularResumen());
+    }
+
+    /** @return array<string, int> */
+    private function calcularResumen(): array
+    {
         $db = Database::connection();
 
         $actas = $db->selectOne(
@@ -89,6 +97,10 @@ final class AutenticidadConsultaService
         $db = Database::connection();
         $pagina = max(1, $pagina);
         $filtro = array_key_exists($filtro, self::FILTROS) ? $filtro : '';
+
+        if ($filtro === '') {
+            return $this->listarSinFiltro($pagina, $porPagina);
+        }
 
         $alerta = static fn (array $tipos): string => 'EXISTS (SELECT 1 FROM `precount_validations` v WHERE v.`precount_record_id` = r.`id` AND v.`tipo` '
             . self::enLista($tipos) . ')';
@@ -134,6 +146,98 @@ final class AutenticidadConsultaService
                 'per_page' => $porPagina,
                 'total' => $total,
                 'from' => $total === 0 ? 0 : ($pagina - 1) * $porPagina + 1,
+                'to' => min($total, $pagina * $porPagina),
+            ],
+        ];
+    }
+
+    /**
+     * Lista sin filtro, ordenada por alertas pendientes (mas primero) y luego por id (mas nuevo
+     * primero). La consulta general calculaba las alertas de CADA acta antes de ordenar (16 s con
+     * 240.000 actas): aqui se toman primero las actas con alertas (pocas, por la tabla de alertas)
+     * y luego el resto por id descendente, y solo se leen los datos de las 25 de la pagina.
+     *
+     * @return array{data: list<array<string, mixed>>, meta: array<string, int>}
+     */
+    private function listarSinFiltro(int $pagina, int $porPagina): array
+    {
+        $db = Database::connection();
+        $tipos = self::enLista(PrecountValidation::TIPOS_AUTENTICIDAD);
+
+        $total = (int) ($db->selectOne('SELECT COUNT(DISTINCT `precount_record_id`) AS n FROM `acta_autenticidad`')['n'] ?? 0);
+        $ultima = max(1, (int) ceil($total / $porPagina));
+        $pagina = min($pagina, $ultima);
+        $desde = ($pagina - 1) * $porPagina;
+
+        $conAlerta = $db->select(
+            'SELECT v.`precount_record_id` AS id, COUNT(*) AS n FROM `precount_validations` v'
+            . " WHERE v.`resuelta` = 0 AND v.`tipo` {$tipos}"
+            . ' AND EXISTS (SELECT 1 FROM `acta_autenticidad` a WHERE a.`precount_record_id` = v.`precount_record_id`)'
+            . ' GROUP BY v.`precount_record_id` ORDER BY n DESC, v.`precount_record_id` DESC'
+        );
+
+        $alertas = [];
+
+        foreach ($conAlerta as $f) {
+            $alertas[(int) $f['id']] = (int) $f['n'];
+        }
+
+        $ids = array_map(static fn (array $f): int => (int) $f['id'], array_slice($conAlerta, $desde, $porPagina));
+        $faltan = $porPagina - count($ids);
+
+        if ($faltan > 0 && $total > 0) {
+            $resto = $db->select(
+                'SELECT a.`precount_record_id` AS id FROM `acta_autenticidad` a'
+                . ' LEFT JOIN (SELECT DISTINCT `precount_record_id` FROM `precount_validations`'
+                . "   WHERE `resuelta` = 0 AND `tipo` {$tipos}) al ON al.`precount_record_id` = a.`precount_record_id`"
+                . ' WHERE al.`precount_record_id` IS NULL'
+                . ' GROUP BY a.`precount_record_id` ORDER BY a.`precount_record_id` DESC'
+                . ' LIMIT ' . $faltan . ' OFFSET ' . max(0, $desde - count($conAlerta))
+            );
+
+            foreach ($resto as $f) {
+                $ids[] = (int) $f['id'];
+            }
+        }
+
+        $filas = [];
+
+        if ($ids !== []) {
+            $marcas = implode(', ', array_fill(0, count($ids), '?'));
+            $porId = [];
+
+            foreach ($db->select(
+                'SELECT r.`id`, r.`version`, r.`estado`, m.`numero` AS mesa, p.`nombre` AS puesto, mu.`nombre` AS municipio,'
+                . ' ep.`nombre` AS cargo, COUNT(*) AS fotos, MAX(a.`qr_valido`) AS qr_valido, SUM(a.`qr_texto` IS NOT NULL) AS fotos_con_qr,'
+                . " MAX(CASE a.`cotejo_estado` WHEN 'difiere' THEN 3 WHEN 'coincide' THEN 2 WHEN 'sin_oficial' THEN 1 ELSE 0 END) AS cotejo"
+                . ' FROM `acta_autenticidad` a INNER JOIN `precount_records` r ON r.`id` = a.`precount_record_id`'
+                . ' INNER JOIN `mesas` m ON m.`id` = r.`polling_table_id`'
+                . ' INNER JOIN `puestos_votacion` p ON p.`id` = m.`puesto_votacion_id`'
+                . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
+                . ' LEFT JOIN `election_positions` ep ON ep.`id` = r.`election_position_id`'
+                . " WHERE r.`id` IN ({$marcas})"
+                . ' GROUP BY r.`id`, r.`version`, r.`estado`, m.`numero`, p.`nombre`, mu.`nombre`, ep.`nombre`',
+                $ids
+            ) as $f) {
+                $f['alertas'] = $alertas[(int) $f['id']] ?? 0;
+                $porId[(int) $f['id']] = $f;
+            }
+
+            foreach ($ids as $id) {
+                if (isset($porId[$id])) {
+                    $filas[] = $porId[$id];
+                }
+            }
+        }
+
+        return [
+            'data' => $filas,
+            'meta' => [
+                'current_page' => $pagina,
+                'last_page' => $ultima,
+                'per_page' => $porPagina,
+                'total' => $total,
+                'from' => $total === 0 ? 0 : $desde + 1,
                 'to' => min($total, $pagina * $porPagina),
             ],
         ];

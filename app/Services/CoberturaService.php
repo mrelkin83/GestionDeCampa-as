@@ -38,22 +38,27 @@ final class CoberturaService
         $nivel = $this->nivel($filtros);
         [$donde, $bind] = $this->filtrosTerritorio($filtros);
 
-        $vinculo = ' INNER JOIN `campana_user` cu ON cu.`campana_id` = a.`campana_id`'
-            . ' AND cu.`user_id` = a.`user_id` AND cu.`is_active` = 1';
-        $base = ' FROM `testigo_asignaciones` a' . $vinculo
-            . ' WHERE a.`campana_id` = ? AND a.`puesto_votacion_id` = p.`id` AND a.`tipo` = \'principal\' AND a.`is_active` = 1';
-
+        // Cobertura por puesto con dos tablas derivadas agrupadas (mesas por puesto y
+        // asignaciones por puesto) en vez de subconsultas correlacionadas por puesto: con
+        // 13.000 puestos las correlacionadas tardaban 1,2-2 s; asi, una sola pasada.
         $porPuesto = 'SELECT p.`id` AS puesto_id, p.`codigo` AS puesto_codigo, p.`nombre` AS puesto,'
             . ' mu.`id` AS municipio_id, mu.`nombre` AS municipio, d.`id` AS departamento_id, d.`nombre` AS departamento,'
-            . ' (SELECT COUNT(*) FROM `mesas` m WHERE m.`puesto_votacion_id` = p.`id`) AS total_mesas,'
-            . ' EXISTS (SELECT 1' . $base . ' AND a.`mesa_id` IS NULL) AS completo,'
-            . ' (SELECT COUNT(DISTINCT a.`mesa_id`)' . $base . ' AND a.`mesa_id` IS NOT NULL) AS directas'
+            . ' COALESCE(mc.`total`, 0) AS total_mesas,'
+            . ' COALESCE(ac.`completo`, 0) AS completo,'
+            . ' COALESCE(ac.`directas`, 0) AS directas'
             . ' FROM `puestos_votacion` p'
             . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
             . ' INNER JOIN `departamentos` d ON d.`id` = mu.`departamento_id`'
+            . ' LEFT JOIN (SELECT `puesto_votacion_id`, COUNT(*) AS total FROM `mesas` GROUP BY `puesto_votacion_id`) mc'
+            . '   ON mc.`puesto_votacion_id` = p.`id`'
+            . ' LEFT JOIN (SELECT a.`puesto_votacion_id`, MAX(a.`mesa_id` IS NULL) AS completo, COUNT(DISTINCT a.`mesa_id`) AS directas'
+            . '   FROM `testigo_asignaciones` a'
+            . '   INNER JOIN `campana_user` cu ON cu.`campana_id` = a.`campana_id` AND cu.`user_id` = a.`user_id` AND cu.`is_active` = 1'
+            . "   WHERE a.`campana_id` = ? AND a.`tipo` = 'principal' AND a.`is_active` = 1"
+            . '   GROUP BY a.`puesto_votacion_id`) ac ON ac.`puesto_votacion_id` = p.`id`'
             . ($donde === [] ? '' : ' WHERE ' . implode(' AND ', $donde));
 
-        $bindings = array_merge([$campanaId, $campanaId], $bind);
+        $bindings = array_merge([$campanaId], $bind);
 
         $calculada = 'SELECT t.*,'
             . ' LEAST(t.`total_mesas`, t.`directas`) AS directas_n,'
@@ -131,12 +136,16 @@ final class CoberturaService
             . ' MAX(a.`llegada_distancia_m`) AS distancia, MAX(a.`llegada_lat` IS NULL) AS sin_gps'
             . ' FROM `testigo_asignaciones` a'
             . ' INNER JOIN `campana_user` cu ON cu.`campana_id` = a.`campana_id` AND cu.`user_id` = a.`user_id` AND cu.`is_active` = 1'
+            // El territorio se filtra DENTRO de la derivada (antes se agrupaban todas las
+            // asignaciones de la campana y se filtraba despues): con un departamento solo
+            // se leen sus asignaciones.
+            . ' INNER JOIN `puestos_votacion` p ON p.`id` = a.`puesto_votacion_id`'
+            . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
             . ' WHERE a.`campana_id` = ? AND a.`is_active` = 1 AND a.`tipo` = ?'
+            . ($donde === [] ? '' : ' AND ' . implode(' AND ', $donde))
             . ' GROUP BY a.`puesto_votacion_id`, a.`user_id`) t'
             . ' INNER JOIN `puestos_votacion` p ON p.`id` = t.`puesto_votacion_id`'
             . ' INNER JOIN `municipios` mu ON mu.`id` = p.`municipio_id`'
-            . ' INNER JOIN `departamentos` d ON d.`id` = mu.`departamento_id`'
-            . ($donde === [] ? '' : ' WHERE ' . implode(' AND ', $donde))
             . ' GROUP BY p.`id`, p.`codigo`, p.`nombre`, mu.`nombre`'
             . (!empty($filtros['solo_pendientes']) ? ' HAVING faltan > 0 OR fuera_de_rango > 0' : '')
             . ' ORDER BY fuera_de_rango DESC, faltan DESC, p.`nombre`'
