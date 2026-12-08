@@ -201,6 +201,137 @@ foreach (CalidadFotoActa::UMBRALES as $clave => $valor) {
 
 comprobar('los umbrales por defecto del servidor y del JavaScript coinciden', $distintos === [] && count($umbralesJs) === count(CalidadFotoActa::UMBRALES), implode(',', $distintos));
 
+echo "=== A3. Detalle fino: foto ampliada o pixelada ===\n";
+
+/** Foto de 960 x 960 con texto fino (trazos de 1 a 5 px, bordes duros), determinista. */
+function textoFino(int $w = 960, int $h = 960): GdImage
+{
+    mt_srand(78);
+    $img = imagecreatetruecolor($w, $h);
+    imagefill($img, 0, 0, imagecolorallocate($img, 250, 250, 250));
+    $negro = imagecolorallocate($img, 15, 15, 15);
+
+    for ($y = 8; $y < $h - 8; $y += 9) {
+        $x = 8;
+
+        while ($x < $w - 16) {
+            $ancho = mt_rand(1, 5);
+            imagefilledrectangle($img, $x, $y, $x + $ancho, $y + mt_rand(3, 5), $negro);
+            $x += $ancho + mt_rand(2, 5);
+        }
+    }
+
+    return $img;
+}
+
+/** La imagen reducida a 1/k (promedio de area) y vuelta a ampliar a su tamano: $bloques = vecino mas cercano; si no, bilineal. */
+function reescalada(GdImage $img, int $k, bool $bloques): GdImage
+{
+    $w = imagesx($img);
+    $h = imagesy($img);
+    $pequena = imagecreatetruecolor(intdiv($w, $k), intdiv($h, $k));
+    imagecopyresampled($pequena, $img, 0, 0, 0, 0, imagesx($pequena), imagesy($pequena), $w, $h);
+
+    if ($bloques) {
+        $grande = imagecreatetruecolor($w, $h);
+        imagecopyresized($grande, $pequena, 0, 0, 0, 0, $w, $h, imagesx($pequena), imagesy($pequena));
+    } else {
+        $grande = imagescale($pequena, $w, $h, IMG_BILINEAR_FIXED);
+    }
+
+    return $grande;
+}
+
+$nitidaDetalle = $evaluador->evaluar(comoJpeg(textoFino(), 90));
+comprobar(
+    'detalle: foto nitida con texto fino no es ampliada',
+    $nitidaDetalle !== null && !in_array('ampliada', $nitidaDetalle['motivos'], true)
+        && ($nitidaDetalle['metricas']['detalle_r2'] ?? 9) < 2.1 && ($nitidaDetalle['metricas']['detalle_fino'] ?? 0) > 0.1,
+    json_encode($nitidaDetalle)
+);
+
+$pixelada = $evaluador->evaluar(comoJpeg(reescalada(textoFino(), 6, true), 80));
+comprobar(
+    'detalle: pixelada x6 (vecino mas cercano) = mala por ampliada',
+    ($pixelada['nivel'] ?? null) === 'mala' && in_array('ampliada', $pixelada['motivos'] ?? [], true),
+    json_encode($pixelada)
+);
+
+$suave2 = $evaluador->evaluar(comoJpeg(reescalada(textoFino(), 2, false), 80));
+comprobar('detalle: ampliada suave x2 = aviso por ampliada', ($suave2['nivel'] ?? null) === 'aviso' && ($suave2['motivos'] ?? null) === ['ampliada'], json_encode($suave2));
+
+$suave4 = $evaluador->evaluar(comoJpeg(reescalada(textoFino(), 4, false), 80));
+comprobar('detalle: ampliada suave x4 no pasa por buena (aviso o mala por ampliada)', $suave4 !== null && in_array('ampliada', $suave4['motivos'], true), json_encode($suave4));
+
+$suave6 = $evaluador->evaluar(comoJpeg(reescalada(textoFino(), 6, false), 80));
+comprobar('detalle: ampliada suave x6 = mala por ampliada', ($suave6['nivel'] ?? null) === 'mala' && in_array('ampliada', $suave6['motivos'], true), json_encode($suave6));
+
+// Reduccion legitima: el texto de 1920 px, reducido a la mitad por area, queda mas denso y no es "ampliado".
+$grande = textoFino(1920, 1920);
+$mitad = imagecreatetruecolor(960, 960);
+imagecopyresampled($mitad, $grande, 0, 0, 0, 0, 960, 960, 1920, 1920);
+$reducida = $evaluador->evaluar(comoJpeg($mitad, 85));
+comprobar('detalle: reducir una foto grande no dispara la metrica', $reducida !== null && !in_array('ampliada', $reducida['motivos'], true), json_encode($reducida));
+
+// La app envia a 3200 px de lado largo: una foto mas grande se mide a esa escala (recorte de 512 desde una region mayor).
+$enorme = imagecreatetruecolor(4000, 3000);
+imagefill($enorme, 0, 0, imagecolorallocate($enorme, 250, 250, 250));
+imagefilledrectangle($enorme, 1900, 1400, 2100, 1600, imagecolorallocate($enorme, 10, 10, 10));
+$mEnorme = CalidadFotoActa::metricasDetalle($enorme);
+comprobar('detalle: una imagen de 4000 px se mide a escala de envio y devuelve metricas', isset($mEnorme['detalle_e1'], $mEnorme['detalle_r2']), json_encode($mEnorme));
+
+// Hoja en blanco o recorte diminuto: no hay base para juzgar; nunca se acusa de ampliada.
+$blanca = imagecreatetruecolor(900, 900);
+imagefill($blanca, 0, 0, imagecolorallocate($blanca, 250, 250, 250));
+comprobar('detalle: hoja en blanco devuelve solo la energia y no se juzga', CalidadFotoActa::metricasDetalle($blanca) === ['detalle_e1' => 0.0]);
+comprobar('detalle: imagen minuscula no se mide', CalidadFotoActa::metricasDetalle(imagecreatetruecolor(10, 10)) === []);
+
+// Reproduccion del problema: reducir a 1/k y volver a ampliar con imagecopyresampled (bloques suavizados).
+$ampliarResampled = static function (GdImage $img, int $k): GdImage {
+    $w = imagesx($img);
+    $h = imagesy($img);
+    $p = imagecreatetruecolor(intdiv($w, $k), intdiv($h, $k));
+    imagecopyresampled($p, $img, 0, 0, 0, 0, imagesx($p), imagesy($p), $w, $h);
+    $g = imagecreatetruecolor($w, $h);
+    imagecopyresampled($g, $p, 0, 0, 0, 0, $w, $h, imagesx($p), imagesy($p));
+
+    return $g;
+};
+$resampled6 = $evaluador->evaluar(comoJpeg($ampliarResampled(textoFino(), 6), 80));
+comprobar('detalle: imagecopyresampled x6 = mala por ampliada', ($resampled6['nivel'] ?? null) === 'mala' && in_array('ampliada', $resampled6['motivos'] ?? [], true), json_encode($resampled6));
+$resampled2 = $evaluador->evaluar(comoJpeg($ampliarResampled(textoFino(), 2), 80));
+comprobar('detalle: imagecopyresampled x2 no es mala', ($resampled2['nivel'] ?? 'mala') !== 'mala', json_encode($resampled2));
+
+$mixto = static fn (array $e): string => CalidadFotoActa::clasificar($e + ['lado_corto' => 3000, 'brillo' => 180, 'p95' => 250, 'contraste' => 60, 'nitidez' => 5000, 'aspecto' => 0.75, 'detalle_e1' => 300, 'detalle_bordes' => 20000, 'detalle_pr' => 0.3], CalidadFotoActa::UMBRALES)['nivel'];
+comprobar('detalle: intermedio r2 suave sin bordes finos y r4 >= 5 = mala (x4 a x10 de imagecopyresampled)', $mixto(['detalle_r2' => 2.801, 'detalle_r4' => 6.227, 'detalle_fino' => 0.003]) === 'mala' && $mixto(['detalle_r2' => 2.767, 'detalle_r4' => 6.337, 'detalle_fino' => 0.0]) === 'mala');
+comprobar('detalle: intermedio x3, suave x2 o foto suave con r4 bajo siguen en aviso', $mixto(['detalle_r2' => 2.919, 'detalle_r4' => 5.763, 'detalle_fino' => 0.03]) === 'aviso' && $mixto(['detalle_r2' => 2.8, 'detalle_r4' => 5.3, 'detalle_fino' => 0.14]) === 'aviso' && $mixto(['detalle_r2' => 2.86, 'detalle_r4' => 3.8, 'detalle_fino' => 0.01]) === 'aviso');
+
+// Clasificacion pura (mismos casos que las pruebas del JavaScript).
+$baseDetalle = ['lado_corto' => 3000, 'brillo' => 180, 'p95' => 250, 'contraste' => 60, 'nitidez' => 5000, 'aspecto' => 0.75];
+$con = static fn (array $extra): array => CalidadFotoActa::clasificar($extra + $baseDetalle, CalidadFotoActa::UMBRALES);
+$bloques = ['detalle_e1' => 600, 'detalle_r2' => 2.0, 'detalle_bordes' => 25000, 'detalle_pr' => 0.2];
+comprobar('detalle: suave r4 moderado = aviso, r4 alto = mala', $con(['detalle_e1' => 300, 'detalle_r2' => 2.8, 'detalle_r4' => 5.3])['nivel'] === 'aviso' && $con(['detalle_e1' => 300, 'detalle_r2' => 3.4, 'detalle_r4' => 9.7])['nivel'] === 'mala');
+comprobar('detalle: escaner nitido (r2 1.9, fino 0.27) es ok', $con(['detalle_e1' => 2800, 'detalle_r2' => 1.92, 'detalle_r4' => 2.5, 'detalle_fino' => 0.27, 'detalle_bordes' => 20000, 'detalle_pr' => 0.48])['nivel'] === 'ok');
+comprobar('detalle: bloques x4 = mala, x3 = aviso', $con($bloques + ['detalle_r4' => 4.0, 'detalle_fino' => 0.0])['nivel'] === 'mala' && $con($bloques + ['detalle_r4' => 3.5, 'detalle_fino' => 0.07])['nivel'] === 'aviso');
+comprobar(
+    'detalle: con bordes finos, rejilla repartida, pocos bordes o poca energia no es bloques',
+    $con($bloques + ['detalle_r4' => 4.0, 'detalle_fino' => 0.3])['nivel'] === 'ok'
+        && $con(['detalle_pr' => 0.5] + $bloques + ['detalle_r4' => 4.0, 'detalle_fino' => 0.0])['nivel'] === 'ok'
+        && $con(['detalle_bordes' => 50] + $bloques + ['detalle_r4' => 4.0, 'detalle_fino' => 0.0])['nivel'] === 'ok'
+        && $con(['detalle_e1' => 20] + $bloques + ['detalle_r4' => 4.0, 'detalle_fino' => 0.0])['nivel'] === 'ok'
+);
+comprobar('detalle: sin las metricas (cliente viejo) no se juzga', $con([])['nivel'] === 'ok' && $con(['detalle_e1' => 300])['nivel'] === 'ok');
+comprobar('detalle: texto del motivo para quien revisa', CalidadFotoActa::textoMotivo('ampliada') === 'muy poca resolución (parece ampliada o reenviada)');
+
+$saneado = CalidadFotoEnvio::sanearCliente(['nivel' => 'mala', 'motivos' => ['ampliada', 'inventado'], 'metricas' => ['detalle_r2' => 3.4, 'detalle_fino' => 0, 'detalle_pr' => 0.2, 'detalle_x' => 1]]);
+comprobar(
+    'detalle: el servidor acepta el motivo y las metricas nuevas del cliente y descarta lo desconocido',
+    ($saneado['motivos'] ?? null) === ['ampliada'] && ($saneado['metricas']['detalle_r2'] ?? null) === 3.4 && array_key_exists('detalle_fino', $saneado['metricas'] ?? []) && !isset($saneado['metricas']['detalle_x'])
+);
+
+$htmlAmpliada = \App\Core\View::render('components/calidad-evidencia', ['calidad' => ['servidor' => ['nivel' => 'mala', 'motivos' => ['ampliada']], 'cliente' => null, 'mala' => true]]);
+comprobar('detalle: la vista de calidad de la evidencia enumera el motivo con su texto', str_contains($htmlAmpliada, 'muy poca resolución (parece ampliada o reenviada)'), $htmlAmpliada);
+
 echo "=== B. Datos para storeActa ===\n";
 
 $db->exec('SET FOREIGN_KEY_CHECKS = 0');

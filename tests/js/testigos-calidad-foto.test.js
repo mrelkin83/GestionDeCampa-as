@@ -450,3 +450,306 @@ test('testigos.js: las fotos de novedad usan 2000 px y envian calidad_fotos (nue
     assert.match(js, /cuerpoAdjunto\.calidad_fotos = \[resumen\]/);
     assert.doesNotMatch(js, /Reduce a 2000 px/);
 });
+
+// ----------------------------------------------------------------------
+// Detalle fino: foto reescalada (ampliada) o pixelada, medida a resolucion nativa
+// ----------------------------------------------------------------------
+
+/** Reduce por promedio de cajas k x k (como una camara o un redimensionado "bueno"). */
+function reducirCaja({ gris, width, height }, k) {
+    const nw = Math.floor(width / k);
+    const nh = Math.floor(height / k);
+    const salida = new Float64Array(nw * nh);
+
+    for (let y = 0; y < nh; y++) {
+        for (let x = 0; x < nw; x++) {
+            let suma = 0;
+
+            for (let j = 0; j < k; j++) {
+                for (let i = 0; i < k; i++) {
+                    suma += gris[(y * k + j) * width + x * k + i];
+                }
+            }
+
+            salida[y * nw + x] = suma / (k * k);
+        }
+    }
+
+    return { datos: salida, width: nw, height: nh };
+}
+
+/** Amplia por vecino mas cercano: pixeles cuadrados de k x k. */
+function ampliarBloques({ datos, width, height }, k) {
+    const w = width * k;
+    const h = height * k;
+    const gris = new Uint8Array(w * h);
+
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            gris[y * w + x] = Math.round(datos[Math.floor(y / k) * width + Math.floor(x / k)]);
+        }
+    }
+
+    return { gris, width: w, height: h };
+}
+
+/** Amplia con interpolacion bilineal (zoom digital, captura ampliada, reenvio). */
+function ampliarSuave({ datos, width, height }, k) {
+    const w = width * k;
+    const h = height * k;
+    const gris = new Uint8Array(w * h);
+
+    for (let y = 0; y < h; y++) {
+        const fy = Math.min(height - 1, Math.max(0, (y + 0.5) / k - 0.5));
+        const y0 = Math.floor(fy);
+        const y1 = Math.min(height - 1, y0 + 1);
+
+        for (let x = 0; x < w; x++) {
+            const fx = Math.min(width - 1, Math.max(0, (x + 0.5) / k - 0.5));
+            const x0 = Math.floor(fx);
+            const x1 = Math.min(width - 1, x0 + 1);
+            const arriba = datos[y0 * width + x0] * (1 - (fx - x0)) + datos[y0 * width + x1] * (fx - x0);
+            const abajo = datos[y1 * width + x0] * (1 - (fx - x0)) + datos[y1 * width + x1] * (fx - x0);
+
+            gris[y * w + x] = Math.round(arriba * (1 - (fy - y0)) + abajo * (fy - y0));
+        }
+    }
+
+    return { gris, width: w, height: h };
+}
+
+/** Foto de 960 x 960 con texto fino (trazos de 1 a 5 px), nitida. */
+function fotoNitida960() {
+    return actaSintetica(960, 960);
+}
+
+/** Recorte central (el que mide el modulo) de una imagen en grises. */
+function recorteCentral({ gris, width, height }) {
+    const r = Calidad.dimensionesRecorte(width, height);
+    const salida = new Uint8Array(r.cw * r.ch);
+
+    for (let y = 0; y < r.ch; y++) {
+        for (let x = 0; x < r.cw; x++) {
+            salida[y * r.cw + x] = gris[(r.sy + y) * width + r.sx + x];
+        }
+    }
+
+    return { gris: salida, r };
+}
+
+function detalleDe(imagen) {
+    const { gris, r } = recorteCentral(imagen);
+
+    return Calidad.metricasDetalle(gris, r.cw, r.ch);
+}
+
+/**
+ * Pasa una imagen por analizarFuente con un lienzo simulado: el recorte nativo se lee de la imagen tal cual y la
+ * pasada principal sale reducida a 800 px (vecino mas cercano). Es el recorrido completo que hace la app.
+ */
+function analizarFuenteSobre(imagen, umbrales) {
+    const fuente = { width: imagen.width, height: imagen.height };
+    const lienzo = (ancho, alto) => {
+        let args = null;
+
+        return {
+            width: ancho,
+            height: alto,
+            getContext: () => ({
+                drawImage: (f, ...a) => {
+                    args = a;
+                },
+                getImageData: () => {
+                    const gris = new Uint8Array(ancho * alto);
+
+                    if (args.length === 8) {
+                        const [sx, sy, , , , , dw, dh] = args;
+
+                        for (let y = 0; y < dh; y++) {
+                            for (let x = 0; x < dw; x++) {
+                                gris[y * ancho + x] = imagen.gris[(sy + y) * imagen.width + sx + x];
+                            }
+                        }
+                    } else {
+                        for (let y = 0; y < alto; y++) {
+                            for (let x = 0; x < ancho; x++) {
+                                gris[y * ancho + x] = imagen.gris[Math.floor(y * imagen.height / alto) * imagen.width + Math.floor(x * imagen.width / ancho)];
+                            }
+                        }
+                    }
+
+                    return aRgba({ gris, width: ancho, height: alto });
+                },
+            }),
+        };
+    };
+
+    return Calidad.analizarFuente(fuente, imagen.width, imagen.height, umbrales || Calidad.UMBRALES, lienzo);
+}
+
+test('detalle: dimensionesRecorte lleva la foto a la escala nativa de envio (3200 px) y centra el recorte', () => {
+    assert.deepEqual(Calidad.dimensionesRecorte(1500, 2000), { cw: 512, ch: 512, sw: 512, sh: 512, sx: 494, sy: 744 });
+    // Una foto de 6400 x 4800 se envia a 3200 x 2400: el recorte de 512 sale de una region de 1024 px.
+    assert.deepEqual(Calidad.dimensionesRecorte(6400, 4800), { cw: 512, ch: 512, sw: 1024, sh: 1024, sx: 2688, sy: 1888 });
+    // Una imagen mas chica que el recorte se mide entera.
+    assert.deepEqual(Calidad.dimensionesRecorte(300, 400), { cw: 300, ch: 400, sw: 300, sh: 400, sx: 0, sy: 0 });
+    assert.equal(Calidad.dimensionesRecorte(10, 10), null);
+    assert.equal(Calidad.dimensionesRecorte(0, 0), null);
+});
+
+test('detalle: una foto nitida con texto fino no es ampliada (r2 bajo, hay bordes finos)', () => {
+    const m = detalleDe(fotoNitida960());
+
+    assert.ok(m.detalle_r2 < 2.1, JSON.stringify(m));
+    assert.ok(m.detalle_r4 < 3.2, JSON.stringify(m));
+    assert.ok(m.detalle_fino > 0.1, JSON.stringify(m));
+
+    const r = analizarFuenteSobre(fotoNitida960());
+
+    assert.equal(r.nivel, 'ok', JSON.stringify(r));
+    assert.ok(!r.motivos.includes('ampliada'));
+});
+
+test('detalle: pixelada x6 (vecino mas cercano) = mala por ampliada, sin ningun borde fino', () => {
+    const pixelada = ampliarBloques(reducirCaja(fotoNitida960(), 6), 6);
+    const m = detalleDe(pixelada);
+
+    assert.equal(m.detalle_fino, 0, JSON.stringify(m));
+    assert.ok(m.detalle_r4 >= 3.7, JSON.stringify(m));
+    assert.ok(m.detalle_pr <= 0.4, JSON.stringify(m));
+
+    const r = analizarFuenteSobre(pixelada);
+
+    assert.equal(r.nivel, 'mala', JSON.stringify(r));
+    assert.ok(r.motivos.includes('ampliada'));
+});
+
+test('detalle: ampliada suave (bilineal) x4 y x2 no pasa por buena; x6 es mala', () => {
+    const x2 = analizarFuenteSobre(ampliarSuave(reducirCaja(fotoNitida960(), 2), 2));
+    const x4 = analizarFuenteSobre(ampliarSuave(reducirCaja(fotoNitida960(), 4), 4));
+    const x6 = analizarFuenteSobre(ampliarSuave(reducirCaja(fotoNitida960(), 6), 6));
+
+    assert.equal(x2.nivel, 'aviso', JSON.stringify(x2));
+    assert.ok(x2.motivos.includes('ampliada'));
+    assert.ok(x2.metricas.detalle_r2 >= 2.6 && x2.metricas.detalle_r4 < 8.8, JSON.stringify(x2.metricas));
+    assert.notEqual(x4.nivel, 'ok', JSON.stringify(x4));
+    assert.ok(x4.motivos.includes('ampliada'));
+    assert.equal(x6.nivel, 'mala', JSON.stringify(x6));
+    assert.ok(x6.motivos.includes('ampliada'));
+});
+
+test('detalle: reducir una foto grande (reduccion legitima) no dispara la metrica', () => {
+    // Texto de 1920 px reducido a la mitad por cajas: queda mas denso, no ampliado.
+    const grande = actaSintetica(1920, 1920);
+    const { datos, width, height } = reducirCaja(grande, 2);
+    const reducida = { gris: Uint8Array.from(datos, (v) => Math.round(v)), width, height };
+    const r = analizarFuenteSobre(reducida);
+
+    assert.ok(!r.motivos.includes('ampliada'), JSON.stringify(r));
+});
+
+test('detalle: sin bordes (hoja en blanco) o con el recorte ilegible no se juzga: nunca rechaza por eso', () => {
+    const blanca = { gris: new Uint8Array(900 * 900).fill(250), width: 900, height: 900 };
+
+    assert.deepEqual(detalleDe(blanca), { detalle_e1: 0 });
+    assert.ok(!analizarFuenteSobre(blanca).motivos.includes('ampliada'));
+
+    // Metricas sueltas sin las del detalle (cliente viejo): sin juicio.
+    const base = { lado_corto: 3000, brillo: 180, p95: 250, contraste: 60, nitidez: 5000, aspecto: 0.75 };
+
+    assert.equal(Calidad.clasificar(base, Calidad.UMBRALES).nivel, 'ok');
+    assert.equal(Calidad.clasificar({ ...base, detalle_e1: 300 }, Calidad.UMBRALES).nivel, 'ok');
+});
+
+test('detalle: clasificar. suave por r2/r4, bloques por fino/r4/pr, y las barreras que evitan falsos positivos', () => {
+    const base = { lado_corto: 3000, brillo: 180, p95: 250, contraste: 60, nitidez: 5000, aspecto: 0.75 };
+    const u = Calidad.UMBRALES;
+    const con = (extra) => Calidad.clasificar({ ...base, ...extra }, u);
+
+    // Interpolacion suave: aviso con r4 moderado, mala con r4 alto.
+    assert.equal(con({ detalle_e1: 300, detalle_r2: 2.8, detalle_r4: 5.3 }).nivel, 'aviso');
+    assert.equal(con({ detalle_e1: 300, detalle_r2: 3.4, detalle_r4: 9.7 }).nivel, 'mala');
+    assert.deepEqual(con({ detalle_e1: 300, detalle_r2: 2.8, detalle_r4: 5.3 }).motivos, ['ampliada']);
+    // Escaner o foto nitida: r2 ~1.9.
+    assert.equal(con({ detalle_e1: 2800, detalle_r2: 1.92, detalle_r4: 2.5, detalle_fino: 0.27, detalle_bordes: 20000, detalle_pr: 0.48 }).nivel, 'ok');
+    // Bloques: mala (x4 o mas), aviso (x3).
+    const bloques = { detalle_e1: 600, detalle_r2: 2.0, detalle_bordes: 25000, detalle_pr: 0.2 };
+
+    assert.equal(con({ ...bloques, detalle_r4: 4.0, detalle_fino: 0 }).nivel, 'mala');
+    assert.equal(con({ ...bloques, detalle_r4: 3.5, detalle_fino: 0.07 }).nivel, 'aviso');
+    // Barreras: con bordes finos, con la rejilla repartida, con pocos bordes, sin energia o sin el perfil, no es bloques.
+    assert.equal(con({ ...bloques, detalle_r4: 4.0, detalle_fino: 0.3 }).nivel, 'ok');
+    assert.equal(con({ ...bloques, detalle_r4: 4.0, detalle_fino: 0, detalle_pr: 0.5 }).nivel, 'ok');
+    assert.equal(con({ ...bloques, detalle_r4: 4.0, detalle_fino: 0, detalle_bordes: 50 }).nivel, 'ok');
+    assert.equal(con({ ...bloques, detalle_r4: 4.0, detalle_fino: 0, detalle_e1: 20 }).nivel, 'ok');
+    assert.equal(con({ detalle_e1: 600, detalle_r2: 2.0, detalle_r4: 4.0, detalle_fino: 0, detalle_bordes: 25000 }).nivel, 'ok');
+    // Desenfoque con ruido (r4 alto, fino alto): lo mide la nitidez, no esta regla.
+    assert.equal(con({ detalle_e1: 245, detalle_r2: 1.99, detalle_r4: 5.8, detalle_fino: 0.6, detalle_bordes: 49000, detalle_pr: 0.5 }).nivel, 'ok');
+});
+
+test('detalle: la foto pixelada se rechaza, entra en la valvula de 3 intentos y su resumen conserva el detalle', () => {
+    const r = analizarFuenteSobre(ampliarBloques(reducirCaja(fotoNitida960(), 6), 6));
+    const contador = Calidad.crearContadorRechazos(almacenFalso());
+
+    assert.equal(r.nivel, 'mala');
+    contador.registrar('acta:9');
+    contador.registrar('acta:9');
+    assert.equal(contador.permiteExcepcion('acta:9'), false);
+    contador.registrar('acta:9');
+    assert.equal(contador.permiteExcepcion('acta:9'), true);
+
+    const resumen = Calidad.resumenParaServidor(r, true, 3);
+
+    assert.ok(resumen.motivos.includes('ampliada'));
+    assert.equal(resumen.metricas.detalle_fino, 0);
+    assert.equal(typeof resumen.metricas.detalle_r4, 'number');
+    // Despues de JSON, igual que viaja a la cola.
+    assert.deepEqual(JSON.parse(JSON.stringify(resumen)), resumen);
+});
+
+test('detalle: texto al testigo y umbrales', () => {
+    const t = Calidad.TEXTOS.ampliada;
+
+    assert.match(t.consejo, /muy poca resolucion \(parece ampliada o reenviada\)/);
+    assert.match(t.consejo, /Toma la foto directamente con la camara, acercando el celular al acta, sin usar zoom/);
+
+    const m = Calidad.mensajeRechazo({ nivel: 'mala', motivos: ['ampliada'] });
+
+    assert.equal(m.motivos[0].motivo, 'ampliada');
+    assert.match(Calidad.textoAviso({ nivel: 'aviso', motivos: ['ampliada'] }), /sin usar zoom/);
+    // El servidor puede ajustar los umbrales nuevos desde data-calidad-foto.
+    const u = Calidad.umbralesDe('{"detalle_suave_r2": 3.0, "detalle_inventado": 1}');
+
+    assert.equal(u.detalle_suave_r2, 3.0);
+    assert.equal(u.detalle_inventado, undefined);
+    assert.equal(Calidad.UMBRALES.detalle_suave_r2, 2.6);
+});
+
+test('acta: sin cargo elegido la tarjeta dice "Elige el cargo para ver los candidatos."; "no tiene candidatos" solo con un cargo elegido', () => {
+    const js = fs.readFileSync(path.join(__dirname, '../../assets/js/testigos.js'), 'utf8');
+    const vista = fs.readFileSync(path.join(__dirname, '../../views/pages/testigos/acta.php'), 'utf8');
+
+    assert.match(vista, /Elige el cargo para ver los candidatos\./);
+    assert.match(js, /Elige el cargo para ver los candidatos\./);
+
+    const sinCargo = js.indexOf('if (!selectorCargo.value)');
+    const pideCandidatos = js.indexOf("'/api/preconteo/candidatos?election_position_id='");
+    const sinCandidatos = js.indexOf('Ese cargo no tiene candidatos registrados.');
+
+    assert.ok(sinCargo > 0 && sinCargo < pideCandidatos, 'sin cargo no se pide nada');
+    assert.ok(sinCandidatos > pideCandidatos, 'el mensaje de "no tiene candidatos" solo despues de pedir los de un cargo elegido');
+});
+
+test('detalle: intermedio (imagecopyresampled x4+): r2 suave pero sin bordes finos = mala; x3, suave x2 y fotos suaves con bordes finos siguen en aviso', () => {
+    const base = { lado_corto: 3000, brillo: 180, p95: 250, contraste: 60, nitidez: 5000, aspecto: 0.75 };
+    const con = (extra) => Calidad.clasificar({ ...base, detalle_e1: 300, detalle_bordes: 20000, detalle_pr: 0.3, ...extra }, Calidad.UMBRALES);
+
+    // Medidas reales de gob-40-001-01-01-004.png a 1/4 y 1/10 y vuelta con imagecopyresampled.
+    assert.equal(con({ detalle_r2: 2.801, detalle_r4: 6.227, detalle_fino: 0.003 }).nivel, 'mala');
+    assert.equal(con({ detalle_r2: 2.767, detalle_r4: 6.337, detalle_fino: 0 }).nivel, 'mala');
+    assert.equal(con({ detalle_r2: 2.919, detalle_r4: 5.763, detalle_fino: 0.03 }).nivel, 'aviso', 'x3');
+    assert.equal(con({ detalle_r2: 2.8, detalle_r4: 5.3, detalle_fino: 0.14 }).nivel, 'aviso', 'suave x2');
+    assert.equal(con({ detalle_r2: 2.86, detalle_r4: 3.8, detalle_fino: 0.01 }).nivel, 'aviso', 'foto suave: r4 bajo');
+    assert.equal(con({ detalle_r2: 2.8, detalle_r4: 6.2, detalle_fino: 0.01, detalle_pr: 0.6 }).nivel, 'aviso', 'bordes repartidos');
+    assert.equal(con({ detalle_r2: 2.8, detalle_r4: 6.2, detalle_fino: 0.01, detalle_bordes: 50 }).nivel, 'aviso', 'pocos bordes');
+});

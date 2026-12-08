@@ -24,6 +24,11 @@
  * Los umbrales de 'mala' son conservadores: solo casos claros. Un testigo frustrado en
  * la mesa es peor que una foto mediocre.
  *
+ * Detalle fino (foto reescalada o pixelada): la miniatura de 800 px esconde una foto ampliada (al reducirla se
+ * pierde la diferencia), asi que ademas se mide un recorte central de 512 px A RESOLUCION NATIVA (a la escala en
+ * que se envia: lado largo 3200). Ver metricasDetalle y los umbrales detalle_* (calibracion en
+ * tests/fixtures/e14-celular/README.md). El servidor aplica exactamente lo mismo.
+ *
  * Sin DOM ni localStorage en las funciones puras: se prueban con node:test.
  */
 (function (raiz) {
@@ -37,6 +42,15 @@
 
     /** Luminancia desde la que un pixel cuenta como "quemado". */
     var QUEMADO_MIN = 250;
+
+    /** Lado del recorte central en que se mide el detalle fino, a resolucion nativa. */
+    var LADO_RECORTE = 512;
+
+    /** Lado largo al que la app reduce la foto antes de enviarla (testigos-cola.js); el recorte se mide a esa escala. */
+    var LADO_NATIVO = 3200;
+
+    /** Salto de luminancia entre pixeles vecinos desde el que cuenta como borde. */
+    var BORDE_FUERTE = 24;
 
     /** Rechazos seguidos tras los que se ofrece el envio para revision manual. */
     var INTENTOS_PARA_EXCEPCION = 3;
@@ -56,6 +70,14 @@
      *                manuscritos siguen legibles hasta ~200 y dejan de serlo hacia ~120. "malo" < 90 (ilegible
      *                sin duda), "aviso" < 300.
      *   aspecto    : ancho/alto. El E-14 es un documento vertical alto (~0.33-0.75).
+     *   detalle_*  : foto reescalada, medida en un recorte nativo (ver metricasDetalle). e1 = energia de bordes,
+     *                r2 = E2/E1 y r4 = E4/E1 (E_d = media del cuadrado de la diferencia a d pixeles), fino = fraccion
+     *                de bordes con otro borde a <= 2 px.
+     *                Interpolacion suave (zoom, captura ampliada, reenvio): r2 >= 2.6 (x2 ~2.8, x3 ~3.3; escaner 1.9);
+     *                con ella, r4 >= 8.8 (~x4 o mas) = 'mala', menos = 'aviso'.
+     *                Bloques (vecino mas cercano): sin ningun borde fino, fino <= 0.06 y r4 >= 3.7 = 'mala' (x4 o mas),
+     *                fino <= 0.10 y r4 >= 3.2 = 'aviso' (x3); ademas pr <= 0.4 (los bordes solo en la rejilla de los
+     *                bloques). Un escaner o foto nitida: fino >= 0.13, r4 <= 2.9, pr >= 0.45.
      */
     var UMBRALES = {
         lado_corto_malo: 600,
@@ -71,7 +93,20 @@
         nitidez_malo: 90,
         nitidez_aviso: 300,
         aspecto_malo: 1.6,
-        aspecto_aviso: 1.1
+        aspecto_aviso: 1.1,
+        detalle_e1_min: 5,
+        detalle_suave_r2: 2.6,
+        detalle_suave_r4_malo: 8.8,
+        detalle_bloques_e1_min: 50,
+        detalle_bloques_bordes_min: 200,
+        detalle_bloques_fino_malo: 0.06,
+        detalle_bloques_fino_aviso: 0.1,
+        detalle_bloques_r4_malo: 3.7,
+        detalle_bloques_r4_aviso: 3.2,
+        detalle_bloques_pr_max: 0.4,
+        detalle_mixto_fino_malo: 0.02,
+        detalle_mixto_r4_malo: 5.0,
+        detalle_mixto_pr_max: 0.5
     };
 
     /** Texto para el testigo: que paso y como corregirlo. */
@@ -99,6 +134,10 @@
         apaisada: {
             corto: 'acta incompleta o de lado',
             consejo: 'Gira el celular a vertical y encuadra el acta completa, con las 4 esquinas visibles.'
+        },
+        ampliada: {
+            corto: 'muy poca resolucion (parece ampliada o reenviada)',
+            consejo: 'La foto tiene muy poca resolucion (parece ampliada o reenviada). Toma la foto directamente con la camara, acercando el celular al acta, sin usar zoom.'
         }
     };
 
@@ -238,6 +277,173 @@
         };
     }
 
+    /**
+     * Dimensiones del recorte central y de la region de la fuente que lo origina (mismo calculo que el servidor,
+     * CalidadFotoActa::metricasDetalle). `escala` lleva la fuente al lado largo LADO_NATIVO (nunca agranda); la
+     * region se lee de la fuente a su tamano real y se dibuja en el recorte a `cw` x `ch`. Devuelve null si es muy pequeno.
+     */
+    function dimensionesRecorte(ancho, alto) {
+        var largo = Math.max(ancho, alto);
+
+        if (!(largo > 0)) {
+            return null;
+        }
+
+        var escala = Math.min(1, LADO_NATIVO / largo);
+        var cw = Math.min(LADO_RECORTE, Math.round(ancho * escala));
+        var ch = Math.min(LADO_RECORTE, Math.round(alto * escala));
+
+        if (cw < 16 || ch < 16) {
+            return null;
+        }
+
+        var sw = Math.min(ancho, Math.round(cw / escala));
+        var sh = Math.min(alto, Math.round(ch / escala));
+
+        return {
+            cw: cw,
+            ch: ch,
+            sw: sw,
+            sh: sh,
+            sx: Math.floor((ancho - sw) / 2),
+            sy: Math.floor((alto - sh) / 2)
+        };
+    }
+
+    /** Razon de participacion de un perfil de gradiente (ver CalidadFotoActa::participacion). */
+    function participacion(perfil) {
+        var suma = 0;
+        var cuadrados = 0;
+
+        for (var i = 0; i < perfil.length; i++) {
+            suma += perfil[i];
+            cuadrados += perfil[i] * perfil[i];
+        }
+
+        return cuadrados > 0 ? (suma * suma) / (perfil.length * cuadrados) : 0;
+    }
+
+    /**
+     * Detalle fino de un recorte en grises (Uint8Array cw x ch) a resolucion nativa, igual que
+     * CalidadFotoActa::metricasDetalle: detalle_e1 (E1: media del cuadrado de la diferencia entre vecinos, en horizontal
+     * y vertical), detalle_r2 (E2/E1), detalle_r4 (E4/E1), detalle_fino (fraccion de bordes con otro a <= 2 px) y
+     * detalle_bordes (intervalos medidos). Si no hay bordes (E1 = 0) devuelve solo detalle_e1.
+     */
+    function metricasDetalle(g, cw, ch) {
+        var suma = { 1: 0, 2: 0, 4: 0 };
+        var cuenta = { 1: 0, 2: 0, 4: 0 };
+        var pasos = [1, 2, 4];
+        var x;
+        var y;
+        var i;
+        var v;
+
+        for (var p = 0; p < pasos.length; p++) {
+            var d = pasos[p];
+            var s = 0;
+
+            for (y = 0; y < ch; y++) {
+                var base = y * cw;
+
+                for (x = 0; x < cw - d; x++) {
+                    v = g[base + x + d] - g[base + x];
+                    s += v * v;
+                }
+            }
+
+            var salto = d * cw;
+
+            for (i = 0; i < (ch - d) * cw; i++) {
+                v = g[i + salto] - g[i];
+                s += v * v;
+            }
+
+            suma[d] = s;
+            cuenta[d] = (cw - d) * ch + cw * (ch - d);
+        }
+
+        var e1 = suma[1] / cuenta[1];
+        var salida = { detalle_e1: redondear(e1, 2) };
+
+        if (e1 <= 0) {
+            return salida;
+        }
+
+        // Bordes (tramos de saltos fuertes contiguos) y su separacion: filas primero, luego columnas.
+        var intervalos = 0;
+        var finos = 0;
+        var perfilX = new Float64Array(Math.max(0, cw - 1));
+        var perfilY = new Float64Array(Math.max(0, ch - 1));
+
+        for (y = 0; y < ch; y++) {
+            var fila = y * cw;
+            var enBorde = false;
+            var finAnterior = -100;
+
+            for (x = 0; x < cw - 1; x++) {
+                v = g[fila + x + 1] - g[fila + x];
+                perfilX[x] += v < 0 ? -v : v;
+
+                if (v >= BORDE_FUERTE || -v >= BORDE_FUERTE) {
+                    if (!enBorde) {
+                        enBorde = true;
+
+                        if (finAnterior >= 0) {
+                            intervalos++;
+
+                            if (x - finAnterior <= 2) {
+                                finos++;
+                            }
+                        }
+                    }
+                } else if (enBorde) {
+                    enBorde = false;
+                    finAnterior = x - 1;
+                }
+            }
+        }
+
+        var enBordeV = new Uint8Array(cw);
+        var finAnteriorV = new Int32Array(cw).fill(-100);
+
+        for (y = 0; y < ch - 1; y++) {
+            var filaV = y * cw;
+
+            for (x = 0; x < cw; x++) {
+                v = g[filaV + cw + x] - g[filaV + x];
+                perfilY[y] += v < 0 ? -v : v;
+
+                if (v >= BORDE_FUERTE || -v >= BORDE_FUERTE) {
+                    if (!enBordeV[x]) {
+                        enBordeV[x] = 1;
+
+                        if (finAnteriorV[x] >= 0) {
+                            intervalos++;
+
+                            if (y - finAnteriorV[x] <= 2) {
+                                finos++;
+                            }
+                        }
+                    }
+                } else if (enBordeV[x]) {
+                    enBordeV[x] = 0;
+                    finAnteriorV[x] = y - 1;
+                }
+            }
+        }
+
+        salida.detalle_r2 = redondear((suma[2] / cuenta[2]) / e1, 3);
+        salida.detalle_r4 = redondear((suma[4] / cuenta[4]) / e1, 3);
+        salida.detalle_bordes = intervalos;
+        salida.detalle_pr = redondear(Math.max(participacion(perfilX), participacion(perfilY)), 3);
+
+        if (intervalos > 0) {
+            salida.detalle_fino = redondear(finos / intervalos, 3);
+        }
+
+        return salida;
+    }
+
     function incluye(lista, valor) {
         return lista.indexOf(valor) !== -1;
     }
@@ -304,6 +510,46 @@
             avisos.push('apaisada');
         }
 
+        // Detalle fino: foto reescalada (umbrales detalle_*). Sin las metricas (recorte sin bordes, no medido) no juzga.
+        if (m.detalle_e1 !== undefined && m.detalle_r2 !== undefined && m.detalle_r4 !== undefined) {
+            var e1 = Number(m.detalle_e1);
+            var r2 = Number(m.detalle_r2);
+            var r4 = Number(m.detalle_r4);
+
+            if (e1 >= umbrales.detalle_e1_min && r2 >= umbrales.detalle_suave_r2) {
+                // Interpolacion suave.
+                if (
+                    r4 >= umbrales.detalle_suave_r4_malo
+                    || (
+                        m.detalle_fino !== undefined && m.detalle_bordes !== undefined && m.detalle_pr !== undefined
+                        && e1 >= umbrales.detalle_bloques_e1_min
+                        && Number(m.detalle_bordes) >= umbrales.detalle_bloques_bordes_min
+                        && Number(m.detalle_fino) <= umbrales.detalle_mixto_fino_malo
+                        && Number(m.detalle_pr) <= umbrales.detalle_mixto_pr_max
+                        && r4 >= umbrales.detalle_mixto_r4_malo
+                    )
+                ) {
+                    malos.push('ampliada');
+                } else {
+                    avisos.push('ampliada');
+                }
+            } else if (
+                m.detalle_fino !== undefined && m.detalle_bordes !== undefined && m.detalle_pr !== undefined
+                && Number(m.detalle_pr) <= umbrales.detalle_bloques_pr_max
+                && e1 >= umbrales.detalle_bloques_e1_min
+                && Number(m.detalle_bordes) >= umbrales.detalle_bloques_bordes_min
+            ) {
+                // Pixelado en bloques: sin ningun borde fino.
+                var fino = Number(m.detalle_fino);
+
+                if (fino <= umbrales.detalle_bloques_fino_malo && r4 >= umbrales.detalle_bloques_r4_malo) {
+                    malos.push('ampliada');
+                } else if (fino <= umbrales.detalle_bloques_fino_aviso && r4 >= umbrales.detalle_bloques_r4_aviso) {
+                    avisos.push('ampliada');
+                }
+            }
+        }
+
         var todos = [];
         malos.concat(avisos).forEach(function (motivo) {
             if (!incluye(todos, motivo)) {
@@ -320,9 +566,10 @@
 
     /**
      * Analiza los pixeles ya reducidos (ImageData). `original` son las dimensiones de la foto
-     * tal como salio de la camara (la resolucion se mide ahi, no en la version reducida).
+     * tal como salio de la camara (la resolucion se mide ahi, no en la version reducida). `detalle` son las
+     * metricas del recorte nativo (metricasDetalle), opcionales.
      */
-    function analizarPixeles(datos, original, umbrales) {
+    function analizarPixeles(datos, original, umbrales, detalle) {
         var gris = aGrises(datos.data, datos.width, datos.height);
         var metricas = calcularMetricas(gris, datos.width, datos.height);
         var ancho = original && original.ancho > 0 ? original.ancho : datos.width;
@@ -332,6 +579,14 @@
         metricas.alto = alto;
         metricas.lado_corto = Math.min(ancho, alto);
         metricas.aspecto = redondear(ancho / alto, 3);
+
+        if (detalle && typeof detalle === 'object') {
+            for (var clave in detalle) {
+                if (Object.prototype.hasOwnProperty.call(detalle, clave)) {
+                    metricas[clave] = detalle[clave];
+                }
+            }
+        }
 
         return clasificar(metricas, umbrales || UMBRALES);
     }
@@ -344,16 +599,17 @@
      */
     function analizarFuente(fuente, anchoOriginal, altoOriginal, umbrales, crearLienzo) {
         try {
-            var medidas = dimensionesAnalisis(anchoOriginal, altoOriginal);
-            var lienzo = crearLienzo
-                ? crearLienzo(medidas.ancho, medidas.alto)
-                : (function () {
-                    var c = raiz.document.createElement('canvas');
-                    c.width = medidas.ancho;
-                    c.height = medidas.alto;
+            var nuevoLienzo = crearLienzo || function (ancho, alto) {
+                var c = raiz.document.createElement('canvas');
+                c.width = ancho;
+                c.height = alto;
 
-                    return c;
-                })();
+                return c;
+            };
+            // Primero el recorte nativo (la fuente se dibuja luego reducida; ver detalleDeFuente).
+            var detalle = detalleDeFuente(fuente, anchoOriginal, altoOriginal, nuevoLienzo);
+            var medidas = dimensionesAnalisis(anchoOriginal, altoOriginal);
+            var lienzo = nuevoLienzo(medidas.ancho, medidas.alto);
             var contexto = lienzo.getContext('2d', { willReadFrequently: true });
 
             if ('imageSmoothingQuality' in contexto) {
@@ -363,12 +619,51 @@
             contexto.drawImage(fuente, 0, 0, medidas.ancho, medidas.alto);
 
             var datos = contexto.getImageData(0, 0, medidas.ancho, medidas.alto);
-            var resultado = analizarPixeles(datos, { ancho: anchoOriginal, alto: altoOriginal }, umbrales);
+            var resultado = analizarPixeles(datos, { ancho: anchoOriginal, alto: altoOriginal }, umbrales, detalle);
 
             lienzo.width = 0;
             lienzo.height = 0;
 
             return resultado;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    /**
+     * Mide el detalle fino en el recorte central de la fuente a su resolucion real (escalada a LADO_NATIVO si es
+     * mas grande). La fuente es el lienzo que la app envia (ya a <= 3200 px) o la foto original. Si algo falla o el
+     * navegador devuelve otro tamano, devuelve null: sin la metrica no se juzga (nunca se rechaza por eso).
+     */
+    function detalleDeFuente(fuente, anchoOriginal, altoOriginal, crearLienzo) {
+        try {
+            var ancho = Number(fuente && (fuente.naturalWidth || fuente.width)) || anchoOriginal;
+            var alto = Number(fuente && (fuente.naturalHeight || fuente.height)) || altoOriginal;
+            var r = dimensionesRecorte(ancho, alto);
+
+            if (!r) {
+                return null;
+            }
+
+            var lienzo = crearLienzo(r.cw, r.ch);
+            var contexto = lienzo.getContext('2d', { willReadFrequently: true });
+
+            if ('imageSmoothingQuality' in contexto) {
+                contexto.imageSmoothingQuality = 'high';
+            }
+
+            contexto.drawImage(fuente, r.sx, r.sy, r.sw, r.sh, 0, 0, r.cw, r.ch);
+
+            var datos = contexto.getImageData(0, 0, r.cw, r.ch);
+
+            lienzo.width = 0;
+            lienzo.height = 0;
+
+            if (!datos || datos.width !== r.cw || datos.height !== r.ch) {
+                return null;
+            }
+
+            return metricasDetalle(aGrises(datos.data, r.cw, r.ch), r.cw, r.ch);
         } catch (e) {
             return null;
         }
@@ -423,6 +718,13 @@
                 aspecto: m.aspecto
             }
         };
+
+        // Detalle fino: solo las que se midieron (el recorte puede no haberse podido leer).
+        ['detalle_e1', 'detalle_r2', 'detalle_r4', 'detalle_fino', 'detalle_bordes', 'detalle_pr'].forEach(function (clave) {
+            if (m[clave] !== undefined) {
+                resumen.metricas[clave] = m[clave];
+            }
+        });
 
         if (forzada === true) {
             resumen.forzada = true;
@@ -492,11 +794,16 @@
         LADO_ANALISIS: LADO_ANALISIS,
         NEGRO_MAX: NEGRO_MAX,
         QUEMADO_MIN: QUEMADO_MIN,
+        LADO_RECORTE: LADO_RECORTE,
+        LADO_NATIVO: LADO_NATIVO,
+        BORDE_FUERTE: BORDE_FUERTE,
         INTENTOS_PARA_EXCEPCION: INTENTOS_PARA_EXCEPCION,
         UMBRALES: UMBRALES,
         TEXTOS: TEXTOS,
         umbralesDe: umbralesDe,
         dimensionesAnalisis: dimensionesAnalisis,
+        dimensionesRecorte: dimensionesRecorte,
+        metricasDetalle: metricasDetalle,
         aGrises: aGrises,
         calcularMetricas: calcularMetricas,
         clasificar: clasificar,

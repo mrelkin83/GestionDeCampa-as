@@ -34,8 +34,8 @@ final class CalidadFotoEnvio
     public const ALERTA_FORZADA = 'FOTO_RECHAZADA_FORZADA';
 
     private const NIVELES = ['ok', 'aviso', 'mala'];
-    private const MOTIVOS = ['resolucion_baja', 'oscura', 'sobreexpuesta', 'poco_contraste', 'borrosa', 'apaisada'];
-    private const METRICAS = ['lado_corto', 'brillo', 'p95', 'pct_oscuro', 'pct_quemado', 'contraste', 'nitidez', 'aspecto'];
+    private const MOTIVOS = ['resolucion_baja', 'oscura', 'sobreexpuesta', 'poco_contraste', 'borrosa', 'apaisada', 'ampliada'];
+    private const METRICAS = ['lado_corto', 'brillo', 'p95', 'pct_oscuro', 'pct_quemado', 'contraste', 'nitidez', 'aspecto', 'detalle_e1', 'detalle_r2', 'detalle_r4', 'detalle_fino', 'detalle_bordes', 'detalle_pr'];
 
     /** @param Closure(string): ?array $evaluador  sustituye a CalidadFotoActa::evaluar (pruebas) */
     public function __construct(private readonly ?Closure $evaluador = null)

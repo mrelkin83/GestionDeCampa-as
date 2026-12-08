@@ -8,6 +8,7 @@ declare(strict_types=1);
  *   php scripts/degradar-banco-e14.php [--origen=tests/fixtures/e14-ciego] [--salida=tests/fixtures/e14-celular-sintetico]
  *                                      [--semilla=14] [--condicion=mezcla|buena|sombra|luz_baja|inclinado|desenfoque|flash|muy_oscura|muy_borrosa]
  *                                      [--limite=N] [--ancho=1500] [--alto=2000]
+ *                                      [--cada=N] [--factores=2,3,4,6,10]
  *
  * A cada PNG le aplica (con GD, determinista segun la semilla): fondo de mesa alrededor,
  * rotacion leve, perspectiva (trapecio), sombra en gradiente, desenfoque, ruido de sensor y
@@ -28,6 +29,15 @@ declare(strict_types=1);
  *   flash       reflejo del flash: una mancha quemada sobre la hoja
  *   muy_oscura  casi sin luz: queda ~10 % del brillo y mucho ruido (deberia salir 'mala')
  *   muy_borrosa desenfoque extremo, digitos ilegibles (deberia salir 'mala')
+ *
+ * Condicion aparte, solo con --condicion=ampliada (no entra en "mezcla"): imagen REESCALADA, la que hace un zoom
+ * digital, una captura ampliada o un reenvio por mensajeria. Cada acta se reduce a 1/k y se vuelve a ampliar a su
+ * tamano original (sin marco ni sombra: aisla la perdida de detalle), y se recomprime en JPEG de calidad 60-85
+ * (segun la semilla). Por cada factor k de --factores (por defecto 2,3,4,6,10) genera dos fotos:
+ *   ampliada_bloques_xK  ampliacion por vecino mas cercano (pixeles cuadrados visibles)
+ *   ampliada_suave_xK    ampliacion bilineal o bicubica (alterna segun la semilla; borrosa, sin escalones)
+ * Esperado de CalidadFotoActa: x2-x3 'aviso', >= x4 'mala' (x2 en bloques no se distingue de un escaneo nitido).
+ * --cada=N toma 1 de cada N actas del origen (para repartir entre corporaciones); --limite cuenta actas.
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -41,7 +51,7 @@ if (!function_exists('imagecreatetruecolor')) {
 }
 
 $base = dirname(__DIR__);
-$o = getopt('', ['origen::', 'salida::', 'semilla::', 'condicion::', 'limite::', 'ancho::', 'alto::']);
+$o = getopt('', ['origen::', 'salida::', 'semilla::', 'condicion::', 'limite::', 'ancho::', 'alto::', 'cada::', 'factores::']);
 $origen = rtrim((string) ($o['origen'] ?? $base . '/tests/fixtures/e14-ciego'), '/\\');
 $salida = rtrim((string) ($o['salida'] ?? $base . '/tests/fixtures/e14-celular-sintetico'), '/\\');
 $semilla = (int) ($o['semilla'] ?? 14);
@@ -52,8 +62,11 @@ $altoSalida = max(800, (int) ($o['alto'] ?? 2000));
 
 const CONDICIONES = ['buena', 'sombra', 'luz_baja', 'inclinado', 'desenfoque', 'flash', 'muy_oscura', 'muy_borrosa'];
 
-if ($pedida !== 'mezcla' && !in_array($pedida, CONDICIONES, true)) {
-    fwrite(STDERR, 'Condicion desconocida: ' . $pedida . ' (usa mezcla o ' . implode(', ', CONDICIONES) . ").\n");
+$cada = max(1, (int) ($o['cada'] ?? 1));
+$factores = array_values(array_filter(array_map('floatval', explode(',', (string) ($o['factores'] ?? '2,3,4,6,10'))), static fn (float $f): bool => $f > 1.0));
+
+if ($pedida !== 'mezcla' && $pedida !== 'ampliada' && !in_array($pedida, CONDICIONES, true)) {
+    fwrite(STDERR, 'Condicion desconocida: ' . $pedida . ' (usa mezcla, ampliada o ' . implode(', ', CONDICIONES) . ").\n");
     exit(1);
 }
 
@@ -184,6 +197,36 @@ function manchaFlash(GdImage $img): void
     }
 }
 
+/**
+ * Reduce $escaneo a 1/$k y lo vuelve a ampliar a su tamano. $bloques = vecino mas cercano; si no, bilineal o bicubico.
+ * Devuelve una imagen de color verdadero.
+ */
+function reescalar(GdImage $escaneo, float $k, bool $bloques, bool $bicubico): GdImage
+{
+    $w = imagesx($escaneo);
+    $h = imagesy($escaneo);
+    $pw = max(4, (int) round($w / $k));
+    $ph = max(4, (int) round($h / $k));
+    $pequena = imagecreatetruecolor($pw, $ph);
+    imagecopyresampled($pequena, $escaneo, 0, 0, 0, 0, $pw, $ph, $w, $h);
+
+    if ($bloques) {
+        $grande = imagecreatetruecolor($w, $h);
+        imagecopyresized($grande, $pequena, 0, 0, 0, 0, $w, $h, $pw, $ph);
+    } else {
+        $grande = imagescale($pequena, $w, $h, $bicubico ? IMG_BICUBIC : IMG_BILINEAR_FIXED);
+
+        if ($grande === false) {
+            $grande = imagecreatetruecolor($w, $h);
+            imagecopyresampled($grande, $pequena, 0, 0, 0, 0, $w, $h, $pw, $ph);
+        }
+    }
+
+    imagedestroy($pequena);
+
+    return $grande;
+}
+
 $fotos = glob($origen . '/*.png') ?: [];
 sort($fotos);
 $hechas = 0;
@@ -195,7 +238,46 @@ foreach ($fotos as $indice => $ruta) {
         break;
     }
 
+    if ($indice % $cada !== 0) {
+        continue;
+    }
+
     $nombre = pathinfo($ruta, PATHINFO_FILENAME);
+
+    if ($pedida === 'ampliada') {
+        mt_srand($semilla * 100003 + crc32($nombre));
+        $original = @imagecreatefrompng($ruta);
+
+        if ($original === false) {
+            fwrite(STDERR, "No se pudo leer {$nombre}.png
+");
+            continue;
+        }
+
+        $bicubico = azar() < 0.5;
+        $esperado = $origen . '/' . $nombre . '.esperado.json';
+
+        foreach ($factores as $k) {
+            foreach ([true, false] as $bloques) {
+                $calidadJpeg = mt_rand(60, 85);
+                $imagen = reescalar($original, $k, $bloques, $bicubico);
+                $etiqueta = 'ampliada_' . ($bloques ? 'bloques' : 'suave') . '_x' . rtrim(rtrim(number_format($k, 1, '.', ''), '0'), '.');
+                imagejpeg($imagen, $salida . '/' . $nombre . '__sintetico__' . $etiqueta . '.jpg', $calidadJpeg);
+                imagedestroy($imagen);
+
+                if (is_file($esperado)) {
+                    copy($esperado, $salida . '/' . $nombre . '__sintetico__' . $etiqueta . '.esperado.json');
+                }
+
+                $porCondicion[$etiqueta] = ($porCondicion[$etiqueta] ?? 0) + 1;
+            }
+        }
+
+        imagedestroy($original);
+        ++$hechas;
+        continue;
+    }
+
     $condicion = $pedida === 'mezcla' ? CONDICIONES[$indice % count(CONDICIONES)] : $pedida;
     mt_srand($semilla * 100003 + crc32($nombre));
 
@@ -298,7 +380,14 @@ foreach ($fotos as $indice => $ruta) {
     ++$hechas;
 }
 
-fwrite(STDOUT, sprintf("Generadas %d fotos sinteticas en %s (semilla %d, %.1f s).\n", $hechas, $salida, $semilla, microtime(true) - $inicio));
+fwrite(STDOUT, sprintf(
+    "Generadas %d fotos sinteticas%s en %s (semilla %d, %.1f s).\n",
+    $pedida === 'ampliada' ? array_sum($porCondicion) : $hechas,
+    $pedida === 'ampliada' ? " de {$hechas} actas" : '',
+    $salida,
+    $semilla,
+    microtime(true) - $inicio
+));
 ksort($porCondicion);
 
 foreach ($porCondicion as $c => $n) {

@@ -29,7 +29,7 @@ $this->section('content');
     <div class="rounded-xl border border-gray-200 bg-white p-4">
         <h2 class="mb-3 text-sm font-semibold text-gray-900">Votos por candidato</h2>
         <div data-candidatos>
-            <p class="text-sm text-gray-500">Elige primero el cargo.</p>
+            <p class="text-sm text-gray-500">Elige el cargo para ver los candidatos.</p>
         </div>
     </div>
 

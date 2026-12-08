@@ -1533,6 +1533,15 @@
 
         selectorCargo.addEventListener('change', function () {
             var contenedor = formularioActa.querySelector('[data-candidatos]');
+
+            // Sin cargo elegido no hay nada que pedir: no es "un cargo sin candidatos".
+            if (!selectorCargo.value) {
+                contenedor.innerHTML = '<p class="text-sm text-gray-500">Elige el cargo para ver los candidatos.</p>';
+                actualizarAvisoSuma();
+
+                return;
+            }
+
             contenedor.innerHTML = '<p class="text-sm text-gray-500">Cargando candidatos...</p>';
 
             api.pedir('GET', '/api/preconteo/candidatos?election_position_id=' + selectorCargo.value)
