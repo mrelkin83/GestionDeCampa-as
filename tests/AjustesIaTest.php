@@ -555,9 +555,15 @@ comprobar('Anthropic directo con respaldo: host api.anthropic.com, fallbacks y b
     && ($cuerpo['fallbacks'] ?? null) === 'default' && str_contains($pet->getHeaderLine('anthropic-beta'), 'server-side-fallback'));
 
 $costoLector = new ClaudeLectorE14(['transporter' => $mock]);
-$servicio->actualizar($ID_ANTHROPIC, ['precio_entrada_millon' => 10, 'precio_salida_millon' => 20]);
+// D4: el precio fijo del proveedor ya no cuenta; vale el del modelo (sobrescritura por proveedor + modelo).
+$servicio->actualizar($ID_ANTHROPIC, ['precio_entrada_millon' => 99, 'precio_salida_millon' => 99]);
+// Sin tabla por defecto, para que solo cuente la sobrescritura proveedor + modelo.
+foreach (array_keys((array) \App\Core\Config::get('ia_precios.modelos')) as $m) {
+    \App\Core\Config::set('ia_precios.modelos.' . $m, ['entrada' => null, 'salida' => null]);
+}
+(new \App\Services\PreciosIaService())->guardar($ID_ANTHROPIC, 'claude-opus-5-5', 10, 20);
 $resultado = $costoLector->leer($png, 'image/png', $contexto);
-comprobar('el costo se calcula con los precios del proveedor activo', abs($resultado->costoUsd - (1000 / 1_000_000 * 10 + 500 / 1_000_000 * 20)) < 0.000001, (string) $resultado->costoUsd);
+comprobar('el costo se calcula con el precio del modelo del proveedor activo (no con el fijo del proveedor)', abs($resultado->costoUsd - (1000 / 1_000_000 * 10 + 500 / 1_000_000 * 20)) < 0.000001, (string) $resultado->costoUsd);
 
 // El cliente se reconstruye si cambia la URL base.
 $mock->peticiones = [];

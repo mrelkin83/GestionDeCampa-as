@@ -214,7 +214,8 @@ class ComparadorE14
      *        el total y aun asi contradice al testigo).
      *
      * sufragantes_e11 no entra en la suma: es DUDOSA salvo que la IA lea
-     * e11 = votos_urna (o urna + incinerados) y el testigo digito otra cosa.
+     * e11 = votos_urna (o urna + incinerados), esa urna concuerde con la suma
+     * de las casillas leidas, y el testigo digito otra cosa.
      *
      * @param list<array<string, mixed>> $diferencias
      * @param array<string, mixed> $digitado
@@ -238,7 +239,12 @@ class ComparadorE14
                 $urna = $c['votos_urna'] ?? null;
                 $incinerados = (int) ($c['votos_incinerados'] ?? 0);
                 $e11 = (int) $d['ia'];
-                $confiable = $urna !== null && ($e11 === $urna || ($incinerados > 0 && $e11 === $urna + $incinerados));
+                // La urna leida solo respalda al e11 si ella misma concuerda con la
+                // suma de las casillas leidas: si la IA leyo mal el mismo numero en
+                // e11 y urna (p. ej. 189/189 con suma 187), no es una lectura confiable.
+                $urnaCuadra = ($consistencia['cuadra_urna'] ?? null) !== false;
+                $confiable = $urna !== null && $urnaCuadra
+                    && ($e11 === $urna || ($incinerados > 0 && $e11 === $urna + $incinerados));
 
                 if ($confiable) {
                     $criticas[] = $d;

@@ -753,7 +753,7 @@ comprobar('sin sesion redirige a la entrada', $sinSesion->status() === 302 && ($
 
 $entrar($testigo);
 $webTestigo = $app->handle(Request::create('GET', $paginaRev, [], [], $html));
-comprobar('un testigo no abre la revision: 403', $webTestigo->status() === 403, (string) $webTestigo->status());
+comprobar('un testigo no abre la revision: 302 a /testigos', $webTestigo->status() === 302 && ($webTestigo->headers()['Location'] ?? '') === '/testigos', $webTestigo->status() . ' ' . ($webTestigo->headers()['Location'] ?? ''));
 
 $entrar($coordinador);
 $webCoord = $app->handle(Request::create('GET', $paginaRev, [], [], $html));
@@ -805,7 +805,7 @@ $mensajeApi = static fn (array $cambios = []): string => (string) json_encode($c
 ]);
 
 $clienteFalso = new Anthropic\Client(apiKey: 'sk-ant-falsa-de-prueba', requestOptions: ['transporter' => $transportador, 'maxRetries' => 0]);
-$claude = new ClaudeLectorE14(['modelo_e14' => 'claude-opus-5-5', 'e14_esfuerzo' => 'medium', 'e14_fallback' => false], $clienteFalso);
+$claude = new ClaudeLectorE14(['modelo_e14' => 'claude-opus-5-5', 'e14_esfuerzo' => 'medium', 'e14_fallback' => false, 'precio_entrada_mtok' => 4, 'precio_salida_mtok' => 20], $clienteFalso);
 
 $contextoClaude = (new LecturaActaService())->construirContexto($rRev);
 $transportador->respuesta = $mensajeApi();
@@ -1060,7 +1060,7 @@ echo "=== 22. Tablero del dia D: quien puede abrirlo ===\n";
 
 $entrar($testigo);
 $tableroTestigo = $app->handle(Request::create('GET', '/dia-d', [], [], $html));
-comprobar('el testigo no abre el tablero: 403', $tableroTestigo->status() === 403, (string) $tableroTestigo->status());
+comprobar('el testigo no abre el tablero: 302 a /testigos', $tableroTestigo->status() === 302 && ($tableroTestigo->headers()['Location'] ?? '') === '/testigos', $tableroTestigo->status() . ' ' . ($tableroTestigo->headers()['Location'] ?? ''));
 $entrar($operador);
 $tableroOperador = $app->handle(Request::create('GET', '/dia-d', [], [], $html));
 comprobar('el operador de call center tampoco: 403', $tableroOperador->status() === 403, (string) $tableroOperador->status());
@@ -1842,6 +1842,17 @@ comprobar('e11 = urna + incinerados y el testigo digito otra cosa: CRITICAL', $t
 $ia011sinUrna = $lect6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171, [], 171, 167);
 $ia011sinUrna['totales']['votos_urna'] = null;
 comprobar('e11 sin urna leida con que contrastar: DUDOSA', $tipos6($cmp->comparar($dig6([0 => 50, 1 => 100, 2 => 0, 3 => 11, 4 => 0, 5 => 0], 2, 3, 5, 171), $ia011sinUrna, $ctx10)) === ['DISCREPANCIA_IA_DUDOSA']);
+
+// Fase D4, regla e11 con la urna que no cuadra: e11 = urna = 189 pero la suma de las casillas leidas es 187.
+$votos187 = [0 => 50, 1 => 100, 2 => 0, 3 => 27, 4 => 0, 5 => 0];
+$ia189 = $lect6($votos187, 2, 3, 5, 187, [], 189, 189);
+$r189 = $cmp->comparar($dig6($votos187, 2, 3, 5, 187), $ia189, $ctx10);
+comprobar('e11 = urna = 189 con suma leida 187 (cuadra_urna false): DUDOSA, no CRITICAL', ($r189['consistencia']['cuadra_urna'] ?? null) === false
+    && $tipos6($r189) === ['DISCREPANCIA_IA_DUDOSA'], json_encode([$r189['consistencia']['cuadra_urna'] ?? null, $tipos6($r189)]));
+$ia187 = $lect6($votos187, 2, 3, 5, 187, [], 187, 187);
+$r187 = $cmp->comparar($dig6($votos187, 2, 3, 5, 189), $ia187, $ctx10);
+comprobar('e11 = urna = suma = 187 y el testigo digito 189: CRITICAL', ($r187['consistencia']['cuadra_urna'] ?? null) !== false
+    && $tipos6($r187) === ['DISCREPANCIA_IA'], json_encode([$r187['consistencia']['cuadra_urna'] ?? null, $tipos6($r187)]));
 
 // ---- Mosaico ----
 echo "--- mosaico ---\n";

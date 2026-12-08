@@ -27,7 +27,8 @@ declare(strict_types=1);
  *   - actas con digitado correcto que reciben una alerta CRITICAL (falsas);
  *   - errores del testigo no detectados: se perturba +1 cada casilla (y una al
  *     azar por acta) y se mide que % no genera CRITICAL ni DUDOSA;
- *   - costo (con los precios del proveedor configurado) y tiempo por acta.
+ *   - costo (con el precio del MODELO realmente usado, por proveedor; ver config/ia_precios.php
+ *     y Ajustes > IA) y tiempo por acta, y el proveedor que leyo cada foto (y si fue el respaldo).
  *
  * Criterio para activar la lectura en produccion: precision >= 99 % en la
  * lectura cruda Y 0 alertas CRITICAL falsas en el pipeline Y errores del
@@ -63,6 +64,7 @@ if (is_file($base . '/vendor/autoload.php')) {
 App\Core\App::boot($base);
 
 use App\Core\Config;
+use App\Services\E14\CadenaLectorE14;
 use App\Services\E14\ClaudeLectorE14;
 use App\Services\E14\ConsistenciaLecturaE14;
 use App\Services\E14\FakeLectorE14;
@@ -129,11 +131,26 @@ $config = array_filter([
     'e14_esfuerzo' => $opciones['esfuerzo'] ?? null,
 ], static fn ($v): bool => is_string($v) && $v !== '');
 
-// Precios del proveedor configurado (USD por millon de tokens), no un valor fijo.
+// Costo (D4): ya no hay un precio fijo. Cada lectura trae el costo calculado con el precio de SU modelo
+// y proveedor (PreciosIaService); si ese precio no esta configurado el costo es una estimacion
+// conservadora y se marca "desconocido". --precio-entrada y --precio-salida (USD por millon de
+// tokens, los dos) fuerzan un precio unico para toda la evaluacion.
 $ia = (new ProveedorIaService())->configuracion();
-$precioEntrada = is_numeric($opciones['precio-entrada'] ?? null) ? (float) $opciones['precio-entrada'] : (float) ($ia['precio_entrada_mtok'] ?? 4);
-$precioSalida = is_numeric($opciones['precio-salida'] ?? null) ? (float) $opciones['precio-salida'] : (float) ($ia['precio_salida_mtok'] ?? 20);
-$costoDe = static fn (LecturaE14 $l): float => $l->tokensEntrada / 1_000_000 * $precioEntrada + $l->tokensSalida / 1_000_000 * $precioSalida;
+$precioForzado = is_numeric($opciones['precio-entrada'] ?? null) && is_numeric($opciones['precio-salida'] ?? null)
+    ? [(float) $opciones['precio-entrada'], (float) $opciones['precio-salida']]
+    : null;
+$hayCostoDesconocido = false;
+$costoDe = static function (LecturaE14 $l) use ($precioForzado, &$hayCostoDesconocido): float {
+    if ($precioForzado !== null) {
+        return $l->tokensEntrada / 1_000_000 * $precioForzado[0] + $l->tokensSalida / 1_000_000 * $precioForzado[1];
+    }
+
+    $hayCostoDesconocido = $hayCostoDesconocido || $l->costoDesconocido;
+
+    return $l->costoUsd;
+};
+$proveedoresUsados = [];
+$textoPrecios = $precioForzado !== null ? sprintf('precio forzado USD %.2f/%.2f por Mtok', $precioForzado[0], $precioForzado[1]) : 'precio por modelo y proveedor';
 
 /** Lectura simulada: "lee" exactamente el esperado.json (y su suma si todo esta leido). */
 $esperadoDeLaFoto = null;
@@ -174,7 +191,14 @@ $lectorSimulado = new FakeLectorE14(static function (string $imagen, string $mim
 
 $lector = match ($tipoLector) {
     'simulado' => $lectorSimulado,
-    'guardado', 'claude' => $tipoLector === 'claude' ? new ClaudeLectorE14($config) : null,
+    // Igual que produccion: cadena de respaldo y cortacircuitos. Con --modelo/--esfuerzo el
+    // ajuste se aplica a todos los proveedores de la cadena.
+    'guardado', 'claude' => $tipoLector === 'claude'
+        ? new CadenaLectorE14(null, null, null, null, null, array_map(
+            static fn (array $c): array => $config + $c,
+            (new ProveedorIaService())->cadena()
+        ))
+        : null,
     default => throw new RuntimeException("Lector no admitido en la evaluacion: {$tipoLector}"),
 };
 
@@ -196,14 +220,17 @@ $cargarLectura = static function (string $archivo): ?LecturaE14 {
         return null;
     }
 
-    return LecturaE14::completada(
+    $lectura = LecturaE14::completada(
         $d['resultado'],
         (int) ($d['tokens_entrada'] ?? 0),
         (int) ($d['tokens_salida'] ?? 0),
         (float) ($d['costo_usd'] ?? 0),
         (int) ($d['duracion_ms'] ?? 0),
-        isset($d['modelo']) ? (string) $d['modelo'] : null
+        isset($d['modelo']) ? (string) $d['modelo'] : null,
+        (bool) ($d['costo_desconocido'] ?? false)
     );
+
+    return isset($d['proveedor']) ? $lectura->conOrigen(['proveedor' => (string) $d['proveedor'], 'conmutada' => (bool) ($d['conmutada'] ?? false)]) : $lectura;
 };
 
 $guardarLectura = static function (string $archivo, string $foto, LecturaE14 $l, string $modelo): void {
@@ -216,6 +243,9 @@ $guardarLectura = static function (string $archivo, string $foto, LecturaE14 $l,
         'tokens_salida' => $l->tokensSalida,
         'costo_usd' => $l->costoUsd,
         'duracion_ms' => $l->duracionMs,
+        'costo_desconocido' => $l->costoDesconocido,
+        'proveedor' => $l->origen['proveedor'] ?? null,
+        'conmutada' => (bool) ($l->origen['conmutada'] ?? false),
         'resultado' => $l->resultado,
     ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 };
@@ -249,7 +279,7 @@ $resumen = [
 $erroneas = [];
 $criticasFalsas = [];
 
-fwrite($salida, 'Lector: ' . $modeloEtiqueta . ' | fotos: ' . count($fotos) . sprintf(' | precios USD %.2f/%.2f por Mtok', $precioEntrada, $precioSalida) . "\n\n");
+fwrite($salida, 'Lector: ' . $modeloEtiqueta . ' | fotos: ' . count($fotos) . ' | ' . $textoPrecios . "\n\n");
 
 foreach ($fotos as $foto) {
     $nombre = basename($foto);
@@ -290,6 +320,11 @@ foreach ($fotos as $foto) {
     $costoFoto = $costoDe($lectura);
     $duracionFoto = $lectura->duracionMs;
     ++$resumen['fotos'];
+
+    // Proveedor que leyo la foto (cadena) o, sin cadena, el configurado como activo.
+    $proveedorFoto = (string) ($lectura->origen['proveedor'] ?? ($lector === null ? 'lectura guardada' : ($lector instanceof CadenaLectorE14 ? '?' : ($ia['proveedor'] ?? '.env'))));
+    $claveProveedor = $proveedorFoto . ((bool) ($lectura->origen['conmutada'] ?? false) ? ' (respaldo)' : '');
+    $proveedoresUsados[$claveProveedor] = ($proveedoresUsados[$claveProveedor] ?? 0) + 1;
 
     if ($dirGuardar !== null && $lector !== null) {
         $guardarLectura($dirGuardar . '/' . $baseNombre . '.lectura.json', $nombre, $lectura, $lector->modelo());
@@ -529,14 +564,15 @@ foreach ($fotos as $foto) {
     $resumen['duracion_ms'] += $duracionFoto;
 
     fwrite($salida, sprintf(
-        "%s %s (%d casillas, %.1fs, USD %.4f%s%s)\n",
+        "%s %s (%d casillas, %.1fs, USD %.4f%s%s%s)\n",
         $criticas !== [] ? 'CRITICA ' : 'OK      ',
         $nombre,
         count($casillas),
         $duracionFoto / 1000,
         $costoFoto,
         ($conBueno['comparacion']['consistencia']['estado'] ?? '') === ConsistenciaLecturaE14::NO_CUADRA ? ', lectura no cuadra' : '',
-        $segundaIntentada ? ($segundaCache !== null ? ', con relectura' : ', relectura omitida') : ''
+        $segundaIntentada ? ($segundaCache !== null ? ', con relectura' : ', relectura omitida') : '',
+        ', proveedor ' . $claveProveedor . ($lectura->costoDesconocido && $precioForzado === null ? ', costo DESCONOCIDO (estimado)' : '')
     ));
 }
 
@@ -581,8 +617,9 @@ $informe = [
         'al_azar_no_detectados_pct' => round($pctAzar, 2),
         'al_azar_no_detectados_en_casillas_leidas_pct' => round($pctAzarLeidas, 2),
     ],
-    'precio_entrada_usd_mtok' => $precioEntrada,
-    'precio_salida_usd_mtok' => $precioSalida,
+    'precio_forzado_usd_mtok' => $precioForzado === null ? null : ['entrada' => $precioForzado[0], 'salida' => $precioForzado[1]],
+    'costo_desconocido' => $hayCostoDesconocido,
+    'fotos_por_proveedor' => $proveedoresUsados,
     'costo_total_usd' => round($resumen['costo_usd'], 4),
     'costo_relecturas_usd' => round($resumen['relecturas_costo_usd'], 4),
     'costo_por_acta_usd' => round($resumen['costo_usd'] / $fotosLeidas, 4),
@@ -610,7 +647,11 @@ fwrite(STDOUT, sprintf("  actas con alerta DUDOSA (WARNING): %d | lecturas que n
 fwrite(STDOUT, sprintf("Errores del testigo no detectados:  %.2f %% de %d casillas perturbadas (todas)\n", $pctNoDetectadas, $resumen['perturbadas']));
 fwrite(STDOUT, sprintf("  solo casillas que la IA leyo:     %.2f %% de %d  (criterio <= 1 %%)\n", $pctNoDetectadasLeidas, $resumen['perturbadas_leidas']));
 fwrite(STDOUT, sprintf("  una casilla al azar por acta:     %.2f %% de %d (todas), %.2f %% de %d (leidas)\n", $pctAzar, $resumen['azar'], $pctAzarLeidas, $resumen['azar_leidas']));
-fwrite(STDOUT, sprintf("\nCosto: USD %.4f en total (relecturas USD %.4f), USD %.4f por acta | precios %.2f/%.2f USD por Mtok\n", $resumen['costo_usd'], $resumen['relecturas_costo_usd'], $resumen['costo_usd'] / $fotosLeidas, $precioEntrada, $precioSalida));
+fwrite(STDOUT, sprintf("\nCosto: USD %.4f en total (relecturas USD %.4f), USD %.4f por acta | %s\n", $resumen['costo_usd'], $resumen['relecturas_costo_usd'], $resumen['costo_usd'] / $fotosLeidas, $textoPrecios));
+if ($hayCostoDesconocido) {
+    fwrite(STDOUT, "AVISO: hay lecturas sin precio configurado para su modelo: el costo es una ESTIMACION CONSERVADORA (desconocido). Configura los precios en Ajustes > IA o config/ia_precios.php.\n");
+}
+fwrite(STDOUT, 'Fotos por proveedor: ' . ($proveedoresUsados === [] ? '-' : implode(', ', array_map(static fn (string $k, int $n): string => "{$k}: {$n}", array_keys($proveedoresUsados), $proveedoresUsados))) . "\n");
 fwrite(STDOUT, sprintf("Tiempo medio por acta:              %.1f s\n", $resumen['duracion_ms'] / 1000 / $fotosLeidas));
 
 foreach ($erroneas as $e) {

@@ -10,6 +10,7 @@ use Anthropic\Core\Exceptions\APIException;
 use Anthropic\Core\Exceptions\APIStatusException;
 use App\Core\Config;
 use App\Core\Worker;
+use App\Services\PreciosIaService;
 use App\Services\ProveedorIaException;
 use App\Services\ProveedorIaService;
 use GuzzleHttp\Client as GuzzleClient;
@@ -66,6 +67,8 @@ final class ClaudeLectorE14 implements LectorE14
     /** Configuracion efectiva (BD > .env), leida una vez por llamada a leer(). */
     private ?array $efectiva = null;
 
+    private ?PreciosIaService $precios = null;
+
     /**
      * @param array<string, mixed> $config sobreescribe la configuracion efectiva (pruebas, scripts).
      *        Claves extra: 'base_url' y 'transporter' (cliente PSR-18, para pruebas sin red).
@@ -113,12 +116,18 @@ final class ClaudeLectorE14 implements LectorE14
                 )
                 : $cliente->messages->create(...$parametros);
         } catch (APIException $e) {
+            $redireccion = $e->getPrevious() instanceof RedireccionBloqueadaException;
+
             throw new LectorE14Exception(
-                $e->getPrevious() instanceof RedireccionBloqueadaException
+                $redireccion
                     ? 'El proveedor respondio con una redireccion; no se sigue. Revisa la URL base en Ajustes > IA.'
                     : 'Error de la API de Anthropic: ' . $e->getMessage(),
                 self::esTransitorio($e),
-                $e
+                $e,
+                null,
+                false,
+                $e instanceof APIStatusException ? (int) $e->status : null,
+                $redireccion
             );
         } catch (Throwable $e) {
             throw new LectorE14Exception('Error al llamar a Anthropic: ' . $e->getMessage(), true, $e);
@@ -127,15 +136,16 @@ final class ClaudeLectorE14 implements LectorE14
         $duracionMs = (int) round((hrtime(true) - $inicio) / 1_000_000);
         $entrada = (int) $mensaje->usage->inputTokens;
         $salida = (int) $mensaje->usage->outputTokens;
-        $costo = $this->costo($entrada, $salida);
+        $modeloPedido = (string) $this->opcion('modelo_e14', self::MODELO_DEFECTO);
+        ['costo' => $costo, 'desconocido' => $desconocido] = $this->costo($entrada, $salida, [(string) $mensaje->model, $modeloPedido]);
         $parada = (string) $mensaje->stopReason;
 
         // Revisar la causa de parada ANTES de leer el contenido.
         if ($parada === 'refusal') {
-            return LecturaE14::rechazada('El modelo rechazo la solicitud (refusal).', $entrada, $salida, $costo, $duracionMs);
+            return LecturaE14::rechazada('El modelo rechazo la solicitud (refusal).', $entrada, $salida, $costo, $duracionMs, $desconocido);
         }
 
-        $uso = ['tokens_entrada' => $entrada, 'tokens_salida' => $salida, 'costo_usd' => $costo, 'duracion_ms' => $duracionMs];
+        $uso = ['tokens_entrada' => $entrada, 'tokens_salida' => $salida, 'costo_usd' => $costo, 'duracion_ms' => $duracionMs, 'costo_desconocido' => $desconocido];
 
         // La llamada se cobro: el uso viaja en la excepcion para registrarlo.
         if ($parada === 'max_tokens') {
@@ -159,7 +169,7 @@ final class ClaudeLectorE14 implements LectorE14
             throw new LectorE14Exception('La respuesta no trae un JSON valido.', true, null, $uso, true);
         }
 
-        return LecturaE14::completada($resultado, $entrada, $salida, $costo, $duracionMs, (string) $mensaje->model);
+        return LecturaE14::completada($resultado, $entrada, $salida, $costo, $duracionMs, (string) $mensaje->model, $desconocido);
     }
 
     /**
@@ -621,13 +631,27 @@ final class ClaudeLectorE14 implements LectorE14
         return true;
     }
 
-    private function costo(int $entrada, int $salida): float
+    /**
+     * Costo de la llamada con el precio del MODELO realmente usado (D4). Una pareja
+     * explicita precio_entrada_mtok + precio_salida_mtok en el $config del constructor
+     * (scripts, pruebas) manda sobre todo; la configuracion por proveedor o el .env no.
+     *
+     * @param list<string> $modelos el que respondio y el que se pidio
+     * @return array{costo: float, desconocido: bool}
+     */
+    private function costo(int $entrada, int $salida, array $modelos): array
     {
-        return round(
-            ($entrada / 1_000_000) * (float) $this->opcion('precio_entrada_mtok', 4)
-            + ($salida / 1_000_000) * (float) $this->opcion('precio_salida_mtok', 20),
-            5
-        );
+        if (isset($this->config['precio_entrada_mtok'], $this->config['precio_salida_mtok'])) {
+            return [
+                'costo' => PreciosIaService::calcular($entrada, $salida, (float) $this->config['precio_entrada_mtok'], (float) $this->config['precio_salida_mtok']),
+                'desconocido' => false,
+            ];
+        }
+
+        $proveedorId = $this->opcion('proveedor_id', null);
+        $r = ($this->precios ??= new PreciosIaService())->costo(is_numeric($proveedorId) ? (int) $proveedorId : null, $modelos, $entrada, $salida);
+
+        return ['costo' => $r['costo'], 'desconocido' => $r['desconocido']];
     }
 
     private function cliente(): Client
@@ -640,7 +664,7 @@ final class ClaudeLectorE14 implements LectorE14
         $clave = (string) $this->opcion('api_key', '');
 
         if ($clave === '') {
-            throw new LectorE14Exception('Falta la clave de API (ANTHROPIC_API_KEY o la del proveedor activo en Ajustes > IA).', false);
+            throw new LectorE14Exception('Falta la clave de API (ANTHROPIC_API_KEY o la del proveedor activo en Ajustes > IA).', false, null, null, false, null, true);
         }
 
         // Los reintentos los hace el Worker (60 s y 120 s entre intentos), no el
@@ -662,7 +686,7 @@ final class ClaudeLectorE14 implements LectorE14
             try {
                 $valida = ($this->proveedores ?? new ProveedorIaService())->validarBaseUrl($baseUrl);
             } catch (ProveedorIaException $e) {
-                throw new LectorE14Exception('La URL base del proveedor de IA no es segura o no es valida: ' . $e->getMessage(), false, $e);
+                throw new LectorE14Exception('La URL base del proveedor de IA no es segura o no es valida: ' . $e->getMessage(), false, $e, null, false, null, true);
             }
 
             $baseUrl = $valida['url'];
@@ -707,7 +731,7 @@ final class ClaudeLectorE14 implements LectorE14
             try {
                 $opciones['curl'] = ProveedorIaService::opcionesCurl($baseUrl, $ips);
             } catch (ProveedorIaException $e) {
-                throw new LectorE14Exception($e->getMessage(), false, $e);
+                throw new LectorE14Exception($e->getMessage(), false, $e, null, false, null, true);
             }
         }
 

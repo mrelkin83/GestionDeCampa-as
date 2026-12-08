@@ -23,6 +23,8 @@ return [
         'key' => Env::get('AWS_ACCESS_KEY_ID'),
         'secret' => Env::get('AWS_SECRET_ACCESS_KEY'),
         'region' => Env::get('AWS_DEFAULT_REGION', 'us-east-1'),
+        // ARN del tema SNS autorizado (varios separados por coma). Sin el, el webhook rechaza todo.
+        'topic_arn' => Env::get('SES_SNS_TOPIC_ARN'),
         'from_email' => Env::get('SES_FROM_EMAIL'),
         'from_name' => Env::get('SES_FROM_NAME', 'Plataforma Electoral'),
     ],
@@ -48,7 +50,7 @@ return [
     'anthropic' => [
         'api_key' => Env::get('ANTHROPIC_API_KEY'),
         'modelo_e14' => Env::get('ANTHROPIC_MODELO_E14', \App\Services\ProveedorIaService::MODELO_DEFECTO),
-        'e14_esfuerzo' => Env::get('ANTHROPIC_E14_ESFUERZO', 'medium'),
+        'e14_esfuerzo' => Env::get('ANTHROPIC_E14_ESFUERZO', 'high'),
         // Fase D3: imagen enviada (lado largo en px y calidad JPEG) y relectura
         // (segunda llamada con esfuerzo alto cuando la lectura no cuadra).
         'e14_lado_maximo' => (int) Env::get('ANTHROPIC_E14_LADO_MAXIMO', 2600),

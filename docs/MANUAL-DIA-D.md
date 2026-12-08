@@ -205,6 +205,25 @@ Las alertas críticas pasan el acta a **OBSERVADA**. Se resuelven igual que las 
 
 **Qué NO prueba.** El QR es una firma de la Registraduría que **no se puede verificar** sin su clave: el sistema detecta formatos inválidos, reutilización y sustitución de formularios, no certifica criptográficamente que el QR sea auténtico. La **originalidad se confirma cotejando con el E-14 publicado** (sección 2.9). Las fotos que la PWA recomprime pierden el EXIF: `FOTO_EDITADA` y `FOTO_FUERA_DE_JORNADA` solo saltan con fotos que llegan con EXIF (por ejemplo, las subidas por coordinación).
 
+### 2.5c Anomalías y conciliación de resultados (Fase K)
+
+Páginas `/dia-d/anomalias` y `/dia-d/conciliacion` (menú Día D). Las ve quien tiene `diad.tablero.view` o `diad.actas.validate`; cambiar el estado de una anomalía exige `diad.actas.validate`. **Son indicios para revisión humana: no prueban fraude, no usan IA y nunca cambian el resultado del preconteo.** Se recalculan solas cuando entra o cambia un acta (cola `anomalias`) y por una pasada completa cada 5 minutos.
+
+| Anomalía | Severidad | Qué significa y cómo revisarla |
+|---|---|---|
+| Participación imposible | Crítica | Sufragantes o votos en urna mayores que los votantes habilitados de la mesa. Compare la foto: suele ser un error de digitación. También sale como alerta del acta y la pasa a OBSERVADA. |
+| Participación atípica | Advertencia | Participación fuera del rango robusto de las demás mesas del puesto (mediana ± 3,5 MAD, mínimo 4 mesas comparables y 10 puntos de diferencia) o superior al 95 %. |
+| Concentración extrema | Advertencia | Un candidato con 90 % o más de los votos válidos en una mesa de 30 votos o más, salvo que el resto del puesto muestre el mismo patrón. |
+| Candidato con cero votos atípico | Advertencia | Un candidato sin votos en la mesa que promedia 15 % o más en el resto del puesto. |
+| Resultados clonados | Crítica | Dos o más mesas del municipio con exactamente los mismos votos (candidatos, blanco, nulos y no marcados) y 20 votos o más: indicio de copia. Alerta en ambas actas. |
+| Nulos altos / No marcados altos | Advertencia | Nulos por encima del 6 % o no marcados por encima del 5 % de la urna. |
+| Diferencia entre fuentes | Crítica | El digitado vigente, una versión de otro testigo, la lectura de IA y el E-14 oficial no coinciden en alguna casilla (se listan en la conciliación). Alerta en el acta. |
+| Último dígito sospechoso | Informativa (municipio) | El dígito de las unidades de los votos por candidato no es uniforme (chi-cuadrado, p < 0,001, mínimo 100 observaciones). **Es un indicio débil**: los testigos redondean y con pocas observaciones es inestable. |
+
+Cómo revisar: abra el acta desde la fila, compare con la foto y cambie el estado con una nota de al menos 10 caracteres (queda en la auditoría): *revisada* (se miró, sin conclusión), *descartada* (falsa alarma), *confirmada* (hay que actuar, p. ej. reclamación). Una anomalía descartada o confirmada no se reabre sola, salvo que llegue un acta vigente nueva. Lo que ya no se cumple y sigue abierta desaparece. Los umbrales se ajustan con las variables `ANOMALIAS_*` del `.env`.
+
+La conciliación por mesa y cargo dice si todas las fuentes con dato coinciden (*conciliada*), si solo hay una (*una fuente*) o si alguna casilla difiere (*discrepante*, con los valores de cada fuente). Una casilla que la IA no leyó o marcó dudosa no discrepa. Las versiones anteriores del mismo testigo son correcciones suyas y no cuentan como discrepancia. Ambas páginas se exportan a Excel.
+
 ### 2.6 Lectura automática con IA
 
 - Es un **segundo lector**: compara la foto con lo digitado. **No reemplaza la validación humana.**
@@ -224,6 +243,23 @@ Pantalla: **Ajustes de IA** (`/ajustes/ia`), solo con el permiso `ajustes.ia` (a
 Notas: lo guardado en Ajustes tiene prioridad sobre el `.env`; sin nada guardado todo funciona como antes. En OneProvider la URL base es `https://api.oneprovider.dev` (sin `/v1`) con formato Anthropic. Si el proveedor no soporta el respaldo beta o la salida estructurada, desmarque esas capacidades: la lectura sigue funcionando sin ellas. Cada cambio queda en la auditoría (sin la clave). Pruebe siempre con una sola foto antes del Día D, porque cada lectura cuesta dinero.
 
 ---
+
+### 2.7b Qué hacer si cae el proveedor de IA
+
+Qué verás: una **alerta roja en el tablero `/dia-d`** ("La lectura de actas con IA está degradada") y, en `/ajustes/ia`, el proveedor principal en estado **abierto** con su último error. Mientras tanto **los testigos siguen reportando y los coordinadores validando**: solo se retrasa el segundo lector.
+
+Qué hace el sistema solo:
+1. Ante un error del proveedor (red, tiempo de espera, 429, 5xx) reintenta una vez y pasa al **proveedor de respaldo** (Ajustes > IA > Continuidad). La lectura queda marcada con el proveedor que la hizo.
+2. Tras 5 fallos en 2 minutos "abre el cortacircuitos" del principal 3 minutos (se usa directo el respaldo) y después prueba una llamada; si responde, vuelve a usarlo.
+3. Si **todos** los proveedores caen, las fotos quedan **pendientes** en la cola y se reintentan solas cada 2 minutos hasta 6 horas; ningún acta se rechaza ni se pierde. Pasadas 6 horas la lectura queda fallida y el acta pasa a revisión humana.
+
+Qué hacer tú:
+- Si hay respaldo y funciona: nada urgente; avise al administrador para revisar el principal después.
+- Si **no hay respaldo disponible** (alerta "sin respaldo"): en `/ajustes/ia` active otro proveedor o agregue uno a la cadena de respaldo (con su clave y modelo) y pulse **Restablecer** en el cortacircuitos cuando el original vuelva. Las lecturas pendientes se completan solas.
+- Si el estado dice **clave inválida** (401/403): reescriba la clave del proveedor; el sistema ya pasó al respaldo.
+- Si la cola de IA supera el umbral (50): confirme que el worker de la cola `ia` está corriendo; si hay acumulación sostenida, **revise las actas a mano** (el tablero y las alertas siguen funcionando sin IA).
+- Verifique los **precios por modelo** en Ajustes > IA: con un modelo sin precio, el costo se marca "desconocido" y el tope diario se cuenta con una estimación alta, por lo que puede agotarse antes de lo esperado.
+- `/api/health` informa `ia.estado` (`ok`, `degradado`, `caido`, `deshabilitada`) para el monitoreo externo.
 
 ### 2.8 Abogados y apoderados: reclamaciones ante jurados
 

@@ -34,7 +34,7 @@ use Throwable;
 final class ProveedorIaService
 {
     /** Unica definicion del modelo por omision de la lectura del E-14. */
-    public const MODELO_DEFECTO = 'claude-opus-5-5';
+    public const MODELO_DEFECTO = 'claude-sonnet-5-5';
 
     public const VERSION_ANTHROPIC = '2023-06-01';
 
@@ -106,6 +106,40 @@ final class ProveedorIaService
      */
     public function configuracion(): array
     {
+        $cfg = $this->configuracionBase();
+
+        try {
+            $ajustes = $this->ajustes();
+
+            if (array_key_exists(self::AJUSTE_HABILITADA, $ajustes)) {
+                $cfg['e14_habilitada'] = $ajustes[self::AJUSTE_HABILITADA] === '1';
+            }
+
+            if (array_key_exists(self::AJUSTE_TOPE, $ajustes) && $ajustes[self::AJUSTE_TOPE] !== null) {
+                $cfg['e14_presupuesto_usd_dia'] = (float) $ajustes[self::AJUSTE_TOPE];
+            }
+
+            $fila = $this->filaActiva($ajustes);
+
+            if ($fila !== null) {
+                $cfg = $this->aplicarFila($cfg, $fila);
+
+                if ($cfg['formato'] !== 'anthropic') {
+                    $cfg['e14_habilitada'] = false;
+                    $cfg['motivo_bloqueo'] = 'El proveedor activo usa el formato OpenAI y la lectura del E-14 solo funciona con el formato Anthropic.';
+                }
+            }
+        } catch (Throwable $e) {
+            // Sin tablas o sin BD: manda el .env, como antes de G3.
+            Logger::warning('No se pudo leer la configuracion de IA de la base; se usa el .env', ['error' => $e->getMessage()]);
+        }
+
+        return $cfg;
+    }
+
+    /** @return array<string, mixed> */
+    private function configuracionBase(): array
+    {
         $cfg = (array) Config::get('services.anthropic', []);
         $cfg += [
             'api_key' => '',
@@ -123,52 +157,128 @@ final class ProveedorIaService
         $cfg['proveedor'] = null;
         $cfg['motivo_bloqueo'] = null;
 
-        try {
-            $ajustes = $this->ajustes();
+        return $cfg;
+    }
 
-            if (array_key_exists(self::AJUSTE_HABILITADA, $ajustes)) {
-                $cfg['e14_habilitada'] = $ajustes[self::AJUSTE_HABILITADA] === '1';
-            }
+    /**
+     * Superpone los datos de un proveedor (fila de ia_proveedores) a la configuracion.
+     *
+     * @param array<string, mixed> $cfg
+     * @param array<string, mixed> $fila
+     * @return array<string, mixed>
+     */
+    private function aplicarFila(array $cfg, array $fila): array
+    {
+        $cfg['proveedor_id'] = (int) $fila['id'];
+        $cfg['proveedor'] = (string) $fila['nombre'];
+        $cfg['formato'] = (string) $fila['formato'];
+        $cfg['base_url'] = (string) $fila['base_url'];
+        $cfg['api_key'] = $this->claveDe($fila, (string) ($cfg['api_key'] ?? ''));
 
-            if (array_key_exists(self::AJUSTE_TOPE, $ajustes) && $ajustes[self::AJUSTE_TOPE] !== null) {
-                $cfg['e14_presupuesto_usd_dia'] = (float) $ajustes[self::AJUSTE_TOPE];
-            }
-
-            $fila = $this->filaActiva($ajustes);
-
-            if ($fila !== null) {
-                $cfg['proveedor_id'] = (int) $fila['id'];
-                $cfg['proveedor'] = (string) $fila['nombre'];
-                $cfg['formato'] = (string) $fila['formato'];
-                $cfg['base_url'] = (string) $fila['base_url'];
-                $cfg['api_key'] = $this->claveDe($fila, (string) ($cfg['api_key'] ?? ''));
-
-                if (trim((string) ($fila['modelo'] ?? '')) !== '') {
-                    $cfg['modelo_e14'] = (string) $fila['modelo'];
-                }
-
-                if ($fila['precio_entrada_millon'] !== null) {
-                    $cfg['precio_entrada_mtok'] = (float) $fila['precio_entrada_millon'];
-                }
-
-                if ($fila['precio_salida_millon'] !== null) {
-                    $cfg['precio_salida_mtok'] = (float) $fila['precio_salida_millon'];
-                }
-
-                $cfg['soporta_fallback'] = (bool) $fila['soporta_fallback'];
-                $cfg['soporta_output_config'] = (bool) $fila['soporta_output_config'];
-
-                if ($cfg['formato'] !== 'anthropic') {
-                    $cfg['e14_habilitada'] = false;
-                    $cfg['motivo_bloqueo'] = 'El proveedor activo usa el formato OpenAI y la lectura del E-14 solo funciona con el formato Anthropic.';
-                }
-            }
-        } catch (Throwable $e) {
-            // Sin tablas o sin BD: manda el .env, como antes de G3.
-            Logger::warning('No se pudo leer la configuracion de IA de la base; se usa el .env', ['error' => $e->getMessage()]);
+        if (trim((string) ($fila['modelo'] ?? '')) !== '') {
+            $cfg['modelo_e14'] = (string) $fila['modelo'];
         }
 
+        // Los precios por proveedor se conservan solo por compatibilidad: el costo de una
+        // lectura sale de PreciosIaService (por proveedor + modelo), no de estos dos valores.
+        if ($fila['precio_entrada_millon'] !== null) {
+            $cfg['precio_entrada_mtok'] = (float) $fila['precio_entrada_millon'];
+        }
+
+        if ($fila['precio_salida_millon'] !== null) {
+            $cfg['precio_salida_mtok'] = (float) $fila['precio_salida_millon'];
+        }
+
+        $cfg['soporta_fallback'] = (bool) $fila['soporta_fallback'];
+        $cfg['soporta_output_config'] = (bool) $fila['soporta_output_config'];
+
         return $cfg;
+    }
+
+    /**
+     * Cadena de proveedores para leer un acta: el activo (o el del .env) primero y despues
+     * los de respaldo, por prioridad_respaldo, que esten habilitados, usen el formato
+     * Anthropic y tengan clave. Cada elemento es una configuracion efectiva completa.
+     * Con la lectura deshabilitada o bloqueada devuelve solo el primario.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function cadena(): array
+    {
+        $primario = $this->configuracion();
+        $cadena = [$primario];
+
+        try {
+            $filas = Database::connection()->select(
+                'SELECT * FROM `ia_proveedores` WHERE `prioridad_respaldo` IS NOT NULL AND `activo` = 1'
+                . " AND `formato` = 'anthropic' ORDER BY `prioridad_respaldo`, `id`"
+            );
+        } catch (Throwable) {
+            return $cadena;
+        }
+
+        $base = $this->configuracionBase();
+        $base['e14_habilitada'] = (bool) $primario['e14_habilitada'];
+        $base['e14_presupuesto_usd_dia'] = $primario['e14_presupuesto_usd_dia'];
+
+        foreach ($filas as $fila) {
+            if ((int) $fila['id'] === (int) ($primario['proveedor_id'] ?? 0)) {
+                continue;
+            }
+
+            $cfg = $this->aplicarFila($base, $fila);
+
+            if ((string) $cfg['api_key'] === '') {
+                continue;
+            }
+
+            $cadena[] = $cfg;
+        }
+
+        return $cadena;
+    }
+
+    /**
+     * Fija la cadena de respaldo: $ids en orden (el primero se usa antes). Los demas
+     * proveedores dejan de ser respaldo.
+     *
+     * @param list<int> $ids
+     * @throws ProveedorIaException
+     */
+    public function guardarRespaldo(array $ids): void
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+        $db = Database::connection();
+
+        foreach ($ids as $id) {
+            $fila = $this->fila($id);
+
+            if ($fila === null) {
+                throw new ProveedorIaException('Proveedor de respaldo no encontrado (id ' . $id . ').', 404);
+            }
+
+            if (!(bool) $fila['activo'] || (string) $fila['formato'] !== 'anthropic') {
+                throw new ProveedorIaException('"' . $fila['nombre'] . '" no puede ser respaldo: debe estar habilitado y usar el formato Anthropic.', 422);
+            }
+        }
+
+        $db->transaction(function () use ($db, $ids): void {
+            $db->affectingStatement('UPDATE `ia_proveedores` SET `prioridad_respaldo` = NULL');
+
+            foreach ($ids as $orden => $id) {
+                $db->affectingStatement('UPDATE `ia_proveedores` SET `prioridad_respaldo` = ? WHERE `id` = ?', [$orden + 1, $id]);
+            }
+        });
+    }
+
+    /** @return list<int> ids de los proveedores de respaldo, en orden */
+    public function respaldoIds(): array
+    {
+        $filas = Database::connection()->select(
+            'SELECT `id` FROM `ia_proveedores` WHERE `prioridad_respaldo` IS NOT NULL ORDER BY `prioridad_respaldo`, `id`'
+        );
+
+        return array_map(static fn (array $f): int => (int) $f['id'], $filas);
     }
 
     // -----------------------------------------------------------------
@@ -828,6 +938,7 @@ final class ProveedorIaService
             'soporta_output_config' => (bool) $fila['soporta_output_config'],
             'soporta_saldo' => (bool) $fila['soporta_saldo'],
             'activo' => (bool) $fila['activo'],
+            'prioridad_respaldo' => ($fila['prioridad_respaldo'] ?? null) === null ? null : (int) $fila['prioridad_respaldo'],
             'seleccionado' => $activoId !== null && (int) $fila['id'] === $activoId,
             'disponible_para_e14' => (string) $fila['formato'] === 'anthropic',
         ];

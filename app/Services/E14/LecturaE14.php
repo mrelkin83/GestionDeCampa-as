@@ -10,11 +10,17 @@ namespace App\Services\E14;
  * $resultado es la salida estructurada completa del modelo (encabezado,
  * corporacion, totales, resultados[], enmendaduras, firmas_jurados,
  * legibilidad, observaciones); es null cuando la lectura fue rechazada.
+ *
+ * Fase D4: $costoDesconocido marca que no habia precio configurado para el
+ * modelo (costoUsd es entonces una estimacion conservadora) y $origen dice que
+ * proveedor y modelo la produjeron: ['proveedor_id', 'proveedor', 'modelo',
+ * 'conmutada', 'intentos'] (lo pone la cadena de respaldo).
  */
 final class LecturaE14
 {
     /**
      * @param array<string, mixed>|null $resultado
+     * @param array<string, mixed>|null $origen
      */
     public function __construct(
         public readonly ?array $resultado,
@@ -24,18 +30,29 @@ final class LecturaE14
         public readonly float $costoUsd = 0.0,
         public readonly int $duracionMs = 0,
         public readonly ?string $modeloRespuesta = null,
-        public readonly ?string $motivoRechazo = null
+        public readonly ?string $motivoRechazo = null,
+        public readonly bool $costoDesconocido = false,
+        public readonly ?array $origen = null
     ) {
     }
 
-    /** @param array<string, mixed> $resultado */
-    public static function completada(array $resultado, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, ?string $modelo = null): self
+    /** @param array<string, mixed> $origen */
+    public function conOrigen(array $origen): self
     {
-        return new self($resultado, false, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, $modelo);
+        return new self(
+            $this->resultado, $this->rechazada, $this->tokensEntrada, $this->tokensSalida, $this->costoUsd,
+            $this->duracionMs, $this->modeloRespuesta, $this->motivoRechazo, $this->costoDesconocido, $origen
+        );
     }
 
-    public static function rechazada(?string $motivo = null, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0): self
+    /** @param array<string, mixed> $resultado */
+    public static function completada(array $resultado, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, ?string $modelo = null, bool $costoDesconocido = false): self
     {
-        return new self(null, true, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, null, $motivo);
+        return new self($resultado, false, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, $modelo, null, $costoDesconocido);
+    }
+
+    public static function rechazada(?string $motivo = null, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, bool $costoDesconocido = false): self
+    {
+        return new self(null, true, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, null, $motivo, $costoDesconocido);
     }
 }
