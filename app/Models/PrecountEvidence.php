@@ -26,6 +26,7 @@ final class PrecountEvidence extends Model
         'procesado_at',
         'tamanio_kb',
         'error_procesamiento',
+        'calidad_foto',
     ];
 
     protected static array $casts = [
@@ -33,6 +34,7 @@ final class PrecountEvidence extends Model
         'procesado' => 'boolean',
         'procesado_at' => 'datetime',
         'tamanio_kb' => 'float',
+        'calidad_foto' => 'array',
     ];
 
     public function record(): BelongsTo

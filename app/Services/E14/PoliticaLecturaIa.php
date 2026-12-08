@@ -40,6 +40,9 @@ use Throwable;
  *                          de ese cargo o de cualquiera) o incidencia abierta de irregularidad de
  *                          conteo en la mesa (incidencias_mesa).
  *   6. 'observada'         El acta ya esta OBSERVADA por una alerta critica automatica.
+ *   7. 'foto_mala'         La foto del acta es de baja calidad (alerta FOTO_BAJA_CALIDAD) o la app del testigo
+ *                          la rechazo y se envio por excepcion (FOTO_RECHAZADA_FORZADA): la cifra del testigo
+ *                          no se puede cotejar a simple vista y conviene la segunda lectura.
  *
  * La muestra usa HMAC-SHA256("mesa_id|cargo_id") con APP_KEY como sal: es estable (la misma
  * mesa siempre cae igual) y un tercero sin la sal no puede predecir que mesas se leen.
@@ -255,6 +258,11 @@ final class PoliticaLecturaIa
         // 6. Ya observada por una alerta critica automatica.
         if ($record->getAttribute('estado') === PrecountRecord::ESTADO_OBSERVADA) {
             $senales[] = 'observada';
+        }
+
+        // 7. Foto de baja calidad (Fase F1).
+        if ($this->hayAlerta($recordId, ['FOTO_BAJA_CALIDAD', 'FOTO_RECHAZADA_FORZADA'])) {
+            $senales[] = 'foto_mala';
         }
 
         return $senales;

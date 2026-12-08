@@ -29,6 +29,7 @@ use App\Services\Auditoria;
 use App\Services\Autenticidad\AutenticidadService;
 use App\Services\Autenticidad\MetadatosCliente;
 use App\Services\CargoTerritorioService;
+use App\Services\E14\CalidadFotoEnvio;
 use App\Services\E14\LecturaActaService;
 
 /**
@@ -56,7 +57,8 @@ final class PrecountController extends Controller
         private readonly ActaEstadoService $estados = new ActaEstadoService(),
         private readonly LecturaActaService $lecturas = new LecturaActaService(),
         private readonly CargoTerritorioService $territorio = new CargoTerritorioService(),
-        private readonly AutenticidadService $autenticidad = new AutenticidadService()
+        private readonly AutenticidadService $autenticidad = new AutenticidadService(),
+        private readonly CalidadFotoEnvio $calidadFotos = new CalidadFotoEnvio()
     ) {
     }
 
@@ -393,6 +395,21 @@ final class PrecountController extends Controller
             }
         }
 
+        // Calidad de cada foto (Fase F1): evaluacion propia del servidor + lo que declara la PWA
+        // (`calidad_fotos[i]`, opcional). Se calcula aqui, antes del candado y la transaccion, porque
+        // decodificar la foto cuesta. Nunca rechaza ni rompe el envio: sin resultado, se sigue igual.
+        $calidades = [];
+
+        try {
+            $calidades = $this->calidadFotos->analizar(
+                $imagenes,
+                $request->input('calidad_fotos'),
+                fn (string $imagen): ?string => $this->imagenes->decodificar($imagen)
+            );
+        } catch (\Throwable $e) {
+            Logger::error('No se pudo evaluar la calidad de las fotos del acta', ['error' => $e->getMessage()]);
+        }
+
         $usuario = $this->user($request);
         $gps = (array) ($datos['gps'] ?? []);
 
@@ -442,10 +459,11 @@ final class PrecountController extends Controller
 
         try {
             $resultado = Database::connection()->transaction(
-            function () use ($datos, $resultados, $cargoId, $uuid, $imagenes, $metadatosImagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
+            function () use ($datos, $resultados, $cargoId, $uuid, $imagenes, $metadatosImagenes, $calidades, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
                 $mesaId = (int) $datos['polling_table_id'];
                 $imagenesRechazadas = 0;
                 $evidenciasParaLeer = [];
+                $calidadGuardada = [];
 
                 // Cada reporte guarda su propia version: una correccion no
                 // borra lo que se dijo antes.
@@ -483,6 +501,11 @@ final class PrecountController extends Controller
                     } elseif ($evidencia->getAttribute('imagen_url') !== 'pendiente') {
                         $evidenciasParaLeer[] = (int) $evidencia->getKey();
 
+                        if (isset($calidades[$indice])) {
+                            $this->calidadFotos->registrar($evidencia, $calidades[$indice]);
+                            $calidadGuardada[] = $calidades[$indice];
+                        }
+
                         if (isset($metadatosImagenes[$indice])) {
                             $this->autenticidad->registrarMetadatosCliente($record, (int) $evidencia->getKey(), $metadatosImagenes[$indice]);
                         }
@@ -501,6 +524,8 @@ final class PrecountController extends Controller
                 ]);
 
                 $alertas = $this->ejecutarValidaciones($record);
+                // Calidad de la foto: FOTO_BAJA_CALIDAD (WARNING) o FOTO_RECHAZADA_FORZADA (CRITICAL).
+                array_push($alertas, ...$this->calidadFotos->alertas($record, $calidadGuardada));
                 $hayCriticas = false;
 
                 foreach ($alertas as $alerta) {

@@ -46,6 +46,8 @@ $suites = [
     'Seguridad: SSE, SNS, IP, version, imagenes, formulas, CSP' => __DIR__ . '/SeguridadComplementariaTest.php',
     'Despliegue: verificador del .env de produccion' => __DIR__ . '/VerificadorEnvProduccionTest.php',
     'Despliegue: configurar-ia.php (proveedor y respaldo)' => __DIR__ . '/ConfigurarIaCliTest.php',
+    'Reparto de curules y resultado uninominal (motor puro)' => __DIR__ . '/RepartoCurulesTest.php',
+    'Calidad de fotos de celular del E-14 (F1)' => __DIR__ . '/CalidadFotoActaTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 

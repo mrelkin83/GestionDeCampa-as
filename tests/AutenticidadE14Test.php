@@ -464,7 +464,8 @@ $a10 = $subir((int) $mesas[10]->getKey(), [$dataUrl($unPixel)]);
 $db->affectingStatement('DELETE FROM jobs');
 $db->affectingStatement("UPDATE precount_evidence SET imagen_url = '/storage/uploads/actas/no-existe.png' WHERE id = ?", [$a10['evidencias'][0]]);
 $res = (new AutenticidadService())->procesar($a10['evidencias'][0]);
-comprobar('archivo inexistente: la fila queda fallida, sin excepcion ni alertas', $res !== null && $res['estado'] === 'fallida' && $alertasDe($a10['record']) === []);
+// La foto de 1 pixel de esta prueba si dispara FOTO_BAJA_CALIDAD al recibirse (F1): no es del procesamiento de autenticidad.
+comprobar('archivo inexistente: la fila queda fallida, sin excepcion ni alertas de autenticidad', $res !== null && $res['estado'] === 'fallida' && array_diff_key($alertasDe($a10['record']), ['FOTO_BAJA_CALIDAD' => 1]) === []);
 comprobar('una evidencia que no existe devuelve null', (new AutenticidadService())->procesar(999999) === null);
 
 // =====================================================================

@@ -207,3 +207,9 @@ tests/fixtures/e14/*.png
 /datos/
 tests/fixtures/e14-control/*.png
 tests/fixtures/e14-ciego/*.png
+
+# Banco de fotos de celular (F1): fotos reales de actas = datos sensibles; el sintetico se regenera
+# con scripts/degradar-banco-e14.php. Solo se versiona el README de la carpeta de fotos reales.
+tests/fixtures/e14-celular/*
+!tests/fixtures/e14-celular/README.md
+tests/fixtures/e14-celular-sintetico/

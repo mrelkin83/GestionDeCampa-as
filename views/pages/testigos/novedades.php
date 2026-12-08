@@ -123,6 +123,7 @@ $campo = 'mt-1 block w-full rounded-lg border border-gray-300 px-3 py-3 text-bas
             </label>
         </div>
 
+        <div data-calidad-panel role="alert" class="mt-2 hidden"></div>
         <p data-fotos-mensaje class="mt-2 hidden rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"></p>
         <ul data-fotos-miniaturas class="mt-3 grid grid-cols-3 gap-2"></ul>
         <p class="mt-2 text-xs text-gray-500">

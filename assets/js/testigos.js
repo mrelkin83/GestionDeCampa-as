@@ -834,6 +834,160 @@
     var fotos = [];
     var secuenciaFoto = 0;
 
+    /*
+     * Control de calidad de la foto (testigos-calidad-foto.js): rechaza las claramente
+     * ilegibles y aconseja en las mediocres. Sin ese modulo (o si falla) todo sigue como antes.
+     */
+    var Calidad = window.TestigosCalidadFoto || null;
+    var umbralesCalidad = Calidad ? Calidad.umbralesDe(document.body.getAttribute('data-calidad-foto')) : null;
+    var rechazos = Calidad ? Calidad.crearContadorRechazos(almacenSesion()) : null;
+    /** Clave del acta para contar rechazos seguidos; la fija iniciarFotos. */
+    var claveRechazos = function () {
+        return 'general';
+    };
+    /** Ultima foto rechazada: es la que se envia si el testigo usa la valvula de excepcion. */
+    var fotoRechazada = null;
+
+    function almacenSesion() {
+        try {
+            return window.sessionStorage || null;
+        } catch (error) {
+            return null;
+        }
+    }
+
+    function guiaOculta() {
+        try {
+            return window.localStorage.getItem('testigos.guia_encuadre.oculta') === '1';
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function reiniciarRechazos() {
+        if (rechazos) {
+            rechazos.reiniciar(claveRechazos());
+        }
+
+        fotoRechazada = null;
+        pintarPanelCalidad(null);
+    }
+
+    function nodoTexto(etiqueta, clase, texto) {
+        var nodo = document.createElement(etiqueta);
+        nodo.className = clase;
+        nodo.textContent = texto;
+
+        return nodo;
+    }
+
+    /** Panel de "foto rechazada": motivo concreto, consejo, "Tomar otra foto" y, tras 3, la valvula. */
+    function pintarPanelCalidad(rechazo) {
+        var panel = document.querySelector('[data-calidad-panel]');
+
+        if (!panel) {
+            return;
+        }
+
+        while (panel.firstChild) {
+            panel.removeChild(panel.firstChild);
+        }
+
+        panel.classList.toggle('hidden', !rechazo);
+
+        if (!rechazo) {
+            return;
+        }
+
+        var texto = Calidad.mensajeRechazo(rechazo.resultado);
+        var caja = document.createElement('div');
+        caja.className = 'rounded-lg border border-red-300 bg-red-50 p-3';
+        caja.appendChild(nodoTexto('p', 'text-sm font-semibold text-red-800', texto.titulo));
+
+        var lista = document.createElement('ul');
+        lista.className = 'mt-1 space-y-1 text-xs text-red-900';
+        texto.motivos.forEach(function (m) {
+            var item = document.createElement('li');
+            item.appendChild(nodoTexto('span', 'font-semibold', m.texto.charAt(0).toUpperCase() + m.texto.slice(1) + '. '));
+            item.appendChild(document.createTextNode(m.consejo));
+            lista.appendChild(item);
+        });
+        caja.appendChild(lista);
+
+        var botones = document.createElement('div');
+        botones.className = 'mt-3 flex flex-col gap-2';
+        var repetir = nodoTexto('button', 'w-full rounded-lg bg-red-600 px-3 py-3 text-sm font-semibold text-white', 'Tomar otra foto');
+        repetir.type = 'button';
+        repetir.setAttribute('data-calidad-repetir', '');
+        botones.appendChild(repetir);
+
+        if (rechazo.permiteExcepcion) {
+            var excepcion = document.createElement('div');
+            excepcion.className = 'mt-1 rounded-lg border border-red-200 bg-white p-2';
+            excepcion.appendChild(nodoTexto('p', 'text-xs text-gray-700',
+                'Llevas ' + rechazo.intentos + ' fotos rechazadas. Si tu camara no logra una foto mejor, puedes enviarla para revision manual: '
+                + 'un coordinador la revisara y es posible que te pida repetirla.'));
+
+            if (rechazo.confirmando) {
+                excepcion.appendChild(nodoTexto('p', 'mt-2 text-xs font-semibold text-red-800',
+                    'Confirmas que quieres enviar esta foto aunque fue rechazada por calidad?'));
+                var si = nodoTexto('button', 'mt-1 w-full rounded-lg border border-red-600 px-3 py-2 text-xs font-semibold text-red-700', 'Si, enviar para revision manual');
+                si.type = 'button';
+                si.setAttribute('data-calidad-forzar-ok', '');
+                excepcion.appendChild(si);
+                var cancelar = nodoTexto('button', 'mt-1 w-full rounded-lg px-3 py-2 text-xs text-gray-600 underline', 'Cancelar');
+                cancelar.type = 'button';
+                cancelar.setAttribute('data-calidad-forzar-cancelar', '');
+                excepcion.appendChild(cancelar);
+            } else {
+                var pedir = nodoTexto('button', 'mt-2 w-full rounded-lg border border-gray-400 px-3 py-2 text-xs font-medium text-gray-700', 'Enviar para revision manual');
+                pedir.type = 'button';
+                pedir.setAttribute('data-calidad-forzar', '');
+                excepcion.appendChild(pedir);
+            }
+
+            botones.appendChild(excepcion);
+        }
+
+        caja.appendChild(botones);
+        panel.appendChild(caja);
+    }
+
+    /** Estado visible del panel segun la ultima foto rechazada (o limpio si no hay). */
+    function mostrarRechazo(confirmando) {
+        if (!fotoRechazada) {
+            pintarPanelCalidad(null);
+
+            return;
+        }
+
+        pintarPanelCalidad({
+            resultado: fotoRechazada.calidad,
+            intentos: fotoRechazada.intentos,
+            permiteExcepcion: fotoRechazada.intentos >= Calidad.INTENTOS_PARA_EXCEPCION,
+            confirmando: confirmando === true
+        });
+    }
+
+    /** Acepta la foto rechazada por la valvula de excepcion: viaja marcada como forzada. */
+    function aceptarFotoForzada() {
+        var f = fotoRechazada;
+
+        if (!f || fotos.length >= Cola.MAX_IMAGENES) {
+            return;
+        }
+
+        secuenciaFoto += 1;
+        fotos.push({
+            id: secuenciaFoto, huella: f.huella, blob: f.blob, url: URL.createObjectURL(f.blob), qr: f.qr, meta: f.meta,
+            calidad: f.calidad, forzada: true, intentos: f.intentos
+        });
+        fotoRechazada = null;
+        pintarPanelCalidad(null);
+        mensajeFotos('Foto agregada para revision manual: un coordinador la revisara.');
+        pintarFotos();
+    }
+
     function mensajeFotos(texto) {
         var nodo = document.querySelector('[data-fotos-mensaje]');
 
@@ -870,6 +1024,15 @@
             imagen.alt = 'Foto del acta';
             imagen.className = 'h-24 w-full object-cover';
             item.appendChild(imagen);
+
+            if (foto.calidad && Calidad) {
+                var insignia = foto.forzada
+                    ? { texto: 'Revision manual', clase: 'bg-red-600' }
+                    : (foto.calidad.nivel === 'aviso'
+                        ? { texto: 'Mejorable', clase: 'bg-amber-500' }
+                        : { texto: 'Foto buena', clase: 'bg-green-600' });
+                item.appendChild(nodoTexto('span', 'absolute bottom-1 left-1 rounded-full px-2 py-0.5 text-xs font-semibold text-white ' + insignia.clase, insignia.texto));
+            }
 
             var quitar = document.createElement('button');
             quitar.type = 'button';
@@ -959,8 +1122,19 @@
 
     /** Reduce a 2000 px de lado largo y recodifica en JPEG 0.85. Resuelve con un Blob. */
     function comprimirImagen(archivo) {
+        return procesarImagen(archivo, false).then(function (resultado) {
+            return resultado.blob;
+        });
+    }
+
+    /**
+     * Comprime y, si `analizar`, mide la calidad en la misma pasada (sin decodificar dos veces).
+     * Resuelve con {blob, calidad}; calidad es null si no se analizo o el analisis fallo.
+     */
+    function procesarImagen(archivo, analizar) {
         return cargarImagen(archivo).then(function (imagen) {
             var lienzo = document.createElement('canvas');
+            var calidad = null;
 
             try {
                 var medidas = Cola.calcularDimensiones(imagen.ancho, imagen.alto, Cola.LADO_MAX);
@@ -972,6 +1146,11 @@
                 contexto.fillStyle = '#ffffff';
                 contexto.fillRect(0, 0, medidas.ancho, medidas.alto);
                 contexto.drawImage(imagen.fuente, 0, 0, medidas.ancho, medidas.alto);
+
+                // La resolucion se mide en la foto original; el resto, en una version de 800 px.
+                if (analizar && Calidad) {
+                    calidad = Calidad.analizarFuente(lienzo, imagen.ancho, imagen.alto, umbralesCalidad);
+                }
             } finally {
                 imagen.liberar();
             }
@@ -983,7 +1162,7 @@
                     lienzo.height = 0;
 
                     if (blob) {
-                        resolver(blob);
+                        resolver({ blob: blob, calidad: calidad });
                     } else {
                         rechazar(new Error('No se pudo comprimir la imagen'));
                     }
@@ -1046,6 +1225,7 @@
     function agregarArchivos(archivos, porCaptura) {
         var problemas = [];
         var sobrantes = 0;
+        var hayRechazo = false;
 
         return archivos.reduce(function (cadena, archivo) {
             return cadena.then(function () {
@@ -1084,16 +1264,37 @@
                 }).then(function (leidos) {
                     metadatos = leidos;
 
-                    return comprimirImagen(archivo);
-                }).then(function (blob) {
+                    return procesarImagen(archivo, true);
+                }).then(function (procesada) {
+                    var blob = procesada.blob;
+                    var calidad = procesada.calidad;
+
                     if (blob.size > Cola.MAX_BYTES_IMAGEN) {
                         problemas.push('"' + archivo.name + '" pesa mas de 10 MB aun comprimida y no se agrego.');
 
                         return;
                     }
 
+                    // Foto claramente ilegible: no se agrega; se pide otra (con la valvula tras varios rechazos).
+                    if (calidad && calidad.nivel === 'mala' && rechazos) {
+                        var intentos = rechazos.registrar(claveRechazos());
+                        fotoRechazada = { blob: blob, calidad: calidad, huella: huella, qr: tieneQr, meta: metadatos, intentos: intentos };
+                        hayRechazo = true;
+
+                        return;
+                    }
+
+                    if (calidad && calidad.nivel === 'aviso') {
+                        problemas.push('Foto aceptada, pero mejorable. ' + Calidad.textoAviso(calidad));
+                    }
+
+                    if (calidad && calidad.nivel !== 'mala' && rechazos) {
+                        // Una foto buena corta la racha de rechazos.
+                        rechazos.reiniciar(claveRechazos());
+                    }
+
                     secuenciaFoto += 1;
-                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob), qr: tieneQr, meta: metadatos });
+                    fotos.push({ id: secuenciaFoto, huella: huella, blob: blob, url: URL.createObjectURL(blob), qr: tieneQr, meta: metadatos, calidad: calidad });
                 }).catch(function () {
                     problemas.push('No se pudo leer "' + archivo.name + '".');
                 });
@@ -1109,6 +1310,12 @@
                 problemas.push('No se ve el codigo QR del acta: toma la foto completa y nitida, con la esquina superior izquierda visible. Puedes enviarla igual.');
             }
 
+            if (hayRechazo) {
+                mostrarRechazo(false);
+            } else if (fotos.length > 0 || archivos.length > 0) {
+                pintarPanelCalidad(null);
+            }
+
             mensajeFotos(problemas.join(' '));
             pintarFotos();
         });
@@ -1117,6 +1324,76 @@
     /** Conecta la captura de fotos (miniaturas, quitar, camara y galeria) a un formulario. */
     function iniciarFotos(formulario) {
     revisarQrActa = formulario.hasAttribute('data-form-acta');
+
+    // Los rechazos seguidos se cuentan por acta (mesa y cargo); en novedades, por formulario.
+    claveRechazos = function () {
+        if (!formulario.hasAttribute('data-form-acta')) {
+            return 'novedad';
+        }
+
+        var cargo = formulario.querySelector('[name="election_position_id"]');
+
+        return 'acta:' + (new URLSearchParams(window.location.search).get('mesa') || '') + ':' + (cargo ? cargo.value : '');
+    };
+
+    /* Guia de encuadre: se puede ocultar para siempre (localStorage). */
+    var guia = formulario.querySelector('[data-guia-encuadre]');
+    var verGuia = formulario.querySelector('[data-guia-ver]');
+
+    function mostrarGuia(visible) {
+        if (guia) {
+            guia.classList.toggle('hidden', !visible);
+        }
+
+        if (verGuia) {
+            verGuia.classList.toggle('hidden', visible);
+        }
+    }
+
+    if (guia) {
+        mostrarGuia(!guiaOculta());
+
+        guia.addEventListener('click', function (evento) {
+            if (evento.target.closest('[data-guia-no-mostrar]')) {
+                try {
+                    window.localStorage.setItem('testigos.guia_encuadre.oculta', '1');
+                } catch (error) {
+                    // Sin almacenamiento: se oculta solo en esta pantalla.
+                }
+
+                mostrarGuia(false);
+            } else if (evento.target.closest('[data-guia-ocultar]')) {
+                mostrarGuia(false);
+            }
+        });
+    }
+
+    if (verGuia) {
+        verGuia.addEventListener('click', function () {
+            mostrarGuia(true);
+        });
+    }
+
+    /* Panel de foto rechazada: tomar otra foto y valvula de excepcion. */
+    var panelCalidad = formulario.querySelector('[data-calidad-panel]');
+
+    if (panelCalidad && Calidad) {
+        panelCalidad.addEventListener('click', function (evento) {
+            if (evento.target.closest('[data-calidad-repetir]')) {
+                var camara = formulario.querySelector('input[capture][data-foto-entrada]');
+
+                if (camara) {
+                    camara.click();
+                }
+            } else if (evento.target.closest('[data-calidad-forzar]')) {
+                mostrarRechazo(true);
+            } else if (evento.target.closest('[data-calidad-forzar-cancelar]')) {
+                mostrarRechazo(false);
+            } else if (evento.target.closest('[data-calidad-forzar-ok]')) {
+                aceptarFotoForzada();
+            }
+        });
+    }
 
     /* Fotos: miniaturas, quitar y entradas de camara y galeria. */
     pintarFotos();
@@ -1365,6 +1642,20 @@
                     })) {
                         cuerpo.metadatos_imagenes = metadatos;
                     }
+
+                    // Resultado del analisis de calidad del telefono, mismo indice que imagenes_acta.
+                    // El servidor lo guarda como indicio y hace su propia evaluacion independiente.
+                    if (Calidad) {
+                        var calidades = fotos.map(function (foto) {
+                            return Calidad.resumenParaServidor(foto.calidad, foto.forzada === true, foto.intentos);
+                        });
+
+                        if (calidades.some(function (c) {
+                            return c && c.nivel;
+                        })) {
+                            cuerpo.calidad_fotos = calidades;
+                        }
+                    }
                 }
             }).then(function () {
                 if (!navigator.geolocation) {
@@ -1388,6 +1679,7 @@
                 // El uuid_cliente se asigna aqui y no cambia en los reintentos.
                 return encolar({ cuerpo: cuerpo, mesaNumero: mesaNumero, cargoNombre: cargoNombre });
             }).then(function () {
+                reiniciarRechazos();
                 formularioActa.reset();
                 limpiarFotos();
                 actualizarAvisoSuma();
@@ -1872,10 +2164,39 @@
                 destino.boton.disabled = true;
                 avisoNovedades('Adjuntando la foto...');
 
-                comprimirImagen(archivo).then(blobADataUrl).then(function (url) {
-                    return api.pedir('POST', '/api/testigos/' + destino.ruta + '/' + destino.id + '/evidencias', { imagenes: [url] });
+                procesarImagen(archivo, true).then(function (procesada) {
+                    var calidad = procesada.calidad;
+
+                    // Evidencia de una novedad: mismo rechazo y misma valvula (3 rechazos, confirmacion explicita).
+                    if (calidad && calidad.nivel === 'mala' && rechazos) {
+                        var clave = 'adjunto:' + destino.ruta + ':' + destino.id;
+                        var intentos = rechazos.registrar(clave);
+                        var texto = Calidad.mensajeRechazo(calidad).motivos.map(function (m) {
+                            return m.texto + ' (' + m.consejo + ')';
+                        }).join(' ');
+
+                        if (intentos < Calidad.INTENTOS_PARA_EXCEPCION
+                            || !window.confirm('Esta foto fue rechazada por calidad: ' + texto + '\n\nEnviarla para revision manual de todos modos?')) {
+                            destino.boton.disabled = false;
+                            avisoNovedades('Foto rechazada: ' + texto + ' Toma otra foto.');
+
+                            return null;
+                        }
+                    }
+
+                    return blobADataUrl(procesada.blob).then(function (url) {
+                        return api.pedir('POST', '/api/testigos/' + destino.ruta + '/' + destino.id + '/evidencias', { imagenes: [url] });
+                    });
                 }).then(function (respuesta) {
+                    if (!respuesta) {
+                        return;
+                    }
+
                     if (respuesta.ok) {
+                        if (rechazos) {
+                            rechazos.reiniciar('adjunto:' + destino.ruta + ':' + destino.id);
+                        }
+
                         avisoNovedades('');
                         pintarNovedades(ultimasActas);
 
@@ -2023,6 +2344,7 @@
                 // Primero a la cola, siempre: nada se pierde aunque la red falle a medias.
                 return encolar(envio);
             }).then(function () {
+                reiniciarRechazos();
                 formulario.reset();
                 limpiarFotos();
                 textoDe('[data-texto-contador]', '0 caracteres');

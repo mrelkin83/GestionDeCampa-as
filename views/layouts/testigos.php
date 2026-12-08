@@ -28,7 +28,7 @@ $navegacion = [
     <link rel="manifest" href="/testigos/manifest.webmanifest">
     <link rel="stylesheet" href="<?= asset('assets/css/app.css') ?>">
 </head>
-<body class="min-h-screen bg-gray-50 pb-20 text-gray-900 antialiased">
+<body class="min-h-screen bg-gray-50 pb-20 text-gray-900 antialiased" data-calidad-foto="<?= $this->e((string) json_encode(\App\Services\E14\CalidadFotoActa::umbrales())) ?>">
 
 <header class="sticky top-0 z-10 border-b border-gray-200 bg-white">
     <div class="flex h-14 items-center justify-between px-4">
@@ -77,6 +77,7 @@ $navegacion = [
 
 <script src="<?= asset('assets/js/testigos-cola.js') ?>" defer></script>
 <script src="<?= asset('assets/js/testigos-cargos.js') ?>" defer></script>
+<script src="<?= asset('assets/js/testigos-calidad-foto.js') ?>" defer></script>
 <script src="<?= asset('assets/js/testigos.js') ?>?v=<?= $this->e($version) ?>" defer></script>
 </body>
 </html>

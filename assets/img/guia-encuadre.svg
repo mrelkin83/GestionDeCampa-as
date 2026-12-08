@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" role="img" aria-label="Encuadre correcto del acta: hoja vertical completa, de frente, con las cuatro esquinas visibles">
+  <rect width="240" height="160" rx="10" fill="#f3f4f6"/>
+  <!-- mesa -->
+  <rect x="0" y="130" width="240" height="30" fill="#d6c4a8"/>
+  <!-- acta vertical -->
+  <rect x="82" y="14" width="76" height="124" rx="2" fill="#ffffff" stroke="#6b7280" stroke-width="1.5"/>
+  <rect x="88" y="22" width="20" height="20" fill="#374151"/>
+  <rect x="112" y="24" width="38" height="4" fill="#9ca3af"/>
+  <rect x="112" y="32" width="30" height="4" fill="#9ca3af"/>
+  <g fill="#9ca3af">
+    <rect x="88" y="52" width="62" height="6"/>
+    <rect x="88" y="64" width="62" height="6"/>
+    <rect x="88" y="76" width="62" height="6"/>
+    <rect x="88" y="88" width="62" height="6"/>
+    <rect x="88" y="100" width="62" height="6"/>
+    <rect x="88" y="112" width="62" height="6"/>
+  </g>
+  <!-- esquinas -->
+  <g fill="none" stroke="#16a34a" stroke-width="3" stroke-linecap="round">
+    <path d="M76 26 V10 H92"/>
+    <path d="M164 26 V10 H148"/>
+    <path d="M76 126 V142 H92"/>
+    <path d="M164 126 V142 H148"/>
+  </g>
+  <!-- celular de frente -->
+  <rect x="190" y="52" width="34" height="62" rx="6" fill="#1f2937"/>
+  <rect x="194" y="58" width="26" height="46" rx="2" fill="#93c5fd"/>
+  <circle cx="207" cy="109" r="2" fill="#9ca3af"/>
+  <path d="M188 83 H166" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3" fill="none"/>
+  <path d="M168 79 l-5 4 l5 4" stroke="#2563eb" stroke-width="2" fill="none"/>
+  <!-- luz -->
+  <circle cx="26" cy="30" r="9" fill="#fde68a"/>
+  <g stroke="#f59e0b" stroke-width="2" stroke-linecap="round">
+    <path d="M26 14 v-4"/><path d="M26 50 v4"/><path d="M10 30 h-4"/><path d="M42 30 h4"/>
+    <path d="M14 18 l-3 -3"/><path d="M38 18 l3 -3"/>
+  </g>
+</svg>

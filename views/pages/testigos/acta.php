@@ -67,6 +67,8 @@ $this->section('content');
             Fotos del acta (hasta <span data-fotos-maximo>5</span>)
         </p>
 
+        <?= $this->include('pages/testigos/guia-encuadre') ?>
+
         <div class="mt-2 grid grid-cols-2 gap-2">
             <label class="flex cursor-pointer items-center justify-center rounded-lg border border-primary-600 px-3 py-3 text-center text-sm font-medium text-primary-700">
                 Tomar foto
@@ -78,6 +80,7 @@ $this->section('content');
             </label>
         </div>
 
+        <div data-calidad-panel role="alert" class="mt-2 hidden"></div>
         <p data-fotos-mensaje class="mt-2 hidden rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800"></p>
         <ul data-fotos-miniaturas class="mt-3 grid grid-cols-3 gap-2"></ul>
         <p class="mt-2 text-xs text-gray-500">

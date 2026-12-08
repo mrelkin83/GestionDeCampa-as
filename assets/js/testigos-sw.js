@@ -37,6 +37,8 @@ var ARMAZON = [
     '/assets/css/app.css',
     '/assets/js/testigos.js',
     '/assets/js/testigos-cola.js',
+    '/assets/js/testigos-calidad-foto.js',
+    '/assets/img/guia-encuadre.svg',
     '/assets/js/testigos-cargos.js'
 ];
 
