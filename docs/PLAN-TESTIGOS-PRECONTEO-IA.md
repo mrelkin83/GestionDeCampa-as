@@ -450,6 +450,37 @@ ALTER TABLE precount_validations MODIFY tipo ENUM(
 
 Pendiente: medir con la API el prompt nuevo y el mosaico.
 
+## Fase D4 — resiliencia y costo del proveedor de IA
+
+**Motivo.** Un proveedor (OneProvider) devolvió "Service Unavailable"/"Internal Server Exception" en todas las lecturas durante ~20 minutos mientras su endpoint de modelos y saldo respondía. Con el worker de entonces (3 intentos a 60/120 s y luego descarte) un corte así el Día D dejaba sin verificación IA a todas las actas. Además el costo usaba precios fijos por proveedor (2/10 USD por Mtok) que no correspondían al modelo usado.
+
+**Implementado**
+
+| Pieza | Dónde | Resumen |
+|---|---|---|
+| Cadena de respaldo | `CadenaLectorE14`, `ProveedorIaService::cadena()` / `guardarRespaldo()`, columna `ia_proveedores.prioridad_respaldo` | El activo (o el del `.env`) y después los proveedores de respaldo habilitados, de formato Anthropic y con clave, en orden. Cada uno con su modelo E-14. `LecturaActaService::lector()` devuelve la cadena. |
+| Reglas de conmutación | `CadenaLectorE14::clasificar()` | Transitorio (red, timeout, 408, 409, 429, 5xx, 529): 1 reintento breve y al siguiente. 401/403 o clave/URL mal configurada: conmuta de inmediato, abre el circuito y deja alerta (log + auditoría `ia.proveedor.clave_invalida`). 400, JSON inválido, `max_tokens` y refusal: NO conmutan (otro proveedor no lo arregla; el refusal es una lectura válida y cuenta como éxito del proveedor). |
+| Cortacircuitos | `CortacircuitosIa`, tabla `ia_proveedor_estado` | Por proveedor (id 0 = `.env`): 5 fallos transitorios en 2 min lo abren 3 min (se salta sin llamarlo); luego semiabierto con UNA llamada de prueba (reserva de 300 s para que dos procesos no prueben a la vez); éxito cierra, fallo reabre. Estado en la BD con `SELECT … FOR UPDATE`, así lo comparten Worker, scripts y panel. Transiciones en log y auditoría `ia.circuito.*`, sin claves. |
+| Caída total | `LecturaActaService::aplazarPorCaida()` | Si fallan todos los proveedores la lectura queda **pendiente**, se reencola con 120 s de espera y NO gasta los intentos del Worker (el acta del testigo no se toca ni se rechaza). Tras 6 h desde que se creó la lectura queda `fallida` + `ACTA_ILEGIBLE` para revisión humana. |
+| Trazabilidad | columnas `proveedor_id`, `proveedor_nombre`, `modelo_usado`, `conmutada`, `trazabilidad` (JSON de intentos) en `precount_lecturas_ia` | Qué proveedor/modelo produjo cada lectura y todos los intentos (proveedor, resultado, HTTP, error sin claves). `modelo` sigue siendo el del primario (clave de idempotencia). `scripts/evaluar-e14.php` usa la misma cadena e informa el proveedor por foto y el total por proveedor. |
+| Precios por modelo | `PreciosIaService`, `config/ia_precios.php`, tabla `ia_precios_modelo` | Precio = sobrescritura en BD por proveedor+modelo > tabla por modelo > desconocido. Casa por prefijo (`claude-opus-5-5-2026…`). El costo usa el modelo que respondió (si no tiene precio, el pedido). Las columnas `precio_*_millon` del proveedor y `ANTHROPIC_PRECIO_*_MTOK` ya no intervienen. |
+| Salud | `SaludIaService`, `/api/health`, tablero `/dia-d` | `/api/health` añade `ia` (estado, primario, respaldos disponibles, cola pendiente, alerta) sin nombres ni errores. El tablero muestra una alerta roja si el primario está abierto/en prueba, no queda respaldo o la cola `ia` supera `IA_COLA_ALERTA_UMBRAL` (50). |
+| Ajustes de IA | `/ajustes/ia` (permiso `ajustes.ia`) | Cadena de respaldo con orden editable, estado del cortacircuitos por proveedor (con último error y botón Restablecer) y precios por modelo editables. Rutas `PUT …/respaldo`, `PUT …/precios`, `POST …/circuitos/{id}/restablecer` (API y web). |
+
+**Decisiones**
+
+1. **Precios sin inventar.** `config/ia_precios.php` deja `null` los precios de `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` y `claude-fable-5-2`: no se conocen con certeza y un valor inventado falsea el costo. **Hay que configurarlos en Ajustes > IA (por proveedor y modelo) antes del Día D**; un revendedor puede cobrar distinto del precio público.
+2. **Presupuesto conservador.** Sin precio, el costo se marca `costo_desconocido = 1` y `costo_usd` guarda una estimación con el precio pesimista `conservador` (15/75 USD por Mtok, techo de la familia Opus 4, no el precio de ningún modelo actual). El tope diario cuenta con esa estimación: la falta de precio nunca deja pasar más gasto del permitido (se alcanza antes, no después). `LecturaActaService::lecturasSinPrecioHoy()` cuenta las lecturas afectadas.
+3. **Presupuesto de tiempo.** Todos los intentos de una lectura deben terminar antes de que caduque la reserva del trabajo (600 s): presupuesto de 540 s y cada intento recibe como timeout lo que quede. Solo se reintenta en el mismo proveedor un fallo rápido (< 60 s); un timeout pasa directo al respaldo.
+4. **Las alertas de clave inválida** van al log y a la auditoría y el circuito queda abierto (visible en Ajustes y en el tablero); no se crea una `precount_validation` porque no es una alerta de un acta.
+5. **Sin clave foránea** en `ia_proveedor_estado.proveedor_id` (el 0 representa al proveedor del `.env`).
+
+**Variables nuevas** (`.env.example`): `IA_REINTENTOS_PROVEEDOR`, `IA_PAUSA_REINTENTO_MS`, `IA_CIRCUITO_FALLOS`, `IA_CIRCUITO_VENTANA_MIN`, `IA_CIRCUITO_ABIERTO_MIN`, `IA_CIRCUITO_RESERVA_PRUEBA_S`, `IA_CAIDA_REENCOLAR_S`, `IA_CAIDA_MAX_HORAS`, `IA_COLA_ALERTA_UMBRAL`.
+
+**Pruebas:** `tests/ProveedorIaFailoverTest.php` (primario 503 → respaldo; ambos caen → pendiente y reencolada, acta intacta; 401/403 → respaldo + alerta; refusal, 400 y JSON inválido no conmutan; cortacircuitos abre, semiabierto, cierra y persiste entre instancias; costo por modelo, precio desconocido y presupuesto; salud, `/api/health`, tablero y rutas de ajustes) y, en `tests/LecturaE14Test.php`, la regla e11 con urna que no cuadra (e11 = urna = 189 con suma 187 → DUDOSA; e11 = urna = suma = 187 con testigo 189 → CRITICAL).
+
+**Pendiente:** configurar los precios reales por proveedor y modelo, y dar de alta al menos un proveedor de respaldo con clave en cada instalación (sin respaldo la cadena es solo el primario y una caída deja las lecturas en cola).
+
 ## Fase E: Incidencias del testigo y reclamaciones ante jurados (implementada)
 
 Plan original: tabla `incidencias_mesa` con foto y GPS, pantalla en la PWA y alerta en el tablero. La sincronización con `sync.register` ya quedó en la Fase G.
@@ -543,6 +574,25 @@ Plan original: tabla `incidencias_mesa` con foto y GPS, pantalla en la PWA y ale
 ### Límite honesto
 
 **Sin la clave de la Registraduría no se puede certificar criptográficamente un QR.** Esta fase detecta formatos inválidos, reutilización de formularios y fotos, sustitución en la misma mesa, ediciones evidentes y fotos tomadas lejos del puesto o fuera de jornada. Un falsificador que copie un QR real de otra mesa se detecta; uno que reutilice el QR **de la propia mesa** en un formulario alterado solo se descubre **cotejando con el E-14 publicado** (huella y votos). La originalidad se confirma con ese cotejo, y la lectura de votos del oficial es de IA, por lo que toda discrepancia debe verificarse contra el PDF antes de reclamar.
+
+## Fase K: anomalías y conciliación de resultados (implementada)
+
+Regla rectora: la IA apoya, nunca inventa resultados ni sustituye validaciones matemáticas verificables. Esta fase es **100 % determinista, explicable y auditable**; cada hallazgo es un indicio para revisión humana y no cambia el resultado del preconteo.
+
+### Qué se hizo
+- `app/Services/Anomalias/ReglasMesa.php` (puro, sin BD): participación imposible (CRITICAL), atípica (WARNING; puntaje z modificado 0,6745·(x-mediana)/MAD > k=3,5, mínimo 4 mesas comparables, diferencia mínima de 10 puntos para no alertar cuando el MAD es 0, o > 95 %), concentración extrema, cero votos atípico, resultados clonados (CRITICAL), nulos y no marcados altos. `Estadistica.php`: mediana, MAD, CDF y p-valor chi-cuadrado propios (Lanczos + serie/fracción continua), prueba del último dígito. `ConciliacionService.php`: matriz de fuentes (digitado vigente, versiones de otros testigos, última lectura de IA, E-14 oficial) y estado `conciliada` / `una_fuente` / `discrepante`. `ContextoActas.php` carga el acta vigente (VALIDADA o la versión más alta; REEMPLAZADA es historia). `AnomaliasService.php` orquesta, persiste y encola.
+- Tablas `anomalias` (huella única sha256 de tipo|nivel|ámbito|cargo; se actualiza el detalle sin duplicar y no se reabre lo revisado salvo acta vigente nueva) y `conciliacion_mesas` (migración `2026_12_08_050`). Tres tipos nuevos en `precount_validations.tipo` (`PARTICIPACION_IMPOSIBLE`, `RESULTADOS_CLONADOS`, `DIFERENCIA_FUENTES`, constante `TIPOS_ANOMALIA` dentro de `TIPOS_RESERVADOS`: no salen en la ruta pública); las anomalías CRITICAL de mesa crean la alerta del acta y la pasan a OBSERVADA (`AlertaActa` y `ActaEstadoService::observarPorAlerta`).
+- Ejecución: cola `anomalias` (`anomalias:mesa`, `anomalias:puesto`) encolada con antirrebote desde `ActaEstadoService::registrarVersionNueva` y `resolver` (sin tocar el controlador de la API) y tras la lectura de IA y el cotejo oficial (Worker); pasada completa `php scripts/anomalias.php --recalcular-todo [--cargo=ID]`, cron cada 5 minutos (`deploy/cron/plataforma`) y trabajador `plataforma-worker@anomalias`.
+- Web: `/dia-d/anomalias` (filtros por tipo, severidad, municipio y estado; revisión con nota de 10 caracteres o más, auditada), `/dia-d/conciliacion`, tarjeta en el tablero, menú Día D y exportación a Excel.
+- Pruebas: `tests/AnomaliasTest.php`.
+
+### Decisiones y límites
+- Participación = sufragantes / votantes habilitados de la mesa; sin habilitados la mesa no se juzga.
+- Último dígito: solo nivel municipio (INFO) y es un indicio débil; la consulta usa `mesa_cargo_status` como acta vigente.
+- **Punto de extensión (no implementado)**: desviación del puesto frente a su histórico. No hay histórico cargado; cuando exista, añadir una regla de nivel `puesto` en `AnomaliasService::procesarPuesto` (el ENUM `anomalias.nivel` ya admite `puesto`).
+- Nulos y no marcados exigen al menos 30 votos en urna (umbral extra `ANOMALIAS_NULOS_MIN_URNA`), para no alertar por un solo voto en mesas diminutas.
+- Rendimiento medido en la BD de pruebas: 5.000 mesas sintéticas, `--recalcular-todo` en unos 2 s (objetivo < 60 s).
+- Se corrigió `database/schema.sql`: tenía dos líneas sueltas (`CREATE TABLE IF NOT EXISTS se pueden repetir.` y `CREATE TABLE IF NOT EXISTS.`) heredadas de fases anteriores.
 
 ## Fase C-electoral – Implementado / desviaciones
 

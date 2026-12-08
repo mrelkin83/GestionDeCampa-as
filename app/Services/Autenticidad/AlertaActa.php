@@ -6,6 +6,7 @@ namespace App\Services\Autenticidad;
 
 use App\Core\Database;
 use App\Models\PrecountRecord;
+use App\Services\E14\LecturaActaService;
 use App\Models\PrecountValidation;
 use App\Services\ActaEstadoService;
 
@@ -46,6 +47,19 @@ final class AlertaActa
 
         if ($severidad === 'CRITICAL') {
             $this->estados->observarPorAlerta($record);
+        }
+
+        // Una senal tardia (autenticidad WARNING/CRITICAL o anomalia) puede obligar a leer con IA
+        // un acta hermana que la politica de lectura habia omitido.
+        if (
+            (in_array($tipo, PrecountValidation::TIPOS_AUTENTICIDAD, true) && in_array($severidad, ['WARNING', 'CRITICAL'], true))
+            || in_array($tipo, PrecountValidation::TIPOS_ANOMALIA, true)
+        ) {
+            LecturaActaService::reevaluarSeguro(
+                (int) $record->getAttribute('polling_table_id'),
+                (int) $record->getAttribute('election_position_id'),
+                in_array($tipo, PrecountValidation::TIPOS_ANOMALIA, true) ? 'anomalia' : 'autenticidad'
+            );
         }
 
         return $alerta;

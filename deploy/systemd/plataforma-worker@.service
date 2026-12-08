@@ -7,13 +7,14 @@
 #   plataforma-worker@mensajes.service      cola 'mensajes'
 #   plataforma-worker@importaciones.service cola 'importaciones'
 #   plataforma-worker@autenticidad.service  cola 'autenticidad' (QR, huella y cotejo del E-14)
+#   plataforma-worker@anomalias.service     cola 'anomalias' (anomalias y conciliacion de resultados, Fase K)
 #   plataforma-worker@ia-1.service          cola 'ia' (trabajador 1)
 #   plataforma-worker@ia-2.service          cola 'ia' (trabajador 2)
 #
 # Instalacion (ajuste WorkingDirectory/ExecStart si la app no esta en /var/www/plataforma):
 #   cp deploy/systemd/plataforma-worker@.service /etc/systemd/system/
 #   systemctl daemon-reload
-#   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad
+#   systemctl enable --now plataforma-worker@mensajes plataforma-worker@importaciones plataforma-worker@autenticidad plataforma-worker@anomalias
 #   systemctl enable --now plataforma-worker@ia-{1..4}        # N trabajadores de IA
 #
 # Todos a la vez:   systemctl restart 'plataforma-worker@*'

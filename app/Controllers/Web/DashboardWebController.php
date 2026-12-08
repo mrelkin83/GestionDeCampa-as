@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Controllers\Web;
 
 use App\Core\Database;
+use App\Support\CacheCorta;
 use App\Core\Request;
 use App\Core\Response;
 use App\Models\Election;
@@ -12,6 +13,7 @@ use App\Models\ElectionPosition;
 use App\Models\PrecountValidation;
 use App\Services\AgregadosService;
 use App\Services\AnalyticsService;
+use App\Services\Anomalias\AnomaliasConsultaService;
 use App\Services\CoberturaService;
 use App\Services\E14\LecturaActaService;
 use App\Services\NovedadService;
@@ -30,7 +32,8 @@ final class DashboardWebController extends WebController
         private readonly AnalyticsService $analytics = new AnalyticsService(),
         private readonly AgregadosService $agregados = new AgregadosService(),
         private readonly LecturaActaService $lecturas = new LecturaActaService(),
-        private readonly CoberturaService $cobertura = new CoberturaService()
+        private readonly CoberturaService $cobertura = new CoberturaService(),
+        private readonly AnomaliasConsultaService $consultaAnomalias = new AnomaliasConsultaService()
     ) {
     }
 
@@ -119,6 +122,7 @@ final class DashboardWebController extends WebController
             'titulo' => 'Dia D',
             'testigos' => $this->panelTestigos($request, $campana?->getAttribute('departamento_id')),
             'novedades' => $this->panelNovedades($request->user()),
+            'anomalias' => $this->consultaAnomalias->resumen() + ['conciliacion' => $this->consultaAnomalias->resumenConciliacion()],
             'cargos' => $cargos,
             'cargoId' => $cargoId,
             'ambito' => $ambito,
@@ -129,6 +133,8 @@ final class DashboardWebController extends WebController
             'ambitos' => AgregadosService::AMBITOS,
             'puedeRevisar' => $puedeRevisar,
             'iaPresupuestoSuperado' => $this->lecturas->habilitada() && $this->lecturas->presupuestoSuperado(),
+            // Fase D4: alerta si el proveedor primario esta abierto o la cola de IA se acumula.
+            'iaSalud' => (new \App\Services\SaludIaService())->resumen(),
         ]);
     }
 
@@ -151,21 +157,31 @@ final class DashboardWebController extends WebController
         }
 
         $filtros = $departamentoId === null ? [] : ['departamento_id' => (int) $departamentoId];
-        $cobertura = $this->cobertura->cobertura($campanaId, $filtros + ['nivel' => 'departamento']);
-        $llegadas = $this->cobertura->llegadas($campanaId, $filtros);
 
-        // La consulta ya ordena por fuera de rango y por faltantes: basta quedarse con los 10 primeros pendientes.
-        $pendientes = array_values(array_filter(
-            $llegadas['puestos'],
-            static fn (array $p): bool => $p['faltan'] > 0 || $p['fuera_de_rango'] > 0
-        ));
+        // A escala nacional (campana sin departamento: 13.000 puestos y 120.000 asignaciones)
+        // cobertura y llegadas cuestan 1-2 s cada una; los contadores se comparten 30 s entre
+        // quienes abren el tablero. Con un departamento tardan ~150 ms y se cachean igual.
+        return CacheCorta::recordar(
+            'dashboard.testigos:' . $campanaId . ':' . ($departamentoId ?? 'todos'),
+            30,
+            function () use ($campanaId, $filtros): array {
+                $cobertura = $this->cobertura->cobertura($campanaId, $filtros + ['nivel' => 'departamento']);
+                $llegadas = $this->cobertura->llegadas($campanaId, $filtros);
 
-        return [
-            'cobertura' => $cobertura['totales'],
-            'llegadas_totales' => $llegadas['totales'],
-            'llegadas_pendientes' => array_slice($pendientes, 0, 10),
-            'radio_m' => $llegadas['radio_m'],
-        ];
+                // La consulta ya ordena por fuera de rango y por faltantes: basta quedarse con los 10 primeros pendientes.
+                $pendientes = array_values(array_filter(
+                    $llegadas['puestos'],
+                    static fn (array $p): bool => $p['faltan'] > 0 || $p['fuera_de_rango'] > 0
+                ));
+
+                return [
+                    'cobertura' => $cobertura['totales'],
+                    'llegadas_totales' => $llegadas['totales'],
+                    'llegadas_pendientes' => array_slice($pendientes, 0, 10),
+                    'radio_m' => $llegadas['radio_m'],
+                ];
+            }
+        );
     }
 
     /** Quien valida actas es quien puede abrir la pantalla de revision. */

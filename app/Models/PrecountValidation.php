@@ -52,8 +52,15 @@ final class PrecountValidation extends Model
         'E14_NO_COINCIDE_OFICIAL', 'VOTOS_DIFIEREN_PUBLICACION', 'FOTO_ANTIGUA',
     ];
 
-    /** Todo lo que solo ve quien valida actas: lectura de IA y autenticidad. */
-    public const TIPOS_RESERVADOS = [...self::TIPOS_IA, ...self::TIPOS_AUTENTICIDAD];
+    /**
+     * Anomalias CRITICAL de mesa (Fase K, deterministas): participacion imposible,
+     * resultados clonados entre mesas y diferencia entre fuentes. Son indicios para
+     * revision humana; tampoco las ve el publico ni el testigo.
+     */
+    public const TIPOS_ANOMALIA = ['PARTICIPACION_IMPOSIBLE', 'RESULTADOS_CLONADOS', 'DIFERENCIA_FUENTES'];
+
+    /** Todo lo que solo ve quien valida actas: lectura de IA, autenticidad y anomalias. */
+    public const TIPOS_RESERVADOS = [...self::TIPOS_IA, ...self::TIPOS_AUTENTICIDAD, ...self::TIPOS_ANOMALIA];
 
     /** Fragmento SQL "tipo NOT IN (...)" para consultas sin permiso de validar. */
     public static function sqlSinIa(string $columna = 'v.`tipo`'): string

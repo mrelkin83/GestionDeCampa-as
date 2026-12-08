@@ -208,6 +208,7 @@ Las fases 0, A, B, C, D, D2, E y F1 son las del plan vigente. Este diseño agreg
 | 6 | Nuevas fases G, H, I y J | Cierran las brechas de la sección 7 | Migraciones nuevas por fase |
 | 7 | Agentes y MCP pasan a P2, solo si aportan | Un servicio determinista y un único lector multimodal cubren el P0 | Ninguno |
 | 8 | **Excepción a la regla "Composer solo para dompdf y PhpSpreadsheet"** (`docs/MIGRACION-PHP-PLAN.md`, decisión 1): se añade `khanamiryan/qrcode-detector-decoder` (MIT, PHP puro sobre GD, sin binarios ni servicios externos) | Decisión del arquitecto (Fase G5): decodificar el QR del E-14 en el servidor sin enviar las actas a terceros. Sin la librería la aplicación sigue arrancando; solo se pierde la lectura del QR (el trabajo marca la foto sin QR) | Ninguno en BD por la librería; tablas `acta_autenticidad` y `e14_oficiales` por la fase |
+| 9 | **Fase K: anomalías y conciliación 100 % deterministas (sin IA)**: reglas aritméticas y estadísticas por mesa, conciliación de fuentes (digitado, IA, E-14 oficial) y prueba del último dígito por municipio | Regla rectora: la IA apoya, nunca inventa resultados ni sustituye validaciones matemáticas verificables; todo es explicable, auditable y solo informa | Tablas `anomalias` y `conciliacion_mesas`; tres tipos nuevos en `precount_validations.tipo`; cola `anomalias` |
 
 ---
 
