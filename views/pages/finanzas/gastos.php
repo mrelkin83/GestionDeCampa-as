@@ -33,8 +33,14 @@ foreach ($resultado['data'] as $gasto) {
                 . '<button type="submit" name="accion" value="rechazar" class="text-red-600 hover:text-red-700">Rechazar</button>'
             : '<button type="submit" name="accion" value="pagar" class="text-primary-600 hover:text-primary-700">Marcar pagado</button>';
 
-        $acciones = '<form method="post" action="/gastos/' . $id . '/resolver" class="flex items-center justify-end gap-2">'
-            . '<input type="hidden" name="_token" value="' . e($csrf) . '">' . $botones . '</form>';
+        // Si aprobar deja el gasto por encima del tope, hace falta confirmar y dar un motivo (queda en la auditoria).
+        $exceso = ($consumo['supera'] ?? false) && $estado === 'pendiente'
+            ? '<label class="flex items-center gap-1 text-xs text-red-700"><input type="checkbox" name="confirmar_exceso" value="1" class="h-3.5 w-3.5 rounded border-gray-300"> Supera el tope: confirmo</label>'
+                . '<input type="text" name="motivo_exceso" placeholder="Motivo (minimo 10 caracteres)" class="w-56 rounded border border-gray-300 px-2 py-1 text-xs">'
+            : '';
+
+        $acciones = '<form method="post" action="/gastos/' . $id . '/resolver" class="flex flex-wrap items-center justify-end gap-2">'
+            . '<input type="hidden" name="_token" value="' . e($csrf) . '">' . $exceso . $botones . '</form>';
     }
 
     $filas[] = [
@@ -52,6 +58,10 @@ foreach ($resultado['data'] as $gasto) {
     'titulo' => 'Gastos',
     'descripcion' => 'Un gasto cuenta para el tope legal cuando se aprueba.',
 ]) ?>
+
+<?php if (($consumo ?? null) !== null): ?>
+    <?= $this->include('components/banda-tope', ['consumo' => $consumo, 'puedeConfigurar' => $usuario !== null && $usuario->hasPermission('finanzas.topes')]) ?>
+<?php endif; ?>
 
 <?php if ($tope !== null): ?>
     <div class="mb-6 grid gap-4 sm:grid-cols-3">
@@ -86,6 +96,11 @@ foreach ($resultado['data'] as $gasto) {
             <?= $this->include('components/campo', ['nombre' => 'nit_proveedor', 'etiqueta' => 'NIT del proveedor', 'old' => $old, 'errores' => $errores]) ?>
             <?= $this->include('components/campo', ['nombre' => 'numero_factura', 'etiqueta' => 'Numero de factura', 'old' => $old, 'errores' => $errores]) ?>
             <?= $this->include('components/campo', ['nombre' => 'metodo_pago', 'etiqueta' => 'Metodo de pago', 'tipo' => 'select', 'vacio' => 'Sin especificar', 'old' => $old, 'errores' => $errores, 'opciones' => [['valor' => 'efectivo', 'texto' => 'Efectivo'], ['valor' => 'transferencia', 'texto' => 'Transferencia'], ['valor' => 'cheque', 'texto' => 'Cheque'], ['valor' => 'tarjeta', 'texto' => 'Tarjeta']]]) ?>
+            <div class="rounded-lg border border-dashed border-gray-300 p-3">
+                <p class="mb-2 text-xs text-gray-500">Solo si el gasto supera el tope de gastos: confirma y explica el motivo (queda en la auditoria).</p>
+                <?= $this->include('components/campo', ['nombre' => 'confirmar_exceso', 'etiqueta' => 'Confirmacion', 'tipo' => 'checkbox', 'ayuda' => 'Confirmo que este gasto supera el tope', 'old' => $old, 'errores' => $errores]) ?>
+                <?= $this->include('components/campo', ['nombre' => 'motivo_exceso', 'etiqueta' => 'Motivo', 'tipo' => 'textarea', 'filas' => 2, 'old' => $old, 'errores' => $errores]) ?>
+            </div>
             <button type="submit" class="w-full rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700">Registrar</button>
         </form>
     </section>

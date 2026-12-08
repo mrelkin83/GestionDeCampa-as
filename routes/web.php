@@ -33,6 +33,11 @@ use App\Controllers\Web\NovedadesWebController;
 use App\Controllers\Web\ImportacionDivipolWebController;
 use App\Controllers\Web\ConductorWebController;
 use App\Controllers\Web\MovilizacionWebController;
+use App\Controllers\Web\CombustibleWebController;
+use App\Controllers\Web\CostosLogisticaWebController;
+use App\Controllers\Web\RecursoWebController;
+use App\Controllers\Web\ReembolsoWebController;
+use App\Controllers\Web\RefrigerioWebController;
 use App\Controllers\Web\PuntoEncuentroWebController;
 use App\Controllers\Web\RutaTransporteWebController;
 use App\Controllers\Web\VehiculoWebController;
@@ -40,6 +45,10 @@ use App\Controllers\Web\RevisionActaWebController;
 use App\Controllers\Web\SegmentoWebController;
 use App\Controllers\Web\TestigoWebController;
 use App\Controllers\Web\VotanteWebController;
+use App\Controllers\Web\CampanaAjustesWebController;
+use App\Controllers\Web\ReporteCneWebController;
+use App\Controllers\Web\TopesWebController;
+use App\Controllers\Web\UsuarioWebController;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\Router;
@@ -182,6 +191,31 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
         ->middleware('permission:ajustes.ia');
     $router->post('/ajustes/ia/datos/circuitos/{id}/restablecer', [AjustesIaController::class, 'restablecerCircuito'])
         ->middleware('permission:ajustes.ia');
+
+    // Administracion (entrega 4). Usuarios y "Roles y permisos": usuarios.manage. Campana: campana.edit (el de la API).
+    // Las rutas fijas (nuevo) van antes de las que llevan {id}.
+    $router->get('/ajustes/usuarios', [UsuarioWebController::class, 'index'])
+        ->middleware('permission:usuarios.manage');
+    $router->get('/ajustes/usuarios/nuevo', [UsuarioWebController::class, 'crear'])
+        ->middleware('permission:usuarios.manage');
+    $router->post('/ajustes/usuarios', [UsuarioWebController::class, 'guardar'])
+        ->middleware('permission:usuarios.manage');
+    $router->get('/ajustes/usuarios/{id}/editar', [UsuarioWebController::class, 'editar'])
+        ->middleware('permission:usuarios.manage');
+    $router->post('/ajustes/usuarios/{id}', [UsuarioWebController::class, 'actualizar'])
+        ->middleware('permission:usuarios.manage');
+    $router->post('/ajustes/usuarios/{id}/estado', [UsuarioWebController::class, 'estado'])
+        ->middleware('permission:usuarios.manage');
+    $router->post('/ajustes/usuarios/{id}/clave', [UsuarioWebController::class, 'restablecerClave'])
+        ->middleware('permission:usuarios.manage', 'throttle:10,1');
+    $router->post('/ajustes/usuarios/{id}/sesiones', [UsuarioWebController::class, 'cerrarSesiones'])
+        ->middleware('permission:usuarios.manage');
+    $router->get('/ajustes/roles', [UsuarioWebController::class, 'roles'])
+        ->middleware('permission:usuarios.manage');
+    $router->get('/ajustes/campana', [CampanaAjustesWebController::class, 'ver'])
+        ->middleware('permission:campana.edit');
+    $router->post('/ajustes/campana', [CampanaAjustesWebController::class, 'guardar'])
+        ->middleware('permission:campana.edit');
 
     // Configuracion de elecciones, cargos y candidatos (electoral.configurar).
     $router->get('/electoral/elecciones', [EleccionWebController::class, 'index'])
@@ -356,6 +390,23 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
     $router->post('/gastos/{id}/resolver', [FinanzasWebController::class, 'resolverGasto'])
         ->middleware('permission:gastos.edit');
 
+    // Control financiero (entrega 4): topes de gasto/donacion y libro de ingresos y gastos para el CNE.
+    // Revertir la marca de "reportado" es solo de super_admin (ademas del permiso).
+    $router->get('/finanzas/topes', [TopesWebController::class, 'ver'])
+        ->middleware('permission:finanzas.topes');
+    $router->post('/finanzas/topes', [TopesWebController::class, 'guardar'])
+        ->middleware('permission:finanzas.topes');
+    $router->get('/finanzas/reporte-cne', [ReporteCneWebController::class, 'index'])
+        ->middleware('permission:finanzas.reporte_cne');
+    $router->post('/finanzas/reporte-cne', [ReporteCneWebController::class, 'generar'])
+        ->middleware('permission:finanzas.reporte_cne', 'throttle:10,1');
+    $router->get('/finanzas/reporte-cne/{id}/descargar', [ReporteCneWebController::class, 'descargar'])
+        ->middleware('permission:finanzas.reporte_cne');
+    $router->post('/finanzas/reporte-cne/{id}/marcar', [ReporteCneWebController::class, 'marcar'])
+        ->middleware('permission:finanzas.reporte_cne');
+    $router->post('/finanzas/reporte-cne/{id}/desmarcar', [ReporteCneWebController::class, 'desmarcar'])
+        ->middleware('permission:finanzas.reporte_cne', 'role:super_admin');
+
     // Logistica del dia D (entrega 1: movilizacion). Leer = logistica.view; escribir = logistica.manage.
     // Las rutas fijas (nuevo, nueva) van antes de las que llevan {id}.
     foreach ([
@@ -421,6 +472,61 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
         ->middleware('permission:movilizacion.marcar');
     $router->post('/logistica/movilizacion/importar', [MovilizacionWebController::class, 'importar'])
         ->middleware('permission:movilizacion.marcar');
+
+    // Logistica, entrega 2: combustible, reembolsos y refrigerios (costos que pasan a Gastos), recursos y costos.
+    // Leer = logistica.view; escribir = logistica.manage; aprobar o rechazar = logistica.aprobar (aprobar exige ademas
+    // gastos.edit, que se comprueba en el controlador). Las rutas fijas van antes de las que llevan {id}.
+    foreach ([
+        'combustible' => CombustibleWebController::class,
+        'reembolsos' => ReembolsoWebController::class,
+        'refrigerios' => RefrigerioWebController::class,
+    ] as $segmento => $controlador) {
+        $router->get('/logistica/' . $segmento, [$controlador, 'index'])
+            ->middleware('permission:logistica.view');
+        $router->get('/logistica/' . $segmento . '/nuevo', [$controlador, 'crear'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/' . $segmento, [$controlador, 'guardar'])
+            ->middleware('permission:logistica.manage');
+        $router->get('/logistica/' . $segmento . '/{id}/editar', [$controlador, 'editar'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/' . $segmento . '/{id}', [$controlador, 'actualizar'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/' . $segmento . '/{id}/aprobar', [$controlador, 'aprobar'])
+            ->middleware('permission:logistica.aprobar');
+        $router->post('/logistica/' . $segmento . '/{id}/rechazar', [$controlador, 'rechazar'])
+            ->middleware('permission:logistica.aprobar');
+    }
+
+    $router->post('/logistica/refrigerios/{id}/estado', [RefrigerioWebController::class, 'estado'])
+        ->middleware('permission:logistica.manage');
+
+    $router->get('/logistica/recursos', [RecursoWebController::class, 'index'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/recursos/nuevo', [RecursoWebController::class, 'crear'])
+        ->middleware('permission:logistica.manage');
+    $router->get('/logistica/recursos/pendientes', [RecursoWebController::class, 'pendientes'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/recursos/pendientes.csv', [RecursoWebController::class, 'exportarPendientes'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/recursos/exportar.csv', [RecursoWebController::class, 'exportar'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/recursos/movimientos/{movimientoId}/acta', [RecursoWebController::class, 'acta'])
+        ->middleware('permission:logistica.view');
+    $router->post('/logistica/recursos', [RecursoWebController::class, 'guardar'])
+        ->middleware('permission:logistica.manage');
+    $router->get('/logistica/recursos/{id}', [RecursoWebController::class, 'ver'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/recursos/{id}/editar', [RecursoWebController::class, 'editar'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/recursos/{id}', [RecursoWebController::class, 'actualizar'])
+        ->middleware('permission:logistica.manage');
+    $router->post('/logistica/recursos/{id}/movimientos', [RecursoWebController::class, 'movimiento'])
+        ->middleware('permission:logistica.manage');
+
+    $router->get('/logistica/costos', [CostosLogisticaWebController::class, 'index'])
+        ->middleware('permission:logistica.view');
+    $router->get('/logistica/costos/exportar.csv', [CostosLogisticaWebController::class, 'exportar'])
+        ->middleware('permission:logistica.view');
 
     // Analitica y reportes
     $router->get('/analytics', [AnalyticsWebController::class, 'panel'])

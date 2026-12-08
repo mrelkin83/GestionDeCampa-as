@@ -7,10 +7,12 @@ namespace App\Controllers\Web;
 use App\Core\Dates;
 use App\Core\Request;
 use App\Core\Response;
+use App\Core\Session;
 use App\Models\Donacion;
 use App\Models\Donante;
 use App\Models\Gasto;
 use App\Models\TopeLegal;
+use App\Services\Finanzas\ControlTopesService;
 
 /**
  * Finanzas de campana: donantes, donaciones y gastos.
@@ -113,6 +115,7 @@ final class FinanzasWebController extends WebController
         $resultado = ['data' => [], 'meta' => []];
         $donantes = [];
         $tope = null;
+        $consumo = null;
 
         if ($campanaId !== null) {
             $query = Donacion::with('donante');
@@ -129,6 +132,7 @@ final class FinanzasWebController extends WebController
 
             $donantes = $this->opcionesDonante($campanaId);
             $tope = TopeLegal::deCampana($campanaId);
+            $consumo = (new ControlTopesService())->consumoDonaciones($campanaId);
         }
 
         return $this->vista($request, 'pages/finanzas/donaciones', [
@@ -136,6 +140,7 @@ final class FinanzasWebController extends WebController
             'resultado' => $resultado,
             'donantes' => $donantes,
             'tope' => $tope,
+            'consumo' => $consumo,
             'filtros' => ['estado' => $request->string('estado')],
             'puedeDirigir' => $this->esDireccion($request->user()),
         ]);
@@ -176,10 +181,39 @@ final class FinanzasWebController extends WebController
             ? (float) ($datos['valor_estimado_especie'] ?? 0)
             : (float) $datos['monto'];
 
-        $acumulado = $this->acumuladoDelDonante((int) $donante->getKey(), $campanaId);
-        $excede = $limite > 0 && ($acumulado + $importe) > $limite;
+        $control = new ControlTopesService();
+        $evaluacion = $control->evaluarDonacion($campanaId, (int) $donante->getKey(), (string) $datos['tipo'], $importe);
+        $excede = $evaluacion['supera'];
+        $motivo = trim($request->string('motivo_exceso'));
 
-        Donacion::create($datos + [
+        // Superar un limite no se bloquea por defecto (decision de la campana), pero exige confirmar y dar un motivo.
+        $decision = $control->decidirExceso(
+            $excede,
+            $request->boolean('confirmar_exceso'),
+            $motivo,
+            implode(' ', array_map(static fn (array $e): string => (string) $e['mensaje'], $evaluacion['excesos']))
+        );
+
+        if ($decision['decision'] === 'bloquear' || $decision['decision'] === 'confirmar') {
+            if ($decision['decision'] === 'bloquear') {
+                ControlTopesService::auditarExceso('finanzas.donacion_bloqueada', 'donacion', null, $motivo, [
+                    'campana_id' => $campanaId, 'donante_id' => (int) $donante->getKey(), 'importe' => $importe,
+                ]);
+            }
+
+            Session::recordarFormulario($request->except(['_token', 'password']), []);
+
+            return $this->conError('/donaciones', $decision['mensaje']);
+        }
+
+        $observacion = null;
+
+        if ($excede) {
+            $observacion = 'Supera el limite (' . implode(' | ', array_map(static fn (array $e): string => (string) $e['mensaje'], $evaluacion['excesos']))
+                . ') Motivo confirmado: ' . mb_substr($motivo, 0, 300);
+        }
+
+        $donacion = Donacion::create($this->soloCamposDeDonacion($datos) + [
             'campana_id' => $campanaId,
             'registrado_por_id' => $request->user()?->getKey(),
             'moneda' => 'COP',
@@ -187,14 +221,34 @@ final class FinanzasWebController extends WebController
             'estado' => 'pendiente',
             'excede_tope_individual' => $excede,
             'requiere_validacion' => $excede,
-            'observaciones_validacion' => $excede
-                ? 'La donacion excede el tope individual de ' . money($limite)
-                : null,
+            'observaciones_validacion' => $observacion,
         ]);
 
+        if ($excede) {
+            ControlTopesService::auditarExceso('finanzas.donacion_excede_limite', 'donacion', (int) $donacion->getKey(), $motivo, [
+                'campana_id' => $campanaId,
+                'donante_id' => (int) $donante->getKey(),
+                'importe' => $importe,
+                'excesos' => $evaluacion['excesos'],
+            ]);
+        }
+
         return $excede
-            ? $this->conError('/donaciones', 'Donacion registrada, pero excede el tope individual y queda para validacion.')
+            ? $this->conError('/donaciones', 'Donacion registrada, pero supera un limite: queda para validacion y el motivo quedo en la auditoria.')
             : $this->conExito('/donaciones', 'Donacion registrada.');
+    }
+
+    /**
+     * Quita del formulario los campos de control (confirmacion y motivo): no son columnas de la donacion.
+     *
+     * @param array<string, mixed> $datos
+     * @return array<string, mixed>
+     */
+    private function soloCamposDeDonacion(array $datos): array
+    {
+        unset($datos['confirmar_exceso'], $datos['motivo_exceso']);
+
+        return $datos;
     }
 
     /** Confirma o rechaza una donacion. Solo direccion de campana. */
@@ -253,6 +307,7 @@ final class FinanzasWebController extends WebController
         $campanaId = $this->campanaId($request);
         $resultado = ['data' => [], 'meta' => []];
         $tope = null;
+        $consumo = null;
 
         if ($campanaId !== null) {
             $query = Gasto::with('responsable', 'aprobadoPor');
@@ -268,6 +323,7 @@ final class FinanzasWebController extends WebController
                 ->paginate(20, max(1, $request->integer('page', 1)));
 
             $tope = TopeLegal::deCampana($campanaId);
+            $consumo = (new ControlTopesService())->evaluarAprobacion($campanaId);
         }
 
         return $this->vista($request, 'pages/finanzas/gastos', [
@@ -275,6 +331,7 @@ final class FinanzasWebController extends WebController
             'resultado' => $resultado,
             'categorias' => self::CATEGORIAS_GASTO,
             'tope' => $tope,
+            'consumo' => $consumo,
             'filtros' => ['estado' => $request->string('estado')],
             'puedeDirigir' => $this->esDireccion($request->user()),
         ]);
@@ -303,24 +360,101 @@ final class FinanzasWebController extends WebController
             return $this->redirigir('/gastos');
         }
 
-        $tope = TopeLegal::deCampana($campanaId);
-        $limite = $tope === null ? 0.0 : (float) $tope->getAttribute('tope_gastos');
-        $nuevoTotal = $this->totalGastosAprobados($campanaId) + (float) $datos['monto'];
-        $excede = $limite > 0 && $nuevoTotal > $limite;
+        // Control de topes: ejecutado + comprometido + este gasto contra el tope de gastos de la campana.
+        $control = new ControlTopesService();
+        $evaluacion = $control->evaluarGasto($campanaId, (float) $datos['monto']);
+        $excede = (bool) $evaluacion['supera'];
+        $motivo = trim($request->string('motivo_exceso'));
 
-        Gasto::create($datos + [
+        $bloqueo = $this->frenarPorExceso($control, $request, $excede, $motivo, 'El gasto superaria el tope de gastos ('
+            . $evaluacion['porcentaje'] . ' % del tope), con lo que quedaria en ' . money($evaluacion['total'])
+            . ' frente a ' . money($evaluacion['tope']) . '.', '/gastos', 'finanzas.gasto_bloqueado', [
+                'campana_id' => $campanaId, 'monto' => (float) $datos['monto'], 'porcentaje' => $evaluacion['porcentaje'],
+            ]);
+
+        if ($bloqueo !== null) {
+            return $bloqueo;
+        }
+
+        $gasto = Gasto::create($datos + [
             'campana_id' => $campanaId,
             'responsable_id' => $request->user()?->getKey(),
             'moneda' => 'COP',
             'fecha_registro' => Dates::today(),
             'estado' => 'pendiente',
             'requiere_validacion' => $excede,
-            'observaciones_validacion' => $excede ? 'El gasto excederia el tope legal de gastos' : null,
+            'observaciones_validacion' => $excede
+                ? 'Supera el tope legal de gastos. Motivo confirmado: ' . mb_substr($motivo, 0, 300)
+                : null,
         ]);
 
-        return $excede
-            ? $this->conError('/gastos', 'Gasto registrado, pero excederia el tope legal y queda para validacion.')
-            : $this->conExito('/gastos', 'Gasto registrado.');
+        if ($excede) {
+            ControlTopesService::auditarExceso('finanzas.gasto_excede_tope', 'gasto', (int) $gasto->getKey(), $motivo, [
+                'campana_id' => $campanaId,
+                'monto' => (float) $datos['monto'],
+                'total_despues' => $evaluacion['total'],
+                'tope' => $evaluacion['tope'],
+                'porcentaje' => $evaluacion['porcentaje'],
+            ]);
+
+            return $this->conError('/gastos', 'Gasto registrado, pero supera el tope legal: queda para validacion y el motivo quedo en la auditoria.');
+        }
+
+        // Aviso del nivel que se acaba de alcanzar (80 %, 90 %, tope alcanzado).
+        $aviso = $this->avisoDeNivel($evaluacion);
+
+        if ($aviso !== null) {
+            Session::flash('aviso', $aviso);
+        }
+
+        return $this->conExito('/gastos', 'Gasto registrado.');
+    }
+
+    /**
+     * Si la operacion supera un tope, decide si se frena (bloqueo duro o falta confirmacion con motivo). Devuelve
+     * la respuesta a enviar o null si puede continuar. El formulario se conserva para que la persona solo marque
+     * la confirmacion y escriba el motivo.
+     *
+     * @param array<string, mixed> $contextoAuditoria
+     */
+    private function frenarPorExceso(
+        ControlTopesService $control,
+        Request $request,
+        bool $supera,
+        string $motivo,
+        string $queSupera,
+        string $destino,
+        string $accionBloqueo,
+        array $contextoAuditoria
+    ): ?Response {
+        $decision = $control->decidirExceso($supera, $request->boolean('confirmar_exceso'), $motivo, $queSupera);
+
+        if ($decision['decision'] === 'permitir' || $decision['decision'] === 'confirmado') {
+            return null;
+        }
+
+        if ($decision['decision'] === 'bloquear') {
+            ControlTopesService::auditarExceso($accionBloqueo, 'gasto', null, $motivo, $contextoAuditoria);
+        }
+
+        Session::recordarFormulario($request->except(['_token', 'password']), []);
+
+        return $this->conError($destino, $decision['mensaje']);
+    }
+
+    /** Texto de aviso para 80 %, 90 % o tope alcanzado; null si no hay nada que avisar. @param array<string, mixed> $evaluacion */
+    private function avisoDeNivel(array $evaluacion): ?string
+    {
+        if (!($evaluacion['configurado'] ?? false)) {
+            return null;
+        }
+
+        return match ($evaluacion['nivel'] ?? '') {
+            ControlTopesService::NIVEL_AVISO => 'Atencion: el gasto ya va en ' . $evaluacion['porcentaje'] . ' % del tope.',
+            ControlTopesService::NIVEL_CRITICO => 'Alerta: el gasto ya va en ' . $evaluacion['porcentaje'] . ' % del tope (mas del 90 %).',
+            ControlTopesService::NIVEL_TOPE => 'Tope alcanzado: el gasto llego al 100 % del tope.',
+            default => null,
+        };
     }
 
     /** Aprueba, rechaza o marca como pagado un gasto. Solo direccion. */
@@ -352,13 +486,42 @@ final class FinanzasWebController extends WebController
                 return $this->conError('/gastos', 'Ese gasto ya estaba aprobado.');
             }
 
+            // Un pendiente ya cuenta como comprometido: aprobarlo no cambia el total. Uno rechazado vuelve a sumar.
+            $campanaGasto = (int) $gasto->getAttribute('campana_id');
+            $control = new ControlTopesService();
+            $evaluacion = $estado === 'pendiente'
+                ? $control->evaluarAprobacion($campanaGasto)
+                : $control->evaluarGasto($campanaGasto, (float) $gasto->getAttribute('monto'));
+            $motivo = trim($request->string('motivo_exceso'));
+
+            $bloqueo = $this->frenarPorExceso($control, $request, (bool) $evaluacion['supera'], $motivo, 'Aprobar este gasto deja el gasto de la campana en '
+                . $evaluacion['porcentaje'] . ' % del tope (' . money($evaluacion['total']) . ' frente a ' . money($evaluacion['tope']) . ').', '/gastos', 'finanzas.aprobacion_bloqueada', [
+                    'gasto_id' => (int) $gasto->getKey(), 'porcentaje' => $evaluacion['porcentaje'],
+                ]);
+
+            if ($bloqueo !== null) {
+                return $bloqueo;
+            }
+
             $gasto->update([
                 'estado' => 'aprobado',
                 'aprobado_por_id' => $request->user()?->getKey(),
                 'fecha_aprobacion' => Dates::today(),
             ]);
 
-            $this->recalcularTopeGastos((int) $gasto->getAttribute('campana_id'));
+            if ($evaluacion['supera']) {
+                ControlTopesService::auditarExceso('finanzas.gasto_aprobado_sobre_tope', 'gasto', (int) $gasto->getKey(), $motivo, [
+                    'total' => $evaluacion['total'], 'tope' => $evaluacion['tope'], 'porcentaje' => $evaluacion['porcentaje'],
+                ]);
+            }
+
+            $control->sincronizarGastos($campanaGasto);
+
+            $aviso = $this->avisoDeNivel($evaluacion);
+
+            if ($aviso !== null) {
+                Session::flash('aviso', $aviso);
+            }
 
             return $this->conExito('/gastos', 'Gasto aprobado.');
         }
@@ -369,11 +532,13 @@ final class FinanzasWebController extends WebController
             }
 
             $gasto->update(['estado' => 'pagado']);
+            (new ControlTopesService())->sincronizarGastos((int) $gasto->getAttribute('campana_id'));
 
             return $this->conExito('/gastos', 'Gasto marcado como pagado.');
         }
 
         $gasto->update(['estado' => 'rechazado', 'notas_aprobacion' => $datos['motivo'] ?? null]);
+        (new ControlTopesService())->sincronizarGastos((int) $gasto->getAttribute('campana_id'));
 
         return $this->conExito('/gastos', 'Gasto rechazado.');
     }
@@ -381,25 +546,6 @@ final class FinanzasWebController extends WebController
     // -----------------------------------------------------------------
     // Calculos compartidos con la API
     // -----------------------------------------------------------------
-
-    private function acumuladoDelDonante(int $donanteId, int $campanaId): float
-    {
-        $query = Donacion::query();
-        Donacion::scopeCampana($query, $campanaId);
-        Donacion::scopeConfirmadas($query);
-
-        return $query
-            ->where('donaciones.donante_id', '=', $donanteId)
-            ->sum(Donacion::importeComputable());
-    }
-
-    private function totalGastosAprobados(int $campanaId): float
-    {
-        $query = Gasto::query();
-        Gasto::scopeCampana($query, $campanaId);
-
-        return Gasto::scopeAprobados($query)->sum('gastos.monto');
-    }
 
     private function recalcularTopeDonaciones(int $campanaId): void
     {
@@ -419,28 +565,6 @@ final class FinanzasWebController extends WebController
         $tope->update([
             'total_donaciones_actual' => $total,
             'porcentaje_tope_donaciones' => round($porcentaje, 2),
-            'alerta_80_porciento' => $porcentaje >= 80,
-            'alerta_90_porciento' => $porcentaje >= 90,
-            'alerta_excedido' => $limite > 0 && $total > $limite,
-            'ultima_actualizacion' => Dates::nowString(),
-        ]);
-    }
-
-    private function recalcularTopeGastos(int $campanaId): void
-    {
-        $tope = TopeLegal::deCampana($campanaId);
-
-        if ($tope === null) {
-            return;
-        }
-
-        $total = $this->totalGastosAprobados($campanaId);
-        $limite = (float) $tope->getAttribute('tope_gastos');
-        $porcentaje = $limite > 0 ? ($total / $limite) * 100 : 0.0;
-
-        $tope->update([
-            'total_gastos_actual' => $total,
-            'porcentaje_tope_gastos' => round($porcentaje, 2),
             'alerta_80_porciento' => $porcentaje >= 80,
             'alerta_90_porciento' => $porcentaje >= 90,
             'alerta_excedido' => $limite > 0 && $total > $limite,

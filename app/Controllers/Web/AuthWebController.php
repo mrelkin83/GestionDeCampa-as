@@ -64,13 +64,18 @@ final class AuthWebController extends WebController
         }
 
         \App\Middleware\ThrottleLogin::limpiarIdentidad($request);
-        Session::login((int) $usuario->getKey());
+        Session::login((int) $usuario->getKey(), max(1, (int) ($usuario->getAttribute('sesion_version') ?? 1)));
         \App\Services\Auditoria::registrar('login.ok', 'user', (int) $usuario->getKey(), ['canal' => 'web'], $usuario);
 
         $usuario->update(['last_login_at' => \App\Core\Dates::nowString()]);
 
         // Un testigo no usa el panel: su pantalla es la PWA.
         $destino = $usuario->esSoloTestigo() ? '/testigos' : '/dashboard';
+
+        // Clave temporal (alta o restablecimiento por la direccion): primero se cambia.
+        if ((bool) $usuario->getAttribute('debe_cambiar_password') && !$usuario->esSoloTestigo()) {
+            return $this->conExito('/perfil', 'Entraste con una contrasena temporal: cambiala ahora para continuar.');
+        }
 
         return $this->conExito($destino, 'Bienvenido, ' . $usuario->getAttribute('first_name') . '.');
     }

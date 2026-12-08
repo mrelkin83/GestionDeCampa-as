@@ -9,9 +9,12 @@ use App\Core\Dates;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\Session;
+use App\Services\Logistica\CargaCombustibleService;
 use App\Services\Logistica\ConductorService;
+use App\Services\Logistica\CostosLogisticaService;
 use App\Services\Logistica\MovilizacionService;
 use App\Services\Logistica\PuntoEncuentroService;
+use App\Services\Logistica\ReembolsoMovilizacionService;
 use App\Services\Logistica\RutaTransporteService;
 use App\Services\Logistica\VehiculoService;
 
@@ -78,6 +81,11 @@ final class RutaTransporteWebController extends LogisticaWebController
             'titulo' => (string) $ruta['nombre'],
             'rutaTransporte' => $ruta,
             'puntos' => $puntos,
+            'costos' => [
+                'combustible' => (new CargaCombustibleService())->deVehiculoORuta($campanaId, 'ruta_id', (int) $id),
+                'reembolsos' => (new ReembolsoMovilizacionService())->deVehiculoORuta($campanaId, 'ruta_id', (int) $id),
+                'acumulado' => (new CostosLogisticaService())->acumulado($campanaId, 'ruta_id', (int) $id),
+            ],
             'puedeGestionar' => $this->puede($request, 'logistica.manage'),
             'ahora' => str_replace(' ', 'T', substr(Dates::nowString(), 0, 16)),
         ]);

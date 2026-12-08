@@ -34,6 +34,11 @@ $menu = [
         ['titulo' => 'Donantes', 'href' => '/donantes'],
     ]],
     ['titulo' => 'Gastos', 'icono' => 'billetera', 'href' => '/gastos'],
+    // Control financiero (entrega 4): cada opcion se ve solo con su permiso; sin ninguna, el grupo se oculta.
+    ['titulo' => 'Finanzas', 'icono' => 'billetera', 'href' => '/finanzas/topes', 'ocultarSinHijos' => true, 'hijos' => [
+        ['titulo' => 'Topes', 'href' => '/finanzas/topes', 'permiso' => 'finanzas.topes'],
+        ['titulo' => 'Reporte CNE', 'href' => '/finanzas/reporte-cne', 'permiso' => 'finanzas.reporte_cne'],
+    ]],
     ['titulo' => 'Analitica', 'icono' => 'grafico', 'href' => '/analytics', 'hijos' => [
         ['titulo' => 'Resumen', 'href' => '/analytics'],
         ['titulo' => 'Votantes', 'href' => '/analytics/votantes'],
@@ -57,6 +62,10 @@ $menu = [
         ['titulo' => 'Vehículos', 'href' => '/logistica/vehiculos', 'permiso' => 'logistica.view'],
         ['titulo' => 'Conductores', 'href' => '/logistica/conductores', 'permiso' => 'logistica.view'],
         ['titulo' => 'Puntos de encuentro', 'href' => '/logistica/puntos-encuentro', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Combustible y reembolsos', 'href' => '/logistica/combustible', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Refrigerios', 'href' => '/logistica/refrigerios', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Recursos', 'href' => '/logistica/recursos', 'permiso' => 'logistica.view'],
+        ['titulo' => 'Costos de logística', 'href' => '/logistica/costos', 'permiso' => 'logistica.view'],
     ]],
     // Testigos (Fase C): el menu y cada opcion solo se ven con su permiso.
     ['titulo' => 'Testigos', 'icono' => 'usuarios', 'href' => '/gestion/testigos', 'permiso' => 'testigos.view', 'hijos' => [
@@ -68,6 +77,11 @@ $menu = [
     // Solo se muestra a quien tiene el permiso.
     ['titulo' => 'Importar DIVIPOL', 'icono' => 'subir', 'href' => '/electoral/importar', 'permiso' => 'electoral.importar'],
     ['titulo' => 'Elecciones', 'icono' => 'bandera', 'href' => '/electoral/elecciones', 'permiso' => 'electoral.configurar'],
+    ['titulo' => 'Administración', 'icono' => 'usuarios', 'href' => '/ajustes/usuarios', 'ocultarSinHijos' => true, 'hijos' => [
+        ['titulo' => 'Usuarios', 'href' => '/ajustes/usuarios', 'permiso' => 'usuarios.manage'],
+        ['titulo' => 'Roles y permisos', 'href' => '/ajustes/roles', 'permiso' => 'usuarios.manage'],
+        ['titulo' => 'Campaña', 'href' => '/ajustes/campana', 'permiso' => 'campana.edit'],
+    ]],
     ['titulo' => 'Ajustes de IA', 'icono' => 'editar', 'href' => '/ajustes/ia', 'permiso' => 'ajustes.ia'],
     ['titulo' => 'Auditoria', 'icono' => 'ojo', 'href' => '/auditoria', 'permiso' => 'auditoria.view'],
 ];

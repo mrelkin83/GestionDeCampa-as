@@ -48,11 +48,12 @@ final class MovilizacionWebController extends LogisticaWebController
 
         return $this->vista($request, 'pages/logistica/movilizacion/tablero', [
             'titulo' => 'Movilizacion del dia D',
-            'resumen' => $this->movilizacion->resumen($campanaId, $filtros),
+            'resumen' => $this->movilizacion->resumenCorto($campanaId, $filtros),
             'catalogo' => $this->movilizacion->catalogoFiltros($campanaId),
             'filtros' => $this->movilizacion->filtros($filtros),
             'refresco' => max(30, min(60, (int) config('movilizacion.refresco_segundos', 45))),
             'puedeMarcar' => $this->puede($request, 'movilizacion.marcar'),
+            'puedeCostos' => $this->puede($request, 'logistica.view'),
         ]);
     }
 
@@ -65,7 +66,7 @@ final class MovilizacionWebController extends LogisticaWebController
             return Response::error('No tienes una campana activa.', 400);
         }
 
-        return Response::success($this->movilizacion->resumen($campanaId, $this->filtros($request)));
+        return Response::success($this->movilizacion->resumenCorto($campanaId, $this->filtros($request)));
     }
 
     public function pendientesCsv(Request $request): Response

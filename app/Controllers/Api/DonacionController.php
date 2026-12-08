@@ -13,6 +13,7 @@ use App\Core\Response;
 use App\Models\Donacion;
 use App\Models\Donante;
 use App\Models\TopeLegal;
+use App\Services\Finanzas\ControlTopesService;
 
 /**
  * Donaciones de una campana.
@@ -100,7 +101,13 @@ final class DonacionController extends Controller
             'numero_comprobante' => 'nullable|string|max:100',
             'descripcion_especie' => 'required_if:tipo,especie,servicio|nullable|string|max:500',
             'valor_estimado_especie' => 'required_if:tipo,especie,servicio|nullable|numeric|min:0',
+            'confirmar_exceso' => 'nullable|boolean',
+            'motivo_exceso' => 'nullable|string|max:500',
         ]);
+
+        $confirmarExceso = filter_var($datos['confirmar_exceso'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $motivoExceso = trim((string) ($datos['motivo_exceso'] ?? ''));
+        unset($datos['confirmar_exceso'], $datos['motivo_exceso']);
 
         $campanaId = (int) $datos['campana_id'];
 
@@ -128,14 +135,16 @@ final class DonacionController extends Controller
             ? (float) ($datos['valor_estimado_especie'] ?? 0)
             : (float) $datos['monto'];
 
-        $acumuladoDonante = $this->totalConfirmadoDelDonante($donanteId, $campanaId);
-        $nuevoTotal = $acumuladoDonante + $importe;
+        // Mismo calculo que la web: acumulado confirmado del donante + esta donacion, y limite en efectivo.
+        $evaluacion = (new ControlTopesService())->evaluarDonacion($campanaId, $donanteId, (string) $datos['tipo'], $importe);
+        $excedeTope = $evaluacion['supera'];
 
-        $excedeTope = false;
+        if ($excedeTope && ControlTopesService::bloqueoDuro()) {
+            ControlTopesService::auditarExceso('finanzas.donacion_bloqueada', 'donacion', null, $motivoExceso, [
+                'campana_id' => $campanaId, 'donante_id' => $donanteId, 'importe' => $importe, 'canal' => 'api',
+            ]);
 
-        if ($tope !== null) {
-            $limite = (float) $tope->getAttribute('tope_donaciones_individuales');
-            $excedeTope = $limite > 0 && $nuevoTotal > $limite;
+            return $this->error('La donacion supera un limite y la campana tiene activado el bloqueo duro de topes.', 422);
         }
 
         $donacion = Database::connection()->transaction(
@@ -161,6 +170,17 @@ final class DonacionController extends Controller
                 return $donacion;
             }
         );
+
+        if ($excedeTope) {
+            ControlTopesService::auditarExceso('finanzas.donacion_excede_limite', 'donacion', (int) $donacion->getKey(), $motivoExceso, [
+                'campana_id' => $campanaId,
+                'donante_id' => $donanteId,
+                'importe' => $importe,
+                'excesos' => $evaluacion['excesos'],
+                'confirmado' => $confirmarExceso,
+                'canal' => 'api',
+            ]);
+        }
 
         $donacion->load('donante.municipio', 'registradoPor');
 

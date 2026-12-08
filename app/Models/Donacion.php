@@ -42,6 +42,7 @@ final class Donacion extends Model
         'reportada_cne',
         'fecha_reporte_cne',
         'numero_reporte_cne',
+        'reporte_cne_id',
         'excede_tope_individual',
         'requiere_validacion',
         'observaciones_validacion',

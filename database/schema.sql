@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS `users` (
     `role_id` BIGINT UNSIGNED NOT NULL,
     `avatar_url` VARCHAR(255) NULL,
     `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `debe_cambiar_password` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = debe cambiar la clave en el siguiente ingreso (clave temporal)',
+    `sesion_version` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'Se incrementa para cerrar todas las sesiones web del usuario',
+    `password_changed_at` TIMESTAMP NULL DEFAULT NULL,
     `email_verified_at` TIMESTAMP NULL DEFAULT NULL,
     `last_login_at` TIMESTAMP NULL DEFAULT NULL,
     `last_login_ip` VARCHAR(45) NULL,
@@ -597,6 +600,8 @@ CREATE TABLE IF NOT EXISTS `votantes` (
     KEY `votantes_verificado_por_id_foreign` (`verificado_por_id`),
     KEY `votantes_campana_puesto_yavoto_index` (`campana_id`, `puesto_votacion_id`, `ya_voto`),
     KEY `votantes_campana_lider_yavoto_index` (`campana_id`, `lider_asignado_id`, `ya_voto`),
+    KEY `votantes_movil_puesto_cover_index` (`campana_id`, `puesto_votacion_id`, `estado`, `deleted_at`, `intencion_voto`, `probabilidad_voto`, `lider_asignado_id`, `ya_voto`, `necesita_transporte`),
+    KEY `votantes_movil_lider_cover_index` (`campana_id`, `lider_asignado_id`, `estado`, `deleted_at`, `intencion_voto`, `probabilidad_voto`, `puesto_votacion_id`, `ya_voto`, `necesita_transporte`),
     KEY `votantes_punto_encuentro_id_foreign` (`punto_encuentro_id`),
     CONSTRAINT `votantes_campana_id_foreign`
         FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
@@ -1032,6 +1037,7 @@ CREATE TABLE IF NOT EXISTS `donaciones` (
     `reportada_cne` TINYINT(1) NOT NULL DEFAULT 0,
     `fecha_reporte_cne` DATE NULL,
     `numero_reporte_cne` VARCHAR(100) NULL,
+    `reporte_cne_id` BIGINT UNSIGNED NULL COMMENT 'Libro (reportes_cne) que las marco como reportadas',
     `excede_tope_individual` TINYINT(1) NOT NULL DEFAULT 0,
     `requiere_validacion` TINYINT(1) NOT NULL DEFAULT 0,
     `observaciones_validacion` TEXT NULL,
@@ -1044,6 +1050,7 @@ CREATE TABLE IF NOT EXISTS `donaciones` (
     KEY `donaciones_fecha_donacion_index` (`fecha_donacion`),
     KEY `donaciones_estado_index` (`estado`),
     KEY `donaciones_reportada_cne_index` (`reportada_cne`),
+    KEY `donaciones_reporte_cne_id_index` (`reporte_cne_id`),
     KEY `donaciones_registrado_por_id_foreign` (`registrado_por_id`),
     CONSTRAINT `donaciones_campana_id_foreign`
         FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
@@ -1086,10 +1093,12 @@ CREATE TABLE IF NOT EXISTS `gastos` (
     `reportado_cne` TINYINT(1) NOT NULL DEFAULT 0,
     `fecha_reporte_cne` DATE NULL,
     `numero_reporte_cne` VARCHAR(100) NULL,
+    `reporte_cne_id` BIGINT UNSIGNED NULL COMMENT 'Libro (reportes_cne) que los marco como reportados',
     `created_at` TIMESTAMP NULL DEFAULT NULL,
     `updated_at` TIMESTAMP NULL DEFAULT NULL,
     `deleted_at` TIMESTAMP NULL DEFAULT NULL,
     PRIMARY KEY (`id`),
+    KEY `gastos_reporte_cne_id_index` (`reporte_cne_id`),
     KEY `gastos_campana_id_index` (`campana_id`),
     KEY `gastos_fecha_gasto_index` (`fecha_gasto`),
     KEY `gastos_categoria_index` (`categoria`),
@@ -1113,6 +1122,9 @@ CREATE TABLE IF NOT EXISTS `topes_legales` (
     `tope_gastos` DECIMAL(15, 2) NOT NULL,
     `tope_donaciones_individuales` DECIMAL(15, 2) NOT NULL,
     `limite_efectivo` DECIMAL(15, 2) NULL,
+    `fuente_normativa` VARCHAR(255) NULL COMMENT 'Referencia normativa digitada por la campana (resolucion, articulo...)',
+    `fecha_fuente` DATE NULL COMMENT 'Fecha de la resolucion o norma citada',
+    `actualizado_por_id` BIGINT UNSIGNED NULL,
     `total_donaciones_actual` DECIMAL(15, 2) NOT NULL DEFAULT 0,
     `total_gastos_actual` DECIMAL(15, 2) NOT NULL DEFAULT 0,
     `porcentaje_tope_gastos` DECIMAL(5, 2) NOT NULL DEFAULT 0,
@@ -1127,7 +1139,9 @@ CREATE TABLE IF NOT EXISTS `topes_legales` (
     UNIQUE KEY `topes_legales_campana_id_unique` (`campana_id`),
     KEY `topes_legales_tipo_eleccion_index` (`tipo_eleccion`),
     CONSTRAINT `topes_legales_campana_id_foreign`
-        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `topes_legales_actualizado_por_foreign`
+        FOREIGN KEY (`actualizado_por_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `reportes_cne` (
@@ -1135,6 +1149,7 @@ CREATE TABLE IF NOT EXISTS `reportes_cne` (
     `campana_id` BIGINT UNSIGNED NOT NULL,
     `generado_por_id` BIGINT UNSIGNED NOT NULL,
     `tipo` ENUM('inicial', 'parcial', 'final', 'extraordinario') NOT NULL DEFAULT 'parcial',
+    `formato` VARCHAR(10) NULL COMMENT 'pdf, xlsx o csv',
     `fecha_inicio_periodo` DATE NOT NULL,
     `fecha_fin_periodo` DATE NOT NULL,
     `total_donaciones` INT NOT NULL DEFAULT 0,
@@ -1143,6 +1158,19 @@ CREATE TABLE IF NOT EXISTS `reportes_cne` (
     `monto_total_gastos` DECIMAL(15, 2) NOT NULL DEFAULT 0,
     `archivo_pdf_url` VARCHAR(255) NULL,
     `archivo_excel_url` VARCHAR(255) NULL,
+    `archivo_hash` CHAR(64) NULL COMMENT 'SHA-256 del archivo generado',
+    `archivo_bytes` INT UNSIGNED NULL,
+    `archivo_ruta` VARCHAR(255) NULL COMMENT 'Ruta relativa a storage/',
+    `incluye_codigo_cne` TINYINT(1) NOT NULL DEFAULT 0,
+    `resumen` JSON NULL COMMENT 'Totales, tope y pendientes de completar al generar',
+    `ids_incluidos` JSON NULL COMMENT 'ids de gastos y donaciones incluidos en el libro',
+    `marcado_at` TIMESTAMP NULL DEFAULT NULL,
+    `marcado_por_id` BIGINT UNSIGNED NULL,
+    `marcados_gastos` INT NOT NULL DEFAULT 0,
+    `marcados_donaciones` INT NOT NULL DEFAULT 0,
+    `desmarcado_at` TIMESTAMP NULL DEFAULT NULL,
+    `desmarcado_por_id` BIGINT UNSIGNED NULL,
+    `desmarcado_motivo` VARCHAR(255) NULL,
     `estado` ENUM('borrador', 'generado', 'enviado_cne', 'aprobado_cne') NOT NULL DEFAULT 'borrador',
     `fecha_envio_cne` DATE NULL,
     `numero_radicado_cne` VARCHAR(100) NULL,
@@ -1157,8 +1185,19 @@ CREATE TABLE IF NOT EXISTS `reportes_cne` (
     CONSTRAINT `reportes_cne_campana_id_foreign`
         FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
     CONSTRAINT `reportes_cne_generado_por_id_foreign`
-        FOREIGN KEY (`generado_por_id`) REFERENCES `users` (`id`)
+        FOREIGN KEY (`generado_por_id`) REFERENCES `users` (`id`),
+    CONSTRAINT `reportes_cne_marcado_por_foreign`
+        FOREIGN KEY (`marcado_por_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `reportes_cne_desmarcado_por_foreign`
+        FOREIGN KEY (`desmarcado_por_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- gastos y donaciones se crean antes que reportes_cne: su FK al libro que las marco como reportadas va aqui.
+ALTER TABLE `gastos`
+    ADD CONSTRAINT `gastos_reporte_cne_id_foreign` FOREIGN KEY (`reporte_cne_id`) REFERENCES `reportes_cne` (`id`) ON DELETE SET NULL;
+
+ALTER TABLE `donaciones`
+    ADD CONSTRAINT `donaciones_reporte_cne_id_foreign` FOREIGN KEY (`reporte_cne_id`) REFERENCES `reportes_cne` (`id`) ON DELETE SET NULL;
 
 -- =====================================================================
 -- 10. Referencia electoral del Dia D (elecciones, cargos, candidatos)
@@ -2218,6 +2257,231 @@ CREATE TRIGGER `voto_marcas_no_update` BEFORE UPDATE ON `votante_voto_marcas` FO
 DROP TRIGGER IF EXISTS `voto_marcas_no_delete`;
 
 CREATE TRIGGER `voto_marcas_no_delete` BEFORE DELETE ON `votante_voto_marcas` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'votante_voto_marcas es de solo insercion';
+
+-- Entrega 2 de logistica: combustible, reembolsos, refrigerios del equipo e inventario de recursos.
+CREATE TABLE IF NOT EXISTS `cargas_combustible` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `vehiculo_id` BIGINT UNSIGNED NOT NULL,
+    `conductor_id` BIGINT UNSIGNED NULL,
+    `ruta_id` BIGINT UNSIGNED NULL,
+    `fecha` DATE NOT NULL,
+    `estacion` VARCHAR(150) NOT NULL,
+    `galones` DECIMAL(10, 2) NOT NULL COMMENT 'Unidad: galones',
+    `valor` DECIMAL(15, 2) NOT NULL COMMENT 'COP',
+    `kilometraje` INT UNSIGNED NULL,
+    `numero_recibo` VARCHAR(60) NULL,
+    `estado` ENUM('registrada', 'aprobada', 'rechazada', 'reembolsada') NOT NULL DEFAULT 'registrada',
+    `registrado_por` BIGINT UNSIGNED NULL,
+    `aprobado_por` BIGINT UNSIGNED NULL COMMENT 'Quien aprobo o rechazo',
+    `aprobado_at` DATETIME NULL,
+    `motivo_rechazo` VARCHAR(500) NULL,
+    `gasto_id` BIGINT UNSIGNED NULL COMMENT 'Gasto pendiente creado al aprobar (unico)',
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `cargas_combustible_gasto_unique` (`gasto_id`),
+    KEY `cargas_combustible_campana_fecha_index` (`campana_id`, `fecha`),
+    KEY `cargas_combustible_campana_estado_index` (`campana_id`, `estado`),
+    KEY `cargas_combustible_vehiculo_fecha_index` (`vehiculo_id`, `fecha`),
+    KEY `cargas_combustible_ruta_id_foreign` (`ruta_id`),
+    KEY `cargas_combustible_conductor_id_foreign` (`conductor_id`),
+    KEY `cargas_combustible_registrado_por_foreign` (`registrado_por`),
+    KEY `cargas_combustible_aprobado_por_foreign` (`aprobado_por`),
+    CONSTRAINT `cargas_combustible_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `cargas_combustible_vehiculo_id_foreign`
+        FOREIGN KEY (`vehiculo_id`) REFERENCES `vehiculos` (`id`),
+    CONSTRAINT `cargas_combustible_conductor_id_foreign`
+        FOREIGN KEY (`conductor_id`) REFERENCES `conductores` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `cargas_combustible_ruta_id_foreign`
+        FOREIGN KEY (`ruta_id`) REFERENCES `rutas_transporte` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `cargas_combustible_registrado_por_foreign`
+        FOREIGN KEY (`registrado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `cargas_combustible_aprobado_por_foreign`
+        FOREIGN KEY (`aprobado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `cargas_combustible_gasto_id_foreign`
+        FOREIGN KEY (`gasto_id`) REFERENCES `gastos` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `reembolsos_movilizacion` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `beneficiario_nombre` VARCHAR(150) NOT NULL,
+    `beneficiario_documento` VARCHAR(20) NULL,
+    `vehiculo_id` BIGINT UNSIGNED NULL,
+    `conductor_id` BIGINT UNSIGNED NULL,
+    `ruta_id` BIGINT UNSIGNED NULL,
+    `concepto` ENUM('alquiler_dia', 'viaje', 'peaje', 'viatico', 'otro') NOT NULL DEFAULT 'otro',
+    `valor` DECIMAL(15, 2) NOT NULL COMMENT 'COP',
+    `fecha` DATE NOT NULL,
+    `estado` ENUM('registrada', 'aprobada', 'rechazada', 'reembolsada') NOT NULL DEFAULT 'registrada',
+    `registrado_por` BIGINT UNSIGNED NULL,
+    `aprobado_por` BIGINT UNSIGNED NULL COMMENT 'Quien aprobo o rechazo',
+    `aprobado_at` DATETIME NULL,
+    `motivo_rechazo` VARCHAR(500) NULL,
+    `gasto_id` BIGINT UNSIGNED NULL COMMENT 'Gasto pendiente creado al aprobar (unico)',
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `reembolsos_movilizacion_gasto_unique` (`gasto_id`),
+    KEY `reembolsos_movilizacion_campana_fecha_index` (`campana_id`, `fecha`),
+    KEY `reembolsos_movilizacion_campana_estado_index` (`campana_id`, `estado`),
+    KEY `reembolsos_movilizacion_vehiculo_id_foreign` (`vehiculo_id`),
+    KEY `reembolsos_movilizacion_conductor_id_foreign` (`conductor_id`),
+    KEY `reembolsos_movilizacion_ruta_id_foreign` (`ruta_id`),
+    KEY `reembolsos_movilizacion_registrado_por_foreign` (`registrado_por`),
+    KEY `reembolsos_movilizacion_aprobado_por_foreign` (`aprobado_por`),
+    CONSTRAINT `reembolsos_movilizacion_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `reembolsos_movilizacion_vehiculo_id_foreign`
+        FOREIGN KEY (`vehiculo_id`) REFERENCES `vehiculos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `reembolsos_movilizacion_conductor_id_foreign`
+        FOREIGN KEY (`conductor_id`) REFERENCES `conductores` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `reembolsos_movilizacion_ruta_id_foreign`
+        FOREIGN KEY (`ruta_id`) REFERENCES `rutas_transporte` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `reembolsos_movilizacion_registrado_por_foreign`
+        FOREIGN KEY (`registrado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `reembolsos_movilizacion_aprobado_por_foreign`
+        FOREIGN KEY (`aprobado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `reembolsos_movilizacion_gasto_id_foreign`
+        FOREIGN KEY (`gasto_id`) REFERENCES `gastos` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Refrigerios y alimentacion del EQUIPO de la campana (testigos, conductores, coordinadores, voluntarios).
+-- Por prudencia (pendiente de revision juridica) NO hay destinatario "votantes".
+CREATE TABLE IF NOT EXISTS `entregas_refrigerio` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `election_id` BIGINT UNSIGNED NULL,
+    `fecha` DATE NOT NULL,
+    `puesto_votacion_id` BIGINT UNSIGNED NULL,
+    `punto_encuentro_id` BIGINT UNSIGNED NULL,
+    `destinatarios` ENUM('testigos', 'conductores', 'coordinadores', 'voluntarios', 'otro') NOT NULL DEFAULT 'testigos',
+    `cantidad_planeada` INT UNSIGNED NOT NULL DEFAULT 0,
+    `cantidad_entregada` INT UNSIGNED NULL,
+    `proveedor` VARCHAR(150) NULL,
+    `valor_unitario` DECIMAL(12, 2) NULL COMMENT 'COP por refrigerio',
+    `responsable_nombre` VARCHAR(150) NULL,
+    `responsable_telefono` VARCHAR(20) NULL,
+    `hora_entrega` TIME NULL,
+    `estado` ENUM('planeada', 'despachada', 'entregada', 'cancelada') NOT NULL DEFAULT 'planeada',
+    `costo_estado` ENUM('registrada', 'aprobada', 'rechazada', 'reembolsada') NOT NULL DEFAULT 'registrada' COMMENT 'Estado del costo frente a Gastos',
+    `registrado_por` BIGINT UNSIGNED NULL,
+    `aprobado_por` BIGINT UNSIGNED NULL COMMENT 'Quien aprobo o rechazo el costo',
+    `aprobado_at` DATETIME NULL,
+    `motivo_rechazo` VARCHAR(500) NULL,
+    `gasto_id` BIGINT UNSIGNED NULL COMMENT 'Gasto pendiente creado al aprobar el costo (unico)',
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `entregas_refrigerio_gasto_unique` (`gasto_id`),
+    KEY `entregas_refrigerio_campana_fecha_index` (`campana_id`, `fecha`),
+    KEY `entregas_refrigerio_campana_puesto_index` (`campana_id`, `puesto_votacion_id`, `fecha`),
+    KEY `entregas_refrigerio_election_id_foreign` (`election_id`),
+    KEY `entregas_refrigerio_punto_encuentro_id_foreign` (`punto_encuentro_id`),
+    KEY `entregas_refrigerio_registrado_por_foreign` (`registrado_por`),
+    KEY `entregas_refrigerio_aprobado_por_foreign` (`aprobado_por`),
+    CONSTRAINT `entregas_refrigerio_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `entregas_refrigerio_election_id_foreign`
+        FOREIGN KEY (`election_id`) REFERENCES `elections` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `entregas_refrigerio_puesto_votacion_id_foreign`
+        FOREIGN KEY (`puesto_votacion_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `entregas_refrigerio_punto_encuentro_id_foreign`
+        FOREIGN KEY (`punto_encuentro_id`) REFERENCES `puntos_encuentro` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `entregas_refrigerio_registrado_por_foreign`
+        FOREIGN KEY (`registrado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `entregas_refrigerio_aprobado_por_foreign`
+        FOREIGN KEY (`aprobado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `entregas_refrigerio_gasto_id_foreign`
+        FOREIGN KEY (`gasto_id`) REFERENCES `gastos` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Inventario. Dos modos: unidad unica (es_consumible = 0, estado propio, cantidad_total = 1) y consumible o lote
+-- (es_consumible = 1, controlado por existencias). cantidad_total = lo registrado en inventario; existencias = lo que hay en bodega.
+CREATE TABLE IF NOT EXISTS `recursos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `tipo` ENUM(
+        'celular', 'tablet', 'power_bank', 'radio', 'megafono', 'sonido', 'carpa', 'mesa', 'silla',
+        'chaleco', 'camiseta', 'gorra', 'pendon', 'valla', 'volante', 'kit_testigo', 'otro'
+    ) NOT NULL DEFAULT 'otro',
+    `codigo_interno` VARCHAR(40) NOT NULL,
+    `serial` VARCHAR(80) NULL,
+    `es_consumible` TINYINT(1) NOT NULL DEFAULT 0,
+    `cantidad_total` INT UNSIGNED NOT NULL DEFAULT 1,
+    `existencias` INT UNSIGNED NOT NULL DEFAULT 0,
+    `estado` ENUM('disponible', 'asignado', 'prestado', 'devuelto', 'no_devuelto', 'danado', 'perdido', 'baja') NOT NULL DEFAULT 'disponible',
+    `valor_estimado` DECIMAL(15, 2) NULL COMMENT 'COP por unidad',
+    `ubicacion` VARCHAR(150) NULL,
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `recursos_campana_codigo_unique` (`campana_id`, `codigo_interno`),
+    KEY `recursos_campana_tipo_index` (`campana_id`, `tipo`),
+    KEY `recursos_campana_estado_index` (`campana_id`, `estado`),
+    CONSTRAINT `recursos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Bitacora del inventario: la aplicacion solo inserta (nunca actualiza ni borra movimientos).
+CREATE TABLE IF NOT EXISTS `recurso_movimientos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `recurso_id` BIGINT UNSIGNED NOT NULL,
+    `tipo` ENUM('entrada', 'prestamo', 'devolucion', 'entrega_consumible', 'ajuste', 'dano', 'perdida', 'baja', 'no_devuelto') NOT NULL,
+    `cantidad` INT UNSIGNED NOT NULL DEFAULT 1,
+    `user_id` BIGINT UNSIGNED NULL COMMENT 'Quien registra el movimiento',
+    `responsable_user_id` BIGINT UNSIGNED NULL COMMENT 'Usuario que recibe, si lo es',
+    `responsable_nombre` VARCHAR(150) NULL,
+    `responsable_documento` VARCHAR(20) NULL,
+    `responsable_telefono` VARCHAR(20) NULL,
+    `testigo_user_id` BIGINT UNSIGNED NULL,
+    `puesto_votacion_id` BIGINT UNSIGNED NULL,
+    `evento_id` BIGINT UNSIGNED NULL,
+    `ruta_id` BIGINT UNSIGNED NULL,
+    `fecha_compromiso_devolucion` DATE NULL,
+    `prestamo_id` BIGINT UNSIGNED NULL COMMENT 'En una devolucion, el prestamo que cierra',
+    `estado_resultante` VARCHAR(20) NULL,
+    `existencias_resultantes` INT UNSIGNED NULL,
+    `observaciones` VARCHAR(1000) NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `recurso_movimientos_recurso_index` (`recurso_id`, `id`),
+    KEY `recurso_movimientos_campana_fecha_index` (`campana_id`, `created_at`),
+    KEY `recurso_movimientos_user_id_foreign` (`user_id`),
+    KEY `recurso_movimientos_responsable_user_id_foreign` (`responsable_user_id`),
+    KEY `recurso_movimientos_testigo_user_id_foreign` (`testigo_user_id`),
+    KEY `recurso_movimientos_puesto_votacion_id_foreign` (`puesto_votacion_id`),
+    KEY `recurso_movimientos_evento_id_foreign` (`evento_id`),
+    KEY `recurso_movimientos_ruta_id_foreign` (`ruta_id`),
+    KEY `recurso_movimientos_prestamo_id_foreign` (`prestamo_id`),
+    CONSTRAINT `recurso_movimientos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `recurso_movimientos_recurso_id_foreign`
+        FOREIGN KEY (`recurso_id`) REFERENCES `recursos` (`id`),
+    CONSTRAINT `recurso_movimientos_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `recurso_movimientos_responsable_user_id_foreign`
+        FOREIGN KEY (`responsable_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `recurso_movimientos_testigo_user_id_foreign`
+        FOREIGN KEY (`testigo_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `recurso_movimientos_puesto_votacion_id_foreign`
+        FOREIGN KEY (`puesto_votacion_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `recurso_movimientos_evento_id_foreign`
+        FOREIGN KEY (`evento_id`) REFERENCES `eventos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `recurso_movimientos_ruta_id_foreign`
+        FOREIGN KEY (`ruta_id`) REFERENCES `rutas_transporte` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `recurso_movimientos_prestamo_id_foreign`
+        FOREIGN KEY (`prestamo_id`) REFERENCES `recurso_movimientos` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 -- Control de migraciones incrementales (scripts/migrar.php).
 CREATE TABLE IF NOT EXISTS `schema_migrations` (

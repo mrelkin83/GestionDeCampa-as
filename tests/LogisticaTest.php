@@ -322,25 +322,39 @@ foreach ($rolesJson as $r) {
 
 comprobar('los permisos de los roles no se duplican tras aplicar dos veces', !$dup);
 
-// Base temporal con el esquema del ultimo commit (sin las tablas de logistica).
+// Base temporal: se parte del schema.sql ACTUAL (independiente de git) y se QUITA explicitamente lo que anaden
+// las migraciones 145 y 140 (y las tablas de la 150, que dependen de la 140 por clave foranea), para simular
+// una instalacion anterior a la logistica.
 $temporal = 'gestion_campanas_logistica_mig_test';
 $actual = (string) $db->selectOne('SELECT DATABASE() AS d')['d'];
-$esquemaViejo = shell_exec('git -C ' . escapeshellarg($base) . ' show HEAD:database/schema.sql');
+$esquemaActual = (string) file_get_contents($base . '/database/schema.sql');
 
-if (!is_string($esquemaViejo) || $esquemaViejo === '') {
-    comprobar('se obtuvo el esquema anterior desde git', false, 'git show no devolvio contenido');
+if ($esquemaActual === '') {
+    comprobar('se leyo el schema.sql actual', false, 'archivo vacio');
 } else {
-    comprobar('el esquema anterior no trae las tablas de logistica', !str_contains($esquemaViejo, 'rutas_transporte'));
-
     try {
         $pdo->exec("DROP DATABASE IF EXISTS `{$temporal}`");
         $pdo->exec("CREATE DATABASE `{$temporal}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         $pdo->exec("USE `{$temporal}`");
 
-        foreach (logisticaDividirSql($esquemaViejo) as $s) {
+        foreach (logisticaDividirSql($esquemaActual) as $s) {
             $pdo->query($s)->closeCursor();
         }
 
+        // 1) Tablas de la migracion 150 (referencian vehiculos, conductores, rutas y puntos).
+        $pdo->exec('DROP TABLE IF EXISTS `recurso_movimientos`, `recursos`, `entregas_refrigerio`, `reembolsos_movilizacion`, `cargas_combustible`');
+        // 2) Indices de la 145, y FK, indices y columnas de la 140 en votantes.
+        $pdo->exec('ALTER TABLE `votantes` DROP FOREIGN KEY `votantes_punto_encuentro_foreign`, DROP FOREIGN KEY `votantes_ya_voto_por_foreign`');
+        $pdo->exec('ALTER TABLE `votantes` DROP INDEX `votantes_movil_puesto_cover_index`, DROP INDEX `votantes_movil_lider_cover_index`, '
+            . 'DROP INDEX `votantes_campana_puesto_yavoto_index`, DROP INDEX `votantes_campana_lider_yavoto_index`, DROP INDEX `votantes_punto_encuentro_id_foreign`');
+        $pdo->exec('ALTER TABLE `votantes` DROP COLUMN `ya_voto`, DROP COLUMN `ya_voto_at`, DROP COLUMN `ya_voto_por`, '
+            . 'DROP COLUMN `necesita_transporte`, DROP COLUMN `punto_encuentro_id`');
+        // 3) Triggers y tablas de la 140.
+        $pdo->exec('DROP TRIGGER IF EXISTS `voto_marcas_no_update`');
+        $pdo->exec('DROP TRIGGER IF EXISTS `voto_marcas_no_delete`');
+        $pdo->exec('DROP TABLE `votante_voto_marcas`, `viajes_transporte`, `ruta_paradas`, `rutas_transporte`, `puntos_encuentro`, `conductores`, `vehiculos`');
+
+        comprobar('el esquema de partida no trae las tablas de logistica', (int) $pdo->query("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('vehiculos','conductores','puntos_encuentro','rutas_transporte','ruta_paradas','viajes_transporte','votante_voto_marcas')")->fetchColumn() === 0);
         $pdo->exec('SET FOREIGN_KEY_CHECKS = 0');
 
         for ($i = 1; $i <= 5; ++$i) {
@@ -367,6 +381,15 @@ if (!is_string($esquemaViejo) || $esquemaViejo === '') {
         comprobar('se crean los dos indices de rendimiento', count(array_unique($idx)) === 2);
         $trg = (int) $pdo->query("SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = DATABASE() AND trigger_name IN ('voto_marcas_no_update','voto_marcas_no_delete')")->fetchColumn();
         comprobar('se crean los triggers de solo insercion de la bitacora', $trg === 2, (string) $trg);
+
+        // Migracion 145 (indices cubrientes del resumen): idempotente.
+        $sent145 = logisticaDividirSql((string) file_get_contents($base . '/database/migrations/2026_12_08_145_indices_movilizacion.sql'));
+        $e1 = $aplicar($pdo, $sent145);
+        $e2 = $aplicar($pdo, $sent145);
+        comprobar('la migracion 145 se aplica dos veces sin error', $e1 === null && $e2 === null, (string) ($e1 ?? $e2));
+        $cov = $pdo->query("SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'votantes' AND index_name IN ('votantes_movil_puesto_cover_index','votantes_movil_lider_cover_index')")->fetchColumn();
+        comprobar('la 145 crea los dos indices cubrientes', (int) $cov === 2, (string) $cov);
+        comprobar('y no se perdieron filas', (int) $pdo->query('SELECT COUNT(*) FROM votantes')->fetchColumn() === 5);
     } catch (Throwable $ex) {
         comprobar('migracion sobre la base temporal', false, $ex->getMessage());
     } finally {

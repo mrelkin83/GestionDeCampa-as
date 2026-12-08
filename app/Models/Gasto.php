@@ -43,6 +43,7 @@ final class Gasto extends Model
         'reportado_cne',
         'fecha_reporte_cne',
         'numero_reporte_cne',
+        'reporte_cne_id',
         'requiere_validacion',
         'observaciones_validacion',
     ];

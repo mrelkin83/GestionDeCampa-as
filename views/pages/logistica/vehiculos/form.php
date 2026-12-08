@@ -62,4 +62,10 @@ $fechaDe = static fn (string $campo): string => $registro === null || $registro-
         <a href="<?= $this->e($base) ?>" class="text-sm text-gray-600 hover:text-gray-900">Cancelar</a>
     </div>
 </form>
+
+<?php if (isset($costos)): ?>
+    <div class="max-w-3xl">
+        <?= $this->include('pages/logistica/costos/ficha-costos', ['costos' => $costos, 'enlace' => ['vehiculo_id' => (int) $registro->getKey()], 'puedeGestionar' => true]) ?>
+    </div>
+<?php endif; ?>
 <?php $this->endSection(); ?>

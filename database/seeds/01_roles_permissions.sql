@@ -20,7 +20,7 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*","usuarios.manage","finanzas.topes","finanzas.reporte_cne"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
@@ -85,5 +85,10 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 ('logistica', 'manage', 'logistica', 'logistica.manage', 'Gestionar vehiculos, conductores, puntos de encuentro, rutas y viajes', NOW(), NOW()),
 ('movilizacion', 'view', 'movilizacion', 'movilizacion.view', 'Ver el tablero de movilizacion del dia D', NOW(), NOW()),
 ('movilizacion', 'marcar', 'movilizacion', 'movilizacion.marcar', 'Marcar quien ya voto y quien necesita transporte', NOW(), NOW()),
+('logistica', 'aprobar', 'logistica', 'logistica.aprobar', 'Aprobar o rechazar cargas de combustible, reembolsos y costos de refrigerios', NOW(), NOW()),
+-- Administracion y finanzas (entrega 4)
+('usuarios', 'manage', 'usuarios', 'usuarios.manage', 'Crear y editar usuarios, asignar campanas, restablecer claves y cerrar sesiones; ver roles y permisos', NOW(), NOW()),
+('finanzas', 'topes', 'finanzas', 'finanzas.topes', 'Definir los topes de gasto y los limites de donacion de la campana', NOW(), NOW()),
+('finanzas', 'reporte_cne', 'finanzas', 'finanzas.reporte_cne', 'Generar el libro de ingresos y gastos y marcar registros como reportados', NOW(), NOW()),
 -- Ajustes
 ('ajustes', 'ia', 'ia', 'ajustes.ia', 'Configurar el proveedor de IA, su clave y el modelo de lectura del E-14', NOW(), NOW());

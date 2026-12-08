@@ -67,10 +67,24 @@ final class CuentaWebController extends WebController
             return $this->conError('/perfil', 'La contrasena actual no es correcta.');
         }
 
-        $usuario->update(['password' => Hash::make((string) $datos['password'])]);
-        Session::login((int) $usuario->getKey());
+        if (Hash::check((string) $datos['password'], (string) $usuario->getAttribute('password'))) {
+            return $this->conError('/perfil', 'La contrasena nueva debe ser distinta de la actual.');
+        }
 
-        return $this->conExito('/perfil', 'Contrasena actualizada.');
+        // Al cambiar la clave se cierran las demas sesiones (web y tokens de API) y se renueva la propia.
+        $version = max(1, (int) ($usuario->getAttribute('sesion_version') ?? 1)) + 1;
+
+        $usuario->update([
+            'password' => Hash::make((string) $datos['password']),
+            'debe_cambiar_password' => false,
+            'sesion_version' => $version,
+            'password_changed_at' => \App\Core\Dates::nowString(),
+        ]);
+        \App\Core\Auth::revokeAllTokens($usuario);
+        Session::login((int) $usuario->getKey(), $version);
+        \App\Services\Auditoria::registrar('usuario.clave_cambiada', 'user', (int) $usuario->getKey(), ['propia' => true]);
+
+        return $this->conExito('/perfil', 'Contrasena actualizada. Las demas sesiones se cerraron.');
     }
 
     public function configuracion(Request $request): Response

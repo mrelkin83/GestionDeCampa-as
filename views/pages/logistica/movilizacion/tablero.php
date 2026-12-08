@@ -39,6 +39,10 @@ $csv = '/logistica/movilizacion/pendientes.csv?' . http_build_query(array_filter
     <?php endif; ?>
     <a href="<?= $this->e($csv) ?>" class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Descargar pendientes (CSV)</a>
     <a href="/logistica/rutas?fecha=<?= $this->e($filtros['fecha']) ?>" class="text-sm text-gray-600 hover:text-gray-900">Ver las rutas del dia</a>
+    <?php if (!empty($puedeCostos)): ?>
+        <?php $diaCostos = $filtros['fecha'] !== '' ? $filtros['fecha'] : \App\Core\Dates::today(); ?>
+        <a href="/logistica/costos?desde=<?= $this->e($diaCostos) ?>&amp;hasta=<?= $this->e($diaCostos) ?>" class="text-sm text-gray-600 hover:text-gray-900">Costo de logistica del dia</a>
+    <?php endif; ?>
 </div>
 
 <div data-movilizacion

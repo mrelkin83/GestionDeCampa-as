@@ -38,6 +38,7 @@ trae lo mismo para instalaciones nuevas.
 - `rutas_transporte`, `ruta_paradas` (única por ruta + punto), `viajes_transporte`.
 - `votantes`: `ya_voto`, `ya_voto_at`, `ya_voto_por`, `necesita_transporte`, `punto_encuentro_id`, con los índices
   `(campana, puesto, ya_voto)` y `(campana, lider, ya_voto)`.
+- Migración `2026_12_08_145_indices_movilizacion.sql`: dos índices cubrientes en `votantes` para el resumen (con 50.000 votantes el resumen pasó de ~1,4 s a ~160 ms). El tablero usa además una caché corta de 10 s (`CacheCorta`).
 - `votante_voto_marcas`: bitácora **inmutable** de cada marca y desmarca (usuario, origen, IP, fecha). Triggers de la base
   rechazan UPDATE y DELETE; el modelo también.
 - Todo lleva `campana_id`; un registro de otra campaña responde 404.
@@ -148,3 +149,94 @@ pantallas no tienen efecto.
 - El marcador opera solo sobre el universo configurado.
 - La importación solo marca; para corregir se desmarca a mano.
 - Sin geolocalización en vivo ni optimización automática de rutas.
+
+---
+
+# Entrega 2: recursos y costos
+
+Completa la logística con lo que cuesta mover y atender al equipo, y con el inventario de equipos. Migración:
+`database/migrations/2026_12_08_150_logistica_recursos_costos.sql` (solo `CREATE TABLE IF NOT EXISTS` y permisos; no altera tablas existentes).
+
+## 11. Modelo de datos
+
+| Tabla | Para qué |
+|---|---|
+| `cargas_combustible` | Cargas por vehículo (conductor y ruta opcionales): estación, **galones**, valor en COP, kilometraje, recibo. |
+| `reembolsos_movilizacion` | Gastos de movilización de una persona: concepto (viático, peaje, alquiler por día, viaje, otro), valor, beneficiario. |
+| `entregas_refrigerio` | Alimentación del **equipo** por puesto y fecha: destinatarios, cantidades planeada y entregada, valor unitario. |
+| `recursos` | Inventario: equipos de unidad única (estado) o consumibles/lotes (existencias). Código interno único por campaña. |
+| `recurso_movimientos` | Bitácora: entradas, préstamos, devoluciones, entregas, ajustes, daños, pérdidas, bajas. Solo se inserta; nunca se borra. |
+
+Las tres tablas de costos tienen `gasto_id` **único** y con clave foránea a `gastos`: un registro, un gasto.
+
+## 12. Costos y su enlace con Gastos
+
+Estados del costo: `registrada` → `aprobada` → `reembolsada`, o `rechazada`.
+
+- **Aprobar** (combustible, reembolso o costo de refrigerios) crea, en la misma transacción y de forma idempotente, un
+  **gasto en estado pendiente** (categoría `transporte` para combustible, peaje, viaje y alquiler; `logistica` para viático, otro
+  y refrigerios). Aprobar dos veces devuelve el mismo gasto. Si crear el gasto falla, todo se revierte.
+- **Rechazar** exige un motivo y **no crea nada**.
+- El gasto nace pendiente: **no cuenta para el tope legal** hasta que Finanzas lo apruebe. Si su monto haría exceder el tope
+  configurado, nace marcado `requiere_validacion`.
+- Reflejo inverso (al listar y al resumir): gasto pagado → el costo pasa a `reembolsada`; gasto rechazado, anulado o eliminado →
+  el costo pasa a `rechazada`.
+- **Permisos**: ver = `logistica.view`; registrar y editar = `logistica.manage`; aprobar o rechazar = `logistica.aprobar`
+  (super_admin, admin_campana y coordinador, por sus comodines). Como aprobar crea un gasto, **además exige `gastos.edit`**:
+  el administrador de campaña aprueba; el coordinador solo puede rechazar (sin ese permiso responde 403 con un mensaje claro).
+- Un registro aprobado ya no se edita. Un recibo de combustible repetido (misma estación, no rechazado) se rechaza con 422.
+- No se guarda foto del recibo: no hay un servicio de subida de archivos reutilizable; el número de recibo queda registrado.
+
+## 13. Refrigerios: solo para el equipo
+
+Los destinatarios posibles son testigos, conductores, coordinadores, voluntarios y otro. **No existe la opción de votantes**: el
+sistema no lo permite y la pantalla lo advierte. Es un criterio de prudencia **pendiente de revisión jurídica**; la campaña
+decide con su asesor.
+
+La pantalla sugiere la cantidad por puesto: testigos activos asignados + conductores con ruta no cancelada ese día. Es solo una
+ayuda; el costo (entregados × valor unitario) se aprueba aparte, cuando la entrega está `entregada`.
+
+## 14. Recursos: inventario y préstamos
+
+- **Equipos de unidad única**: `disponible` → `prestado` (con fecha de compromiso) o `asignado` (sin fecha, para la jornada) →
+  `devuelto`; también `no_devuelto`, `danado`, `perdido` y `baja`. Una transición imposible responde 422 con el motivo.
+- **Consumibles**: existencias; entregar más de lo que hay responde 422 con las cifras. El ajuste fija el conteo físico y exige motivo.
+- **Pendientes de devolver**: lista con los vencidos (compromiso pasado o `no_devuelto`) primero y resaltados.
+- **Acta imprimible** (préstamo, entrega y devolución) con datos del recurso, de quien recibe y espacio de firma.
+- CSV del inventario y de pendientes, con fórmulas neutralizadas.
+
+## 15. Costos de logística
+
+`/logistica/costos` resume por fecha, vehículo, ruta o puesto: combustible, reembolsos, alquiler de vehículos, refrigerios y total, y
+el **costo por pasajero** (transporte ÷ pasajeros de los viajes registrados; los refrigerios no entran). No se cuentan los rechazados.
+El `costo_dia` de un vehículo alquilado se cuenta una vez por vehículo y día (se atribuye a su primera ruta) y no se suma si ya
+hay un reembolso `alquiler_dia` de ese vehículo y día. Las fichas de vehículo y de ruta muestran sus cargas, reembolsos y costo
+acumulado, y el tablero de movilización enlaza al costo del día.
+
+## 16. Límites de cumplimiento
+
+- Los costos pasan a Gastos para que cuenten en el control de topes y en el reporte; el sistema **no certifica** que un gasto sea
+  legal ni sustituye al contador o al responsable de finanzas.
+- Los refrigerios para votantes pueden ser problemáticos según la normativa electoral aplicable; por eso están excluidos hasta que
+  haya concepto jurídico.
+- Un préstamo o reembolso a una persona guarda su nombre, documento y teléfono: tratarlos según la política de datos personales.
+
+## 17. Reversión de la migración 150
+
+La migración no es destructiva. Para revertirla (respaldar antes: borra combustible, reembolsos, refrigerios y recursos; los gastos
+ya creados en Gastos **no** se tocan):
+
+```sql
+DROP TABLE recurso_movimientos, recursos, entregas_refrigerio, reembolsos_movilizacion, cargas_combustible;
+DELETE FROM schema_migrations WHERE migracion = '2026_12_08_150_logistica_recursos_costos.sql';
+```
+
+El permiso `logistica.aprobar` puede quedarse: es inocuo sin las pantallas.
+
+## 18. Pruebas de la entrega 2
+
+- `tests/LogisticaCostosTest.php`: validaciones, aprobación → un solo gasto (idempotencia, rechazo, reversión transaccional), reflejo del
+  estado del gasto, tope, sugerencia de refrigerios, resumen con cifras exactas, CSV, permisos por rol, aislamiento (404), CSRF y
+  migración (dos veces y sobre una base temporal creada con el esquema del último commit).
+- `tests/LogisticaRecursosTest.php`: alta, máquina de estados, existencias, pendientes y vencidos, CSV, acta, permisos, aislamiento y CSRF.
+- No hay JavaScript nuevo con lógica propia (solo se reutiliza `logistica-hoja.js` para imprimir), por eso no hay prueba JS nueva.

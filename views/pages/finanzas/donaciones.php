@@ -52,6 +52,34 @@ foreach ($resultado['data'] as $donacion) {
     'descripcion' => 'Una donacion solo cuenta para el tope legal cuando se confirma.',
 ]) ?>
 
+<?php if (($consumo ?? null) !== null): ?>
+    <?php
+    $nivelDon = (string) $consumo['nivel'];
+    $estilosDon = [
+        'sin_tope' => 'border-amber-300 bg-amber-50 text-amber-900',
+        'normal' => 'border-green-200 bg-green-50 text-green-900',
+        'aviso' => 'border-yellow-300 bg-yellow-50 text-yellow-900',
+        'critico' => 'border-orange-300 bg-orange-50 text-orange-900',
+        'tope' => 'border-red-300 bg-red-50 text-red-900',
+        'excedido' => 'border-red-400 bg-red-100 text-red-900',
+    ];
+    ?>
+    <div class="mb-6 rounded-lg border px-4 py-3 text-sm <?= $estilosDon[$nivelDon] ?? $estilosDon['normal'] ?>" role="status" data-banda-donaciones="<?= $this->e($nivelDon) ?>">
+        <?php if (!$consumo['configurado']): ?>
+            <p class="font-semibold">Limite de donacion no configurado</p>
+            <p class="mt-1">No se definio el limite por donante: el sistema no puede avisar cuando un donante se acerque.
+                <?php if ($usuario !== null && $usuario->hasPermission('finanzas.topes')): ?><a href="/finanzas/topes" class="font-medium underline">Definirlo en Finanzas &gt; Topes</a>.<?php endif; ?></p>
+        <?php else: ?>
+            <p class="font-semibold"><?= $nivelDon === 'normal' ? 'Donaciones dentro del limite por donante' : 'Hay donantes cerca o por encima del limite individual' ?></p>
+            <p class="mt-1">Limite por donante: <?= $this->e(money($consumo['limite_individual'])) ?>. Mayor acumulado confirmado: <?= $this->e(number_format((float) $consumo['porcentaje_mayor_donante'], 2, ',', '.')) ?> %.
+                <?php if ((int) $consumo['donantes_excedidos'] > 0): ?><strong><?= (int) $consumo['donantes_excedidos'] ?> donante(s) por encima.</strong><?php endif; ?></p>
+        <?php endif; ?>
+        <?php if ($consumo['limite_efectivo'] !== null && (int) $consumo['efectivo_sobre_limite'] > 0): ?>
+            <p class="mt-1"><?= (int) $consumo['efectivo_sobre_limite'] ?> donacion(es) en efectivo superan el limite en efectivo de <?= $this->e(money($consumo['limite_efectivo'])) ?>.</p>
+        <?php endif; ?>
+    </div>
+<?php endif; ?>
+
 <?php if ($tope !== null): ?>
     <div class="mb-6 grid gap-4 sm:grid-cols-3">
         <?= $this->include('components/stat', ['titulo' => 'Tope individual', 'valor' => money($tope->getAttribute('tope_donaciones_individuales')), 'icono' => 'alerta']) ?>
@@ -84,6 +112,11 @@ foreach ($resultado['data'] as $donacion) {
             <?= $this->include('components/campo', ['nombre' => 'valor_estimado_especie', 'etiqueta' => 'Valor estimado (especie)', 'tipo' => 'number', 'paso' => '0.01', 'ayuda' => 'Obligatorio si es en especie o servicio', 'old' => $old, 'errores' => $errores]) ?>
             <?= $this->include('components/campo', ['nombre' => 'descripcion_especie', 'etiqueta' => 'Descripcion de la especie', 'tipo' => 'textarea', 'filas' => 2, 'old' => $old, 'errores' => $errores]) ?>
             <?= $this->include('components/campo', ['nombre' => 'concepto', 'etiqueta' => 'Concepto', 'old' => $old, 'errores' => $errores]) ?>
+            <div class="rounded-lg border border-dashed border-gray-300 p-3">
+                <p class="mb-2 text-xs text-gray-500">Solo si la donacion supera el limite por donante o el limite en efectivo: confirma y explica el motivo (queda en la auditoria).</p>
+                <?= $this->include('components/campo', ['nombre' => 'confirmar_exceso', 'etiqueta' => 'Confirmacion', 'tipo' => 'checkbox', 'ayuda' => 'Confirmo que supera el limite', 'old' => $old, 'errores' => $errores]) ?>
+                <?= $this->include('components/campo', ['nombre' => 'motivo_exceso', 'etiqueta' => 'Motivo', 'tipo' => 'textarea', 'filas' => 2, 'old' => $old, 'errores' => $errores]) ?>
+            </div>
             <button type="submit" class="w-full rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700">Registrar</button>
         </form>
     </section>

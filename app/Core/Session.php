@@ -22,6 +22,7 @@ final class Session
     private const CLAVE_USUARIO = '_usuario_id';
     private const CLAVE_TOKEN = '_csrf';
     private const CLAVE_FLASH = '_flash';
+    private const CLAVE_VERSION = '_sesion_version';
 
     public static function iniciar(): void
     {
@@ -65,14 +66,28 @@ final class Session
     // Usuario
     // -----------------------------------------------------------------
 
-    /** Entra el usuario y renueva el id de sesion, contra la fijacion. */
-    public static function login(int $usuarioId): void
+    /**
+     * Entra el usuario y renueva el id de sesion, contra la fijacion.
+     *
+     * $sesionVersion es users.sesion_version en el momento de entrar: si despues se incrementa (cierre de
+     * sesiones desde Usuarios, cambio de clave), esta sesion deja de ser valida (ver WebAuthenticate).
+     */
+    public static function login(int $usuarioId, ?int $sesionVersion = null): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_regenerate_id(true);
         }
 
         self::put(self::CLAVE_USUARIO, $usuarioId);
+        self::put(self::CLAVE_VERSION, $sesionVersion ?? 1);
+    }
+
+    /** Version de sesion con la que entro el usuario (1 si la sesion es anterior al mecanismo). */
+    public static function sesionVersion(): int
+    {
+        $version = self::get(self::CLAVE_VERSION);
+
+        return is_numeric($version) ? (int) $version : 1;
     }
 
     public static function logout(): void

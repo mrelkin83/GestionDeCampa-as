@@ -12,6 +12,7 @@ use App\Core\Request;
 use App\Core\Response;
 use App\Models\Gasto;
 use App\Models\TopeLegal;
+use App\Services\Finanzas\ControlTopesService;
 
 /**
  * Gastos de campana.
@@ -106,7 +107,13 @@ final class GastoController extends Controller
             'nit_proveedor' => 'nullable|string|max:20',
             'numero_factura' => 'nullable|string|max:100',
             'metodo_pago' => 'nullable|in:efectivo,transferencia,cheque,tarjeta',
+            'confirmar_exceso' => 'nullable|boolean',
+            'motivo_exceso' => 'nullable|string|max:500',
         ]);
+
+        $confirmarExceso = filter_var($datos['confirmar_exceso'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $motivoExceso = trim((string) ($datos['motivo_exceso'] ?? ''));
+        unset($datos['confirmar_exceso'], $datos['motivo_exceso']);
 
         $campanaId = (int) $datos['campana_id'];
 
@@ -116,12 +123,19 @@ final class GastoController extends Controller
 
         // Si el gasto haria pasar del tope legal, se registra igual pero
         // marcado para validacion: es el flujo de cumplimiento ante el CNE.
-        $tope = TopeLegal::deCampana($campanaId);
-        $nuevoTotal = $this->totalAprobado($campanaId) + (float) $datos['monto'];
+        // Mismo calculo que la web (ControlTopesService): ejecutado + comprometido + este gasto.
+        $control = new ControlTopesService();
+        $evaluacion = $control->evaluarGasto($campanaId, (float) $datos['monto']);
+        $requiereValidacion = (bool) $evaluacion['supera'];
 
-        $requiereValidacion = $tope !== null
-            && (float) $tope->getAttribute('tope_gastos') > 0
-            && $nuevoTotal > (float) $tope->getAttribute('tope_gastos');
+        // Con el bloqueo duro activo (decision de la campana) superar el tope se rechaza.
+        if ($requiereValidacion && ControlTopesService::bloqueoDuro()) {
+            ControlTopesService::auditarExceso('finanzas.gasto_bloqueado', 'gasto', null, $motivoExceso, [
+                'campana_id' => $campanaId, 'monto' => (float) $datos['monto'], 'porcentaje' => $evaluacion['porcentaje'], 'canal' => 'api',
+            ]);
+
+            return $this->error('El gasto supera el tope legal y la campana tiene activado el bloqueo duro de topes.', 422);
+        }
 
         // Solo los campos validados: con el cuerpo completo se podria
         // crear un gasto ya aprobado o ya reportado al CNE sin pasar por
@@ -136,6 +150,16 @@ final class GastoController extends Controller
                 : null,
         ]);
 
+        if ($requiereValidacion) {
+            ControlTopesService::auditarExceso('finanzas.gasto_excede_tope', 'gasto', (int) $gasto->getKey(), $motivoExceso, [
+                'campana_id' => $campanaId,
+                'monto' => (float) $datos['monto'],
+                'porcentaje' => $evaluacion['porcentaje'],
+                'confirmado' => $confirmarExceso,
+                'canal' => 'api',
+            ]);
+        }
+
         $gasto->load('responsable', 'aprobadoPor');
 
         return Response::json([
@@ -144,7 +168,8 @@ final class GastoController extends Controller
                 ? 'Gasto registrado pero requiere validacion por exceder tope legal'
                 : 'Gasto registrado exitosamente',
             'data' => $gasto->toArray(),
-            'warnings' => $requiereValidacion ? ['excede_tope_legal' => true] : [],
+            'warnings' => ($requiereValidacion ? ['excede_tope_legal' => true] : [])
+                + ($evaluacion['configurado'] ? ['nivel_tope' => $evaluacion['nivel'], 'porcentaje_tope' => $evaluacion['porcentaje']] : ['tope_no_configurado' => true]),
         ], 201);
     }
 
@@ -406,36 +431,16 @@ final class GastoController extends Controller
     // Calculos
     // -----------------------------------------------------------------
 
-    /** Suma de los gastos aprobados de la campana. */
+    /** Gastos ejecutados de la campana (aprobados + pagados): el calculo unico del servicio de topes. */
     private function totalAprobado(int $campanaId): float
     {
-        $query = Gasto::query();
-        Gasto::scopeCampana($query, $campanaId);
-
-        return Gasto::scopeAprobados($query)->sum('gastos.monto');
+        return (float) (new ControlTopesService())->consumoGastos($campanaId)['ejecutado'];
     }
 
-    /** Recalcula el acumulado de gastos y las tres alertas del tope. */
+    /** Recalcula el acumulado de gastos y las tres alertas del tope (mismo calculo que la web). */
     private function actualizarAlertasGastos(int $campanaId): void
     {
-        $tope = TopeLegal::deCampana($campanaId);
-
-        if ($tope === null) {
-            return;
-        }
-
-        $total = $this->totalAprobado($campanaId);
-        $limite = (float) $tope->getAttribute('tope_gastos');
-        $porcentaje = $limite > 0 ? ($total / $limite) * 100 : 0.0;
-
-        $tope->update([
-            'total_gastos_actual' => $total,
-            'porcentaje_tope_gastos' => round($porcentaje, 2),
-            'alerta_80_porciento' => $porcentaje >= 80,
-            'alerta_90_porciento' => $porcentaje >= 90,
-            'alerta_excedido' => $limite > 0 && $total > $limite,
-            'ultima_actualizacion' => Dates::nowString(),
-        ]);
+        (new ControlTopesService())->sincronizarGastos($campanaId);
     }
 
     /**

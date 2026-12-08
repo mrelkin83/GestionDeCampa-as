@@ -45,6 +45,16 @@ abstract class CatalogoLogisticaWebController extends LogisticaWebController
         return [];
     }
 
+    /**
+     * Datos extra que solo tiene un registro ya creado (por ejemplo, los costos de un vehiculo).
+     *
+     * @return array<string, mixed>
+     */
+    protected function datosRegistro(int $campanaId, Model $registro): array
+    {
+        return [];
+    }
+
     public function index(Request $request): Response
     {
         $campanaId = $this->campanaOAviso($request);
@@ -153,7 +163,7 @@ abstract class CatalogoLogisticaWebController extends LogisticaWebController
             'titulo' => 'Editar ' . mb_strtolower($this->textos()['singular']),
             'registro' => $registro,
             'base' => $this->base(),
-        ] + $this->datosFormulario($campanaId));
+        ] + $this->datosRegistro($campanaId, $registro) + $this->datosFormulario($campanaId));
     }
 
     public function actualizar(Request $request, string $id): Response

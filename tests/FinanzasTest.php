@@ -644,10 +644,9 @@ comprobar('pagar gasto responde 200', $pagar->status() === 200, $pagar->content(
 comprobar('el gasto queda pagado con su comprobante', ($pagar->decoded()['data']['estado'] ?? null) === 'pagado'
     && ($pagar->decoded()['data']['numero_comprobante'] ?? null) === 'PAGO-001');
 
-// Un gasto que haria pasar del tope legal de 100 millones. Ojo: el gasto
-// anterior ya esta 'pagado' y por tanto dejo de contar para el tope
-// -rareza del original que queda fijada mas abajo, en las estadisticas-,
-// asi que el acumulado que se compara contra el tope vuelve a ser cero.
+// Un gasto que haria pasar del tope legal de 100 millones. Desde la entrega 4 el
+// calculo del tope es unico (ControlTopesService): un gasto 'pagado' sigue contando
+// como ejecutado (antes dejaba de contar, rareza del original que se corrigio).
 $gastoGrande = $app->handle(Request::create('POST', '/api/gastos', [], [
     'campana_id' => $idA,
     'categoria' => 'eventos',
@@ -711,8 +710,8 @@ $statsGasto = $app->handle(Request::create('GET', '/api/gastos/estadisticas', ['
 $sg = $statsGasto->decoded()['data'] ?? [];
 comprobar('estadisticas de gastos responde 200', $statsGasto->status() === 200, $statsGasto->content());
 comprobar(
-    'comportamiento conservado: un gasto pagado deja de contar para el tope',
-    (float) ($sg['resumen']['total_gastado'] ?? -1) === 4000000.0,
+    'un gasto pagado SIGUE contando como ejecutado para el tope (calculo unico: aprobado + pagado)',
+    (float) ($sg['resumen']['total_gastado'] ?? -1) === 29000000.0,
     json_encode($sg['resumen'] ?? null)
 );
 comprobar('cumplimiento: un gasto reportado', ($sg['cumplimiento']['reportados_cne'] ?? null) === 1);

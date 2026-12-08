@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Logistica;
 
 use App\Core\Database;
+use App\Support\CacheCorta;
 use App\Core\Dates;
 use App\Core\Model;
 use App\Core\Request;
@@ -121,6 +122,47 @@ final class MovilizacionService
         return [$sql, $params];
     }
 
+    /**
+     * Condicion del universo sobre `votantes` SIN join (alias v): los filtros de municipio y zona se resuelven
+     * antes a una lista de puestos. Devuelve null si el filtro no deja ningun puesto.
+     *
+     * @param array<string, mixed> $filtros
+     * @return array{0: string, 1: list<mixed>}|null
+     */
+    private function universoSinJoin(int $campanaId, array $filtros): ?array
+    {
+        $f = $this->filtros($filtros);
+        [$sql, $params] = $this->universo($campanaId, array_merge($f, ['municipio_id' => 0, 'zona_id' => 0]));
+
+        if ($f['municipio_id'] > 0 || $f['zona_id'] > 0) {
+            $where = [];
+            $bind = [];
+
+            if ($f['municipio_id'] > 0) {
+                $where[] = 'municipio_id = ?';
+                $bind[] = $f['municipio_id'];
+            }
+
+            if ($f['zona_id'] > 0) {
+                $where[] = 'zona_electoral_id = ?';
+                $bind[] = $f['zona_id'];
+            }
+
+            $ids = array_map(
+                static fn (array $r): int => (int) $r['id'],
+                Database::connection()->select('SELECT id FROM `puestos_votacion` WHERE ' . implode(' AND ', $where), $bind)
+            );
+
+            if ($ids === []) {
+                return null;
+            }
+
+            $sql .= ' AND v.puesto_votacion_id IN (' . implode(',', $ids) . ')';
+        }
+
+        return [$sql, $params];
+    }
+
     /** Descripcion legible del universo (para mostrarla en pantalla). */
     public function descripcionUniverso(): string
     {
@@ -140,52 +182,121 @@ final class MovilizacionService
     // -----------------------------------------------------------------
 
     /**
+     * Resumen con cache corta (10 s por campana y filtros): el tablero lo consulta cada ~45 s por cada
+     * coordinador conectado y todos ven lo mismo. No se invalida al marcar: el desfase maximo es el TTL.
+     * Con APP_ENV=testing CacheCorta no cachea.
+     *
+     * @param array<string, mixed> $filtros
+     * @return array<string, mixed>
+     */
+    public function resumenCorto(int $campanaId, array $filtros = [], int $ttlSegundos = 10): array
+    {
+        $f = $this->filtros($filtros);
+
+        return CacheCorta::recordar(
+            'movilizacion.resumen:' . $campanaId . ':' . sha1((string) json_encode($f)),
+            $ttlSegundos,
+            fn (): array => $this->resumen($campanaId, $f)
+        );
+    }
+
+    /**
      * @param array<string, mixed> $filtros municipio_id, zona_id, puesto_id, lider_id, fecha (rutas y viajes)
      * @return array<string, mixed>
      */
     public function resumen(int $campanaId, array $filtros = []): array
     {
         $f = $this->filtros($filtros);
-        [$cond, $bind] = $this->universo($campanaId, $f);
         $db = Database::connection();
 
-        $desde = 'FROM `votantes` v JOIN `puestos_votacion` p ON p.id = v.puesto_votacion_id';
+        // Una sola pasada agregada por puesto y otra por lider, sobre los indices cubrientes
+        // (votantes_movil_*_cover_index): sin joins por fila; los nombres se resuelven aparte por id.
+        $condV = $this->universoSinJoin($campanaId, $f);
 
-        $t = $db->selectOne(
-            "SELECT COUNT(*) AS universo, COALESCE(SUM(v.ya_voto), 0) AS votaron,
+        if ($condV === null) {
+            $filasPuesto = [];
+            $filasLider = [];
+        } else {
+            [$cond, $bind] = $condV;
+            $agregados = "COUNT(*) AS universo, COALESCE(SUM(v.ya_voto), 0) AS votaron,
                     COALESCE(SUM(v.necesita_transporte = 1 AND v.ya_voto = 0), 0) AS transporte_pendiente,
-                    COALESCE(SUM(v.necesita_transporte = 1), 0) AS transporte_total
-             {$desde} WHERE {$cond}",
-            $bind
-        ) ?? [];
+                    COALESCE(SUM(v.necesita_transporte = 1), 0) AS transporte_total";
+            $filasPuesto = $db->select(
+                "SELECT v.puesto_votacion_id AS puesto_id, {$agregados} FROM `votantes` v WHERE {$cond} GROUP BY v.puesto_votacion_id",
+                $bind
+            );
+            $filasLider = $db->select(
+                "SELECT v.lider_asignado_id AS lider_id, {$agregados} FROM `votantes` v WHERE {$cond} GROUP BY v.lider_asignado_id",
+                $bind
+            );
+        }
 
-        $universo = (int) ($t['universo'] ?? 0);
-        $votaron = (int) ($t['votaron'] ?? 0);
+        $universo = 0;
+        $votaron = 0;
+        $transPendiente = 0;
+        $transTotal = 0;
 
-        $porPuesto = $db->select(
-            "SELECT v.puesto_votacion_id AS puesto_id, p.nombre, p.codigo, m.nombre AS municipio,
-                    COUNT(*) AS universo, COALESCE(SUM(v.ya_voto), 0) AS votaron,
-                    COALESCE(SUM(v.necesita_transporte = 1 AND v.ya_voto = 0), 0) AS transporte_pendiente
-             {$desde} LEFT JOIN `municipios` m ON m.id = p.municipio_id
-             WHERE {$cond}
-             GROUP BY v.puesto_votacion_id, p.nombre, p.codigo, m.nombre
-             ORDER BY (COUNT(*) - COALESCE(SUM(v.ya_voto), 0)) DESC, p.nombre ASC
-             LIMIT 500",
-            $bind
-        );
+        foreach ($filasPuesto as $fp) {
+            $universo += (int) $fp['universo'];
+            $votaron += (int) $fp['votaron'];
+            $transPendiente += (int) $fp['transporte_pendiente'];
+            $transTotal += (int) $fp['transporte_total'];
+        }
 
-        $porLider = $db->select(
-            "SELECT v.lider_asignado_id AS lider_id,
-                    CONCAT_WS(' ', l.primer_nombre, l.primer_apellido) AS lider,
-                    COUNT(*) AS universo, COALESCE(SUM(v.ya_voto), 0) AS votaron,
-                    COALESCE(SUM(v.necesita_transporte = 1 AND v.ya_voto = 0), 0) AS transporte_pendiente
-             {$desde} LEFT JOIN `votantes` l ON l.id = v.lider_asignado_id
-             WHERE {$cond}
-             GROUP BY v.lider_asignado_id, l.primer_nombre, l.primer_apellido
-             ORDER BY (COUNT(*) - COALESCE(SUM(v.ya_voto), 0)) DESC, lider ASC
-             LIMIT 500",
-            $bind
-        );
+        $t = ['transporte_pendiente' => $transPendiente, 'transporte_total' => $transTotal];
+
+        $nombresPuesto = [];
+
+        if ($filasPuesto !== []) {
+            $ids = array_map(static fn (array $x): int => (int) $x['puesto_id'], $filasPuesto);
+
+            foreach ($db->select(
+                'SELECT p.id, p.nombre, p.codigo, m.nombre AS municipio FROM `puestos_votacion` p
+                 LEFT JOIN `municipios` m ON m.id = p.municipio_id WHERE p.id IN (' . implode(',', $ids) . ')'
+            ) as $np) {
+                $nombresPuesto[(int) $np['id']] = $np;
+            }
+        }
+
+        $porPuesto = [];
+
+        foreach ($filasPuesto as $fp) {
+            $np = $nombresPuesto[(int) $fp['puesto_id']] ?? [];
+            $porPuesto[] = $fp + ['nombre' => $np['nombre'] ?? '', 'codigo' => $np['codigo'] ?? null, 'municipio' => $np['municipio'] ?? null];
+        }
+
+        usort($porPuesto, static function (array $a, array $b): int {
+            $faltaA = (int) $a['universo'] - (int) $a['votaron'];
+            $faltaB = (int) $b['universo'] - (int) $b['votaron'];
+
+            return $faltaB <=> $faltaA ?: strcmp((string) $a['nombre'], (string) $b['nombre']);
+        });
+        $porPuesto = array_slice($porPuesto, 0, 500);
+
+        $nombresLider = [];
+        $idsLider = array_values(array_filter(array_map(static fn (array $x): int => (int) $x['lider_id'], $filasLider)));
+
+        if ($idsLider !== []) {
+            foreach ($db->select(
+                "SELECT id, CONCAT_WS(' ', primer_nombre, primer_apellido) AS lider FROM `votantes` WHERE id IN (" . implode(',', $idsLider) . ')'
+            ) as $nl) {
+                $nombresLider[(int) $nl['id']] = (string) $nl['lider'];
+            }
+        }
+
+        $porLider = [];
+
+        foreach ($filasLider as $fl) {
+            $porLider[] = $fl + ['lider' => $nombresLider[(int) $fl['lider_id']] ?? ''];
+        }
+
+        usort($porLider, static function (array $a, array $b): int {
+            $faltaA = (int) $a['universo'] - (int) $a['votaron'];
+            $faltaB = (int) $b['universo'] - (int) $b['votaron'];
+
+            return $faltaB <=> $faltaA ?: strcmp((string) $a['lider'], (string) $b['lider']);
+        });
+        $porLider = array_slice($porLider, 0, 500);
 
         // Rutas, cupos y viajes del dia: se filtran por municipio, zona y puesto (no por lider).
         $condRutas = 'r.campana_id = ? AND r.fecha = ?';

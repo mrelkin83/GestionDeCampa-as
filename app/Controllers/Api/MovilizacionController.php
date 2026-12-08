@@ -34,7 +34,7 @@ final class MovilizacionController extends Controller
 
     public function resumen(Request $request): Response
     {
-        return $this->success($this->movilizacion->resumen($this->resolveCampanaId($request), $this->filtros($request)));
+        return $this->success($this->movilizacion->resumenCorto($this->resolveCampanaId($request), $this->filtros($request)));
     }
 
     public function votantes(Request $request): Response

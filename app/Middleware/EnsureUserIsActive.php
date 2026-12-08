@@ -30,6 +30,28 @@ final class EnsureUserIsActive implements Middleware
             return Response::error('Usuario inactivo. Contacte al administrador.', 403);
         }
 
+        // Clave temporal: la API solo deja ver el perfil, cambiar la clave y salir hasta que se cambie.
+        if ((bool) $user->getAttribute('debe_cambiar_password') && !self::esRutaDeCambioDeClave($request->path())) {
+            return Response::json([
+                'success' => false,
+                'message' => 'Debes cambiar tu contrasena temporal antes de continuar.',
+                'code' => 'password_change_required',
+            ], 403);
+        }
+
         return $next($request);
+    }
+
+    private static function esRutaDeCambioDeClave(string $ruta): bool
+    {
+        $ruta = '/' . trim($ruta, '/');
+
+        foreach (['/auth/password', '/auth/me', '/auth/logout'] as $permitida) {
+            if (str_ends_with($ruta, $permitida)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

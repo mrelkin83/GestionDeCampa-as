@@ -54,6 +54,11 @@ $suites = [
     'Curules reales de Arauca: configurar-curules.php' => __DIR__ . '/ConfigurarCurulesTest.php',
     'Logistica: catalogos, rutas, permisos, migracion' => __DIR__ . '/LogisticaTest.php',
     'Movilizacion del Dia D: marcas, resumen, privacidad, rendimiento' => __DIR__ . '/MovilizacionTest.php',
+    'Logistica entrega 2: costos (combustible, reembolsos, refrigerios)' => __DIR__ . '/LogisticaCostosTest.php',
+    'Logistica entrega 2: recursos (inventario, prestamos, actas)' => __DIR__ . '/LogisticaRecursosTest.php',
+    'Administracion web: usuarios, roles, campana y salida de testigos' => __DIR__ . '/UsuariosWebTest.php',
+    'Finanzas: topes, umbrales, confirmacion y bloqueo duro' => __DIR__ . '/TopesFinanzasTest.php',
+    'Finanzas: libro de ingresos y gastos para el CNE y migracion 160' => __DIR__ . '/ReporteCneTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 

@@ -27,6 +27,11 @@ use App\Controllers\Api\EventoController;
 use App\Controllers\Api\GastoController;
 use App\Controllers\Api\ConductorController;
 use App\Controllers\Api\MovilizacionController;
+use App\Controllers\Api\CombustibleController;
+use App\Controllers\Api\CostosLogisticaController;
+use App\Controllers\Api\RecursoController;
+use App\Controllers\Api\ReembolsoController;
+use App\Controllers\Api\RefrigerioController;
 use App\Controllers\Api\PuntoEncuentroController;
 use App\Controllers\Api\RutaTransporteController;
 use App\Controllers\Api\VehiculoController;
@@ -372,6 +377,53 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('permission:movilizacion.marcar');
         $router->post('/movilizacion/votantes/{id}/transporte', [MovilizacionController::class, 'transporte'])
             ->middleware('permission:movilizacion.marcar');
+
+        /*
+        |--------------------------------------------------------------
+        | Logistica, entrega 2: combustible, reembolsos, refrigerios, recursos y costos
+        |--------------------------------------------------------------
+        | Leer = logistica.view; escribir = logistica.manage; aprobar o rechazar = logistica.aprobar (aprobar exige
+        | ademas gastos.edit, que se comprueba en el controlador). Aprobar crea un gasto pendiente en Gastos.
+        */
+        foreach ([
+            'combustible' => CombustibleController::class,
+            'reembolsos' => ReembolsoController::class,
+            'refrigerios' => RefrigerioController::class,
+        ] as $segmento => $controlador) {
+            $router->get('/logistica/' . $segmento, [$controlador, 'index'])
+                ->middleware('permission:logistica.view');
+            $router->post('/logistica/' . $segmento, [$controlador, 'store'])
+                ->middleware('permission:logistica.manage');
+            $router->get('/logistica/' . $segmento . '/{id}', [$controlador, 'show'])
+                ->middleware('permission:logistica.view');
+            $router->put('/logistica/' . $segmento . '/{id}', [$controlador, 'update'])
+                ->middleware('permission:logistica.manage');
+            $router->post('/logistica/' . $segmento . '/{id}/aprobar', [$controlador, 'aprobar'])
+                ->middleware('permission:logistica.aprobar');
+            $router->post('/logistica/' . $segmento . '/{id}/rechazar', [$controlador, 'rechazar'])
+                ->middleware('permission:logistica.aprobar');
+        }
+
+        $router->get('/logistica/refrigerios-sugerencias', [RefrigerioController::class, 'sugerencias'])
+            ->middleware('permission:logistica.view');
+        $router->post('/logistica/refrigerios/{id}/estado', [RefrigerioController::class, 'estado'])
+            ->middleware('permission:logistica.manage');
+
+        $router->get('/logistica/recursos', [RecursoController::class, 'index'])
+            ->middleware('permission:logistica.view');
+        $router->get('/logistica/recursos/pendientes', [RecursoController::class, 'pendientes'])
+            ->middleware('permission:logistica.view');
+        $router->post('/logistica/recursos', [RecursoController::class, 'store'])
+            ->middleware('permission:logistica.manage');
+        $router->get('/logistica/recursos/{id}', [RecursoController::class, 'show'])
+            ->middleware('permission:logistica.view');
+        $router->put('/logistica/recursos/{id}', [RecursoController::class, 'update'])
+            ->middleware('permission:logistica.manage');
+        $router->post('/logistica/recursos/{id}/movimientos', [RecursoController::class, 'movimiento'])
+            ->middleware('permission:logistica.manage');
+
+        $router->get('/logistica/costos', [CostosLogisticaController::class, 'index'])
+            ->middleware('permission:logistica.view');
 
         /*
         |--------------------------------------------------------------

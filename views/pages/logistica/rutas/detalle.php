@@ -170,4 +170,8 @@ $total = count($rutaTransporte['paradas']);
         </form>
     <?php endif; ?>
 </section>
+
+<?php if (isset($costos)): ?>
+    <?= $this->include('pages/logistica/costos/ficha-costos', ['costos' => $costos, 'enlace' => ['vehiculo_id' => (int) $rutaTransporte['vehiculo_id'], 'ruta_id' => $id, 'fecha' => substr((string) $rutaTransporte['fecha'], 0, 10)], 'puedeGestionar' => $puedeGestionar]) ?>
+<?php endif; ?>
 <?php $this->endSection(); ?>

@@ -11,9 +11,11 @@ use App\Core\Hash;
 use App\Core\Logger;
 use App\Core\Request;
 use App\Core\Response;
+use App\Core\Session;
 use App\Core\ValidationException;
 use App\Models\TestigoPerfil;
 use App\Models\User;
+use App\Services\Admin\UsuarioAdminService;
 
 /**
  * Autenticacion de usuarios.
@@ -99,6 +101,7 @@ final class AuthController extends Controller
                 'role' => $role?->getAttribute('name'),
                 'role_display_name' => $role?->getAttribute('display_name'),
                 'avatar_url' => $user->getAttribute('avatar_url'),
+                'debe_cambiar_password' => (bool) $user->getAttribute('debe_cambiar_password'),
                 'campanas' => array_map(
                     static fn ($campana): array => [
                         'id' => $campana->getKey(),
@@ -147,7 +150,17 @@ final class AuthController extends Controller
 
     public function logout(Request $request): Response
     {
+        $user = $this->user($request);
+
         Auth::revokeCurrentToken();
+
+        // La PWA de testigos deja abierta la sesion web (cookie) con la que se entro; al salir se cierra
+        // tambien, si es de la misma persona. Con el token ya vencido no se llega aqui (401): ver docs.
+        Session::iniciar();
+
+        if (Session::usuarioId() !== null && Session::usuarioId() === (int) $user->getKey()) {
+            Session::logout();
+        }
 
         return $this->success(null, 'Sesion cerrada exitosamente');
     }
@@ -160,27 +173,11 @@ final class AuthController extends Controller
     public function register(Request $request): Response
     {
         $data = $this->validate($request, [
-            'email' => 'required|email|unique:users,email',
             'password' => 'required|string|min:8|confirmed',
-            'first_name' => 'required|string|max:100',
-            'last_name' => 'required|string|max:100',
-            'phone' => 'nullable|string|max:20',
-            'document_type' => 'required|in:CC,CE,TI,PAS',
-            'document_number' => 'required|string|max:20|unique:users,document_number',
-            'role_id' => 'required|integer|exists:roles,id',
-        ]);
+        ] + UsuarioAdminService::reglasDatos());
 
-        $user = User::create([
-            'email' => $data['email'],
-            'password' => Hash::make((string) $data['password']),
-            'first_name' => $data['first_name'],
-            'last_name' => $data['last_name'],
-            'phone' => $data['phone'] ?? null,
-            'document_type' => $data['document_type'],
-            'document_number' => $data['document_number'],
-            'role_id' => (int) $data['role_id'],
-            'is_active' => true,
-        ]);
+        // La logica de alta y sus reglas viven en el servicio, compartido con /ajustes/usuarios.
+        $user = (new UsuarioAdminService())->crear($data, (string) $data['password']);
 
         $user->load('role');
 
@@ -232,7 +229,11 @@ final class AuthController extends Controller
             return $this->error('La contrasena actual es incorrecta', 422);
         }
 
-        $user->update(['password' => Hash::make((string) $data['new_password'])]);
+        $user->update([
+            'password' => Hash::make((string) $data['new_password']),
+            'debe_cambiar_password' => false,
+            'password_changed_at' => Dates::nowString(),
+        ]);
 
         Auth::revokeOtherTokens($user, Auth::currentTokenId());
 

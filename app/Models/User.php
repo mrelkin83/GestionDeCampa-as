@@ -30,6 +30,9 @@ final class User extends Model
         'role_id',
         'avatar_url',
         'is_active',
+        'debe_cambiar_password',
+        'sesion_version',
+        'password_changed_at',
         'email_verified_at',
         'last_login_at',
         'last_login_ip',
@@ -47,6 +50,9 @@ final class User extends Model
 
     protected static array $casts = [
         'is_active' => 'boolean',
+        'debe_cambiar_password' => 'boolean',
+        'sesion_version' => 'int',
+        'password_changed_at' => 'datetime',
         'email_verified_at' => 'datetime',
         'last_login_at' => 'datetime',
     ];
@@ -103,24 +109,8 @@ final class User extends Model
             return false;
         }
 
-        $granted = $role->permissionList();
-
-        if (in_array('*', $granted, true)) {
-            return true;
-        }
-
-        foreach ($granted as $item) {
-            if ($item === $permission) {
-                return true;
-            }
-
-            // 'donaciones.*' concede 'donaciones.confirmar'.
-            if (str_ends_with($item, '.*') && str_starts_with($permission, substr($item, 0, -1))) {
-                return true;
-            }
-        }
-
-        return false;
+        // '*' concede todo y 'donaciones.*' concede 'donaciones.confirmar' (regla unica en Role::concede).
+        return Role::concede($role->permissionList(), $permission);
     }
 
     /**

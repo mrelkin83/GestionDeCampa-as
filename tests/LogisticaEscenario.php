@@ -29,6 +29,7 @@ function logisticaLimpiar(): void
     $db->exec('SET FOREIGN_KEY_CHECKS = 0');
 
     foreach ([
+        'recurso_movimientos', 'recursos', 'entregas_refrigerio', 'reembolsos_movilizacion', 'cargas_combustible',
         'viajes_transporte', 'ruta_paradas', 'rutas_transporte', 'puntos_encuentro', 'conductores', 'vehiculos',
         'reportes', 'precount_aggregates', 'precount_validations', 'precount_metadata',
         'precount_lecturas_ia', 'precount_evidence', 'precount_votes', 'precount_records',
