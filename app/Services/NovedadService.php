@@ -10,6 +10,9 @@ use App\Core\HttpException;
 use App\Core\Model;
 use App\Core\ValidationException;
 use App\Models\TestigoAsignacion;
+use App\Core\Logger;
+use App\Services\E14\CalidadFotoActa;
+use App\Services\E14\CalidadFotoEnvio;
 use App\Services\E14\LecturaActaService;
 use App\Models\User;
 
@@ -69,8 +72,10 @@ final class NovedadService
 
     private const ESTADOS_FINALES_INCIDENCIA = ['resuelta', 'descartada'];
 
-    public function __construct(private readonly NovedadImagenService $imagenes = new NovedadImagenService())
-    {
+    public function __construct(
+        private readonly NovedadImagenService $imagenes = new NovedadImagenService(),
+        private readonly CalidadFotoEnvio $calidadFotos = new CalidadFotoEnvio()
+    ) {
     }
 
     // =================================================================
@@ -84,7 +89,7 @@ final class NovedadService
      * @param list<string> $imagenes base64
      * @return array{registro: array<string, mixed>, creada: bool, imagenes_rechazadas: int}
      */
-    public function crearIncidencia(Model $usuario, array $datos, array $imagenes): array
+    public function crearIncidencia(Model $usuario, array $datos, array $imagenes, mixed $calidadFotos = null): array
     {
         $uuid = $this->uuidDe($datos);
         $usuarioId = (int) $usuario->getKey();
@@ -143,9 +148,10 @@ final class NovedadService
         $ahora = Dates::nowString();
         $imagenes = array_slice(array_values(array_filter($imagenes, 'is_string')), 0, NovedadImagenService::MAX_IMAGENES);
         $rechazadas = 0;
+        $guardadas = [];
 
         try {
-            $id = $db->transaction(function () use ($db, $puestoId, $mesaId, $tipo, $descripcion, $datos, $latitud, $longitud, $uuid, $usuarioId, $ahora, $imagenes, &$rechazadas): int {
+            $id = $db->transaction(function () use ($db, $puestoId, $mesaId, $tipo, $descripcion, $datos, $latitud, $longitud, $uuid, $usuarioId, $ahora, $imagenes, &$rechazadas, &$guardadas): int {
                 $id = $db->insert(
                     'INSERT INTO `incidencias_mesa` (`puesto_id`, `mesa_id`, `tipo`, `gravedad`, `descripcion`, `ocurrida_at`,'
                     . ' `latitud`, `longitud`, `uuid_cliente`, `reportado_por`, `estado`, `created_at`, `updated_at`)'
@@ -154,9 +160,13 @@ final class NovedadService
                         $latitud, $longitud, $uuid, $usuarioId, $ahora, $ahora]
                 );
 
-                foreach ($imagenes as $imagen) {
-                    if ($this->imagenes->guardar('incidencia', $id, $imagen, $usuarioId) === null) {
+                foreach ($imagenes as $indice => $imagen) {
+                    $guardada = $this->imagenes->guardar('incidencia', $id, $imagen, $usuarioId);
+
+                    if ($guardada === null) {
                         ++$rechazadas;
+                    } else {
+                        $guardadas[$indice] = $guardada;
                     }
                 }
 
@@ -180,6 +190,8 @@ final class NovedadService
             'fotos' => count($imagenes) - $rechazadas, 'uuid_cliente' => $uuid,
         ], $usuario);
 
+        $this->revisarCalidad('incidencia', $id, $imagenes, $guardadas, $calidadFotos, $usuario);
+
         if ($tipo === 'irregularidad_conteo' && $mesaId !== null) {
             LecturaActaService::reevaluarSeguro($mesaId, null, 'incidencia');
         }
@@ -195,7 +207,7 @@ final class NovedadService
      * @param list<string> $imagenes base64
      * @return array{registro: array<string, mixed>, creada: bool, imagenes_rechazadas: int}
      */
-    public function crearReclamacion(Model $usuario, array $datos, array $imagenes): array
+    public function crearReclamacion(Model $usuario, array $datos, array $imagenes, mixed $calidadFotos = null): array
     {
         $uuid = $this->uuidDe($datos);
         $usuarioId = (int) $usuario->getKey();
@@ -274,9 +286,10 @@ final class NovedadService
         $ahora = Dates::nowString();
         $imagenes = array_slice(array_values(array_filter($imagenes, 'is_string')), 0, NovedadImagenService::MAX_IMAGENES);
         $rechazadas = 0;
+        $guardadas = [];
 
         try {
-            $id = $db->transaction(function () use ($db, $mesaId, $actaId, $cargoId, $causal, $hechos, $peticion, $datos, $respuesta, $detalle, $recuento, $uuid, $usuarioId, $ahora, $imagenes, &$rechazadas): int {
+            $id = $db->transaction(function () use ($db, $mesaId, $actaId, $cargoId, $causal, $hechos, $peticion, $datos, $respuesta, $detalle, $recuento, $uuid, $usuarioId, $ahora, $imagenes, &$rechazadas, &$guardadas): int {
                 $id = $db->insert(
                     'INSERT INTO `reclamaciones_mesa` (`mesa_id`, `precount_record_id`, `election_position_id`, `causal`, `hechos`,'
                     . ' `peticion`, `presentada_at`, `respuesta_jurado`, `detalle_respuesta`, `recuento_realizado`, `uuid_cliente`,'
@@ -287,9 +300,13 @@ final class NovedadService
                         $recuento, $uuid, $usuarioId, $ahora, $ahora]
                 );
 
-                foreach ($imagenes as $imagen) {
-                    if ($this->imagenes->guardar('reclamacion', $id, $imagen, $usuarioId) === null) {
+                foreach ($imagenes as $indice => $imagen) {
+                    $guardada = $this->imagenes->guardar('reclamacion', $id, $imagen, $usuarioId);
+
+                    if ($guardada === null) {
                         ++$rechazadas;
+                    } else {
+                        $guardadas[$indice] = $guardada;
                     }
                 }
 
@@ -312,6 +329,8 @@ final class NovedadService
             'respuesta_jurado' => $respuesta, 'fotos' => count($imagenes) - $rechazadas, 'uuid_cliente' => $uuid,
         ], $usuario);
 
+        $this->revisarCalidad('reclamacion', $id, $imagenes, $guardadas, $calidadFotos, $usuario);
+
         LecturaActaService::reevaluarSeguro($mesaId, $cargoId, 'reclamacion');
 
         return ['registro' => $this->reclamacion($id), 'creada' => true, 'imagenes_rechazadas' => $rechazadas];
@@ -327,7 +346,7 @@ final class NovedadService
      * @param list<mixed> $imagenes base64 o data URL
      * @return array{adjuntadas: int, repetidas: int, rechazadas: int, excedidas: int, total: int}
      */
-    public function adjuntarEvidencias(string $entidad, int $id, Model $usuario, array $imagenes): array
+    public function adjuntarEvidencias(string $entidad, int $id, Model $usuario, array $imagenes, mixed $calidadFotos = null): array
     {
         [$tabla, $columnaAutor] = $entidad === 'incidencia'
             ? ['incidencias_mesa', 'reportado_por']
@@ -367,8 +386,9 @@ final class NovedadService
         ), 'sha256');
         $validador = new ActaImagenService();
         $adjuntadas = $repetidas = $rechazadas = $excedidas = 0;
+        $guardadas = [];
 
-        foreach ($imagenes as $imagen) {
+        foreach ($imagenes as $indice => $imagen) {
             $crudo = $validador->decodificar($imagen);
 
             if ($crudo !== null && in_array(hash('sha256', $crudo), $existentes, true)) {
@@ -392,6 +412,7 @@ final class NovedadService
             }
 
             $existentes[] = $guardada['sha256'];
+            $guardadas[$indice] = $guardada;
             ++$adjuntadas;
         }
 
@@ -401,10 +422,111 @@ final class NovedadService
             ], $usuario);
         }
 
+        $this->revisarCalidad($entidad, $id, $imagenes, $guardadas, $calidadFotos, $usuario);
+
         return [
             'adjuntadas' => $adjuntadas, 'repetidas' => $repetidas, 'rechazadas' => $rechazadas,
             'excedidas' => $excedidas, 'total' => $actuales + $adjuntadas,
         ];
+    }
+
+    // =================================================================
+    // Calidad de las fotos (Fase F1 aplicada a las novedades)
+    // =================================================================
+
+    /**
+     * Evalua en el servidor las fotos recien guardadas, las compara con lo que declaro la PWA
+     * (`calidad_fotos[i]`, opcional) y deja el resultado en la auditoria de la novedad
+     * (accion '<entidad>.calidad_fotos', visible en el historial y en evidencias()).
+     *
+     * NUNCA bloquea ni lanza: la evidencia ya esta guardada y una foto mala no se rechaza aqui.
+     * Si alguna foto es 'mala' (segun el servidor o la app) o fue enviada por excepcion (forzada),
+     * la entrada lleva requiere_revision = true y se escribe un aviso en el log.
+     *
+     * @param list<string> $imagenes base64 en el orden recibido
+     * @param array<int, array<string, mixed>> $guardadas indice de $imagenes => fila de evidencia
+     */
+    private function revisarCalidad(string $entidad, int $id, array $imagenes, array $guardadas, mixed $calidadFotos, Model $usuario): void
+    {
+        if ($guardadas === []) {
+            return;
+        }
+
+        try {
+            $validador = new ActaImagenService();
+            $paraAnalizar = array_intersect_key($imagenes, $guardadas);
+            $analisis = $this->calidadFotos->analizar($paraAnalizar, $calidadFotos, static fn (string $b64): ?string => $validador->decodificar($b64));
+            $fotos = [];
+            $revisar = false;
+
+            foreach ($guardadas as $indice => $evidencia) {
+                $info = $analisis[$indice] ?? ['servidor' => null, 'cliente' => null];
+                $mala = ($info['servidor']['nivel'] ?? null) === CalidadFotoActa::NIVEL_MALA
+                    || ($info['cliente']['nivel'] ?? null) === 'mala'
+                    || ($info['cliente']['forzada'] ?? false) === true;
+                $revisar = $revisar || $mala;
+                $fotos[] = [
+                    'evidencia_id' => (int) $evidencia['id'],
+                    'sha256' => $evidencia['sha256'],
+                    'servidor' => $info['servidor'],
+                    'cliente' => $info['cliente'],
+                    'mala' => $mala,
+                ];
+            }
+
+            Auditoria::registrar($entidad . '.calidad_fotos', $entidad, $id, [
+                'fotos' => $fotos,
+                'requiere_revision' => $revisar,
+            ], $usuario);
+
+            if ($revisar) {
+                Logger::warning('Foto de novedad de baja calidad o enviada por excepcion: requiere revision', [
+                    'entidad' => $entidad,
+                    'id' => $id,
+                    'fotos_malas' => count(array_filter($fotos, static fn (array $f): bool => $f['mala'])),
+                ]);
+            }
+        } catch (\Throwable $e) {
+            Logger::error('No se pudo evaluar la calidad de las fotos de la novedad', [
+                'entidad' => $entidad, 'id' => $id, 'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Calidad registrada por evidencia: evidencia_id => {servidor, cliente, mala}. Nunca lanza.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function calidadRegistrada(string $entidad, int $id): array
+    {
+        try {
+            $filas = Database::connection()->select(
+                'SELECT `datos` FROM `auditoria` WHERE `entidad` = ? AND `entidad_id` = ? AND `accion` = ? ORDER BY `id`',
+                [$entidad, $id, $entidad . '.calidad_fotos']
+            );
+            $resultado = [];
+
+            foreach ($filas as $fila) {
+                $datos = json_decode((string) $fila['datos'], true);
+
+                foreach (is_array($datos) ? ($datos['fotos'] ?? []) : [] as $foto) {
+                    if (is_array($foto) && isset($foto['evidencia_id'])) {
+                        $resultado[(int) $foto['evidencia_id']] = [
+                            'servidor' => $foto['servidor'] ?? null,
+                            'cliente' => $foto['cliente'] ?? null,
+                            'mala' => ($foto['mala'] ?? false) === true,
+                        ];
+                    }
+                }
+            }
+
+            return $resultado;
+        } catch (\Throwable $e) {
+            Logger::error('No se pudo leer la calidad de las fotos de la novedad', ['entidad' => $entidad, 'id' => $id, 'error' => $e->getMessage()]);
+
+            return [];
+        }
     }
 
     // =================================================================
@@ -563,6 +685,8 @@ final class NovedadService
      */
     public function evidencias(string $entidad, int $id, callable $urlFoto): array
     {
+        $calidad = $this->calidadRegistrada($entidad, $id);
+
         return array_map(static fn (array $e): array => [
             'id' => (int) $e['id'],
             'mime' => $e['mime'],
@@ -570,6 +694,7 @@ final class NovedadService
             'sha256' => $e['sha256'],
             'created_at' => $e['created_at'],
             'url' => $urlFoto((int) $e['id']),
+            'calidad' => $calidad[(int) $e['id']] ?? null,
         ], Database::connection()->select(
             'SELECT `id`, `mime`, `tamano`, `sha256`, `created_at` FROM `novedad_evidencias`'
             . ' WHERE `entidad` = ? AND `entidad_id` = ? ORDER BY `id`',

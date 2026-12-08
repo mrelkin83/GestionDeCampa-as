@@ -47,9 +47,10 @@ final class NovedadController extends Controller
             'longitud' => 'nullable|numeric',
             'uuid_cliente' => ['nullable', 'regex:' . self::UUID],
             'imagenes' => 'nullable|array',
+            'calidad_fotos' => 'nullable|array',
         ]);
 
-        $resultado = $this->novedades->crearIncidencia($this->user($request), $datos, (array) ($datos['imagenes'] ?? []));
+        $resultado = $this->novedades->crearIncidencia($this->user($request), $datos, (array) ($datos['imagenes'] ?? []), $datos['calidad_fotos'] ?? null);
 
         return $this->respuestaCreacion($resultado, 'Incidencia registrada');
     }
@@ -69,9 +70,10 @@ final class NovedadController extends Controller
             'recuento_realizado' => 'nullable|boolean',
             'uuid_cliente' => ['nullable', 'regex:' . self::UUID],
             'imagenes' => 'nullable|array',
+            'calidad_fotos' => 'nullable|array',
         ]);
 
-        $resultado = $this->novedades->crearReclamacion($this->user($request), $datos, (array) ($datos['imagenes'] ?? []));
+        $resultado = $this->novedades->crearReclamacion($this->user($request), $datos, (array) ($datos['imagenes'] ?? []), $datos['calidad_fotos'] ?? null);
 
         return $this->respuestaCreacion($resultado, 'Reclamación registrada');
     }
@@ -91,8 +93,8 @@ final class NovedadController extends Controller
     /** @param 'incidencia'|'reclamacion' $entidad */
     private function adjuntar(Request $request, string $entidad, int $id): Response
     {
-        $datos = $this->validate($request, ['imagenes' => 'required|array']);
-        $resultado = $this->novedades->adjuntarEvidencias($entidad, $id, $this->user($request), (array) $datos['imagenes']);
+        $datos = $this->validate($request, ['imagenes' => 'required|array', 'calidad_fotos' => 'nullable|array']);
+        $resultado = $this->novedades->adjuntarEvidencias($entidad, $id, $this->user($request), (array) $datos['imagenes'], $datos['calidad_fotos'] ?? null);
 
         return $resultado['adjuntadas'] > 0
             ? $this->created($resultado, 'Fotos adjuntadas')

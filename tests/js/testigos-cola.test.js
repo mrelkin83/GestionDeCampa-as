@@ -136,6 +136,45 @@ test('imagen: no amplia las imagenes pequenas', () => {
     assert.deepEqual(Cola.calcularDimensiones(2000, 1000, 2000), { ancho: 2000, alto: 1000 });
 });
 
+test('imagen: las fotos de acta se reducen a 3200 px y las de novedades a 2000 px', () => {
+    assert.equal(Cola.LADO_MAX_ACTA, 3200);
+    assert.equal(Cola.LADO_MAX_NOVEDAD, 2000);
+    assert.equal(Cola.ladoMaxPara('acta'), 3200);
+    assert.equal(Cola.ladoMaxPara(), 3200);
+    assert.equal(Cola.ladoMaxPara('novedad'), 2000);
+    // Sin tipo, calcularDimensiones usa el lado de acta.
+    assert.equal(Cola.LADO_MAX, 3200);
+    assert.deepEqual(Cola.calcularDimensiones(3000, 4000), { ancho: 2400, alto: 3200 });
+});
+
+test('imagen: una foto de acta 3:4 conserva ~60 % mas ancho que a 2000 px (E-14 sobre ~870 px)', () => {
+    // Foto de movil 3000x4000 (12 MP) en vertical; el E-14 ocupa ~45 % del ancho del encuadre.
+    const nueva = Cola.calcularDimensiones(3000, 4000, Cola.ladoMaxPara('acta'));
+    const vieja = Cola.calcularDimensiones(3000, 4000, 2000);
+    const anchoActaNueva = nueva.ancho * 0.45;
+    const anchoActaVieja = vieja.ancho * 0.45;
+
+    assert.ok(anchoActaNueva / anchoActaVieja >= 1.59);
+    assert.ok(anchoActaNueva >= 1000);
+    assert.ok(anchoActaVieja < 700);
+});
+
+test('imagen: el tamano estimado de 5 fotos de acta cabe en los limites de subida', () => {
+    // 3200x2400 (7,7 MP) a JPEG 0,85 de un documento con texto: 0,2 a 0,45 bytes/pixel -> 1,5 a 3,5 MB.
+    const medidas = Cola.calcularDimensiones(4000, 3000, Cola.ladoMaxPara('acta'));
+    const pixeles = medidas.ancho * medidas.alto;
+    const tipico = pixeles * 0.45;
+    const base64 = (bytes) => Math.ceil(bytes / 3) * 4;
+
+    assert.deepEqual(medidas, { ancho: 3200, alto: 2400 });
+    assert.ok(tipico < Cola.MAX_BYTES_IMAGEN);
+    // Peor caso: 5 fotos en el tope del cliente, en base64, dentro de nginx client_max_body_size 40m.
+    const peorCaso = 5 * base64(Cola.MAX_BYTES_IMAGEN) + 64 * 1024;
+    assert.ok(peorCaso < 40 * 1024 * 1024, 'el peor caso (' + peorCaso + ' bytes) debe caber en 40 MB');
+    // Y una foto de 40 MP (limite del servidor) no se produce: 3200 px de lado largo son ~13,6 MP como maximo.
+    assert.ok(Cola.ladoMaxPara('acta') * Math.round(Cola.ladoMaxPara('acta') * 0.75) < 40000000);
+});
+
 test('escapar: neutraliza HTML y comillas (nombres importados de CSV)', () => {
     assert.equal(
         Cola.escapar('<img src=x onerror="alert(1)">\'&'),

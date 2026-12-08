@@ -24,8 +24,17 @@
     var ALMACEN_AVISOS = 'avisos';
 
     var MAX_IMAGENES = 5;
-    var MAX_BYTES_IMAGEN = 10 * 1024 * 1024;
-    var LADO_MAX = 2000;
+    // Tope por foto ya comprimida. Con 5 fotos en base64 (x1,37) dentro de un JSON: 5 x 5 MB -> ~34 MB,
+    // por eso nginx admite 40m y PHP post_max_size 41M (deploy/). Una foto de acta a 3200 px pesa
+    // normalmente 1,5 a 3,5 MB; 5 MB solo se pasa con ruido de sensor extremo.
+    var MAX_BYTES_IMAGEN = 5 * 1024 * 1024;
+    // Lado largo maximo tras reducir. El E-14 es una tira muy alta (aspecto ~0,33): fotografiado en un
+    // encuadre 3:4 el acta ocupa ~1/3 del ancho, asi que a 2000 px de lado largo quedaba a ~670 px de
+    // ancho, por debajo de los ~870 px de los escaneos con que se midio la precision de la IA.
+    // A 3200 px queda a ~1070 px. Las fotos de novedades no necesitan tanto.
+    var LADO_MAX_ACTA = 3200;
+    var LADO_MAX_NOVEDAD = 2000;
+    var LADO_MAX = LADO_MAX_ACTA;
     var CALIDAD_JPEG = 0.85;
 
     /** Espera entre reintentos automaticos, en segundos. El ultimo valor es el techo. */
@@ -249,6 +258,11 @@
             diferencia: suma - sufragantes,
             cuadra: suma === sufragantes
         };
+    }
+
+    /** Lado largo maximo segun el tipo de foto: 'acta' (por omision) o 'novedad' (incidencia / reclamacion). */
+    function ladoMaxPara(tipo) {
+        return tipo === 'novedad' ? LADO_MAX_NOVEDAD : LADO_MAX_ACTA;
     }
 
     /** Dimensiones tras reducir para que el lado largo no pase de ladoMax (nunca amplia). */
@@ -1017,6 +1031,9 @@
         MAX_IMAGENES: MAX_IMAGENES,
         MAX_BYTES_IMAGEN: MAX_BYTES_IMAGEN,
         LADO_MAX: LADO_MAX,
+        LADO_MAX_ACTA: LADO_MAX_ACTA,
+        LADO_MAX_NOVEDAD: LADO_MAX_NOVEDAD,
+        ladoMaxPara: ladoMaxPara,
         CALIDAD_JPEG: CALIDAD_JPEG,
         generarUuid: generarUuid,
         esperaSegundos: esperaSegundos,
