@@ -402,7 +402,21 @@ comprobar('votos por lista: A = logo 1200 + candidatos 3000', ($listaA['votos_lo
 comprobar('las listas vienen ordenadas por votos', array_column($listasApi, 'votos') === [4200, 3100, 1650, 900, 400], json_encode(array_column($listasApi, 'votos')));
 comprobar('la lista A trae sus candidatos con voto preferente ordenados', ($listaA['candidatos'][0]['votos'] ?? null) === 900 && count($listaA['candidatos']) === 6);
 comprobar('marca siempre el resultado como provisional', ($r['provisional']['provisional'] ?? null) === true && str_contains((string) ($r['provisional']['nota'] ?? ''), 'provisional') && ($r['provisional']['pct_mesas_informadas'] ?? null) == 100.0);
-comprobar('informa los supuestos no confirmados (umbral y segundo)', in_array('umbral_dos_curules', array_column($r['supuestos'] ?? [], 'clave'), true) && in_array('curul_segundo_base', array_column($r['supuestos'] ?? [], 'clave'), true));
+comprobar('supuestos: solo las reglas que intervinieron (7 curules: umbral general, sin la de 2 curules ni la del segundo)', array_column($r['supuestos'] ?? [], 'clave') === ['umbral_general'], json_encode(array_column($r['supuestos'] ?? [], 'clave')));
+comprobar('cada supuesto trae una descripcion en lenguaje claro, sin claves tecnicas',
+    count($r['supuestos'] ?? []) === 1 && str_contains((string) $r['supuestos'][0]['descripcion'], 'igual o más votos') && !str_contains((string) $r['supuestos'][0]['descripcion'], 'umbral_general'));
+$conSegundo = $resultados($concejo, 'MUNICIPIO', (int) $muni->getKey(), ['segundo_acepta' => 1]);
+comprobar('con la simulacion del segundo se suma la regla del curul del segundo', in_array('curul_segundo_base', array_column($conSegundo['supuestos'] ?? [], 'clave'), true), json_encode(array_column($conSegundo['supuestos'] ?? [], 'clave')));
+$concejoPuesto = $resultados($concejo, 'PUESTO', (int) $p1->getKey());
+comprobar('sin reparto (un puesto) no hay supuestos que mostrar', ($concejoPuesto['supuestos'] ?? null) === [], json_encode($concejoPuesto['supuestos'] ?? null));
+$alcBog = $resultados($alcaldiaBogota, 'MUNICIPIO', (int) $muniBogota->getKey());
+comprobar('la regla de Bogota solo aparece en la alcaldia de Bogota', array_column($alcBog['supuestos'] ?? [], 'clave') === ['bogota']
+    && ($resultados($alcaldia, 'MUNICIPIO', (int) $muni->getKey())['supuestos'] ?? null) === []);
+$reglasVigentes = \App\Services\Electoral\ReglasElectorales::vigente();
+$sinDescripcion = array_filter(array_keys($reglasVigentes->todas()), static fn (string $k): bool => trim($reglasVigentes->descripcionPublica($k)) === '');
+comprobar('todas las reglas tienen descripcion publica', $sinDescripcion === [], json_encode($sinDescripcion));
+comprobar('la descripcion publica sigue el valor de la regla (>= o >)', str_contains($reglasVigentes->descripcionPublica('umbral_general'), 'igual o más votos')
+    && str_contains($reglasVigentes->conCambios('X', ['umbral_general' => ['comparacion' => '>']])->descripcionPublica('umbral_general'), 'supera el umbral'));
 
 $tot = $r['totales'] ?? [];
 comprobar('totales: blanco 750, nulos 300, no marcados 120, sufragantes 11420, actas 5',
@@ -565,6 +579,41 @@ $tAsamblea = array_values(array_filter($dj['cargos'] ?? [], static fn ($t) => ($
 comprobar('la asamblea en el municipio muestra el motivo en vez de curules', ($tAsamblea['curules'] ?? []) === [] && str_contains((string) ($tAsamblea['reparto_motivo'] ?? ''), 'circunscripcion'));
 $tJal = array_values(array_filter($dj['cargos'] ?? [], static fn ($t) => ($t['cargo']['nombre'] ?? '') === 'JAL Comuna 1'))[0] ?? [];
 comprobar('la JAL del municipio cuenta 3 mesas', ($tJal['avance']['mesas_total'] ?? 0) === 3);
+
+// --- Sala por circunscripcion: cada cargo en la suya ---
+$tarjeta = static fn (array $dj, string $cargo): array => array_values(array_filter($dj['cargos'] ?? [], static fn ($t) => ($t['cargo']['nombre'] ?? '') === $cargo))[0] ?? [];
+$salaDe = static fn (string $ambito, int $id): array => $web('/dia-d/sala/datos', ['scope_type' => $ambito, 'scope_id' => $id])->decoded()['data'] ?? [];
+
+$dDepto = $salaDe('DEPARTAMENTO', (int) $depto->getKey());
+$cDepto = $tarjeta($dDepto, 'Concejo de Arauca');
+comprobar('sala en el departamento: el concejo se muestra en su municipio, con reparto de curules',
+    ($cDepto['ambito']['scope'] ?? '') === 'MUNICIPIO' && ($cDepto['ambito']['etiqueta'] ?? '') === 'Municipio de Arauca' && ($cDepto['ambito']['propio'] ?? false) === true
+    && ($cDepto['curules_total'] ?? null) === 7 && array_sum(array_column($cDepto['curules'] ?? [], 'curules')) === 7 && array_key_exists('reparto_motivo', $cDepto) && $cDepto['reparto_motivo'] === null, json_encode($cDepto['ambito'] ?? null));
+comprobar('sala en el departamento: avance y participacion son los del municipio', ($cDepto['avance']['mesas_total'] ?? null) === 5 && ($cDepto['participacion']['porcentaje'] ?? null) == 76.13);
+$jDepto = $tarjeta($dDepto, 'JAL Comuna 1');
+comprobar('sala en el departamento: la JAL se muestra en su comuna', ($jDepto['ambito']['scope'] ?? '') === 'COMUNA' && ($jDepto['ambito']['etiqueta'] ?? '') === 'Comuna 1' && ($jDepto['avance']['mesas_total'] ?? null) === 3, json_encode($jDepto['ambito'] ?? null));
+$aDepto = $tarjeta($dDepto, 'Alcaldia de Arauca');
+comprobar('sala en el departamento: la alcaldia se muestra en su municipio', ($aDepto['ambito']['etiqueta'] ?? '') === 'Municipio de Arauca' && ($aDepto['avance']['mesas_total'] ?? null) === 5);
+$asDepto = $tarjeta($dDepto, 'Asamblea de Arauca');
+comprobar('sala en el departamento: la asamblea se muestra en el departamento', ($asDepto['ambito']['etiqueta'] ?? '') === 'Departamento de Arauca' && ($asDepto['curules_total'] ?? null) === 5, json_encode($asDepto['ambito'] ?? null));
+comprobar('sala en el departamento: Bogota no aplica y se informa', in_array('Alcaldia de Bogota', $dDepto['no_aplican'] ?? [], true) && $tarjeta($dDepto, 'Alcaldia de Bogota') === []);
+
+$dPuesto = $salaDe('PUESTO', (int) $p1->getKey());
+$cPuesto = $tarjeta($dPuesto, 'Concejo de Arauca');
+comprobar('sala en un puesto: el concejo muestra los votos del puesto sin reparto y con la nota',
+    ($cPuesto['ambito']['propio'] ?? true) === false && ($cPuesto['ambito']['scope'] ?? '') === 'PUESTO' && ($cPuesto['curules'] ?? null) === [] && str_contains((string) ($cPuesto['reparto_motivo'] ?? ''), 'circunscripcion')
+    && ($cPuesto['avance']['mesas_total'] ?? null) === 2, json_encode($cPuesto['ambito'] ?? null));
+comprobar('sala en un puesto: la JAL de su comuna tambien se muestra (sin reparto)', ($tarjeta($dPuesto, 'JAL Comuna 1')['curules'] ?? null) === [] && $tarjeta($dPuesto, 'JAL Comuna 1') !== []);
+comprobar('sala en un puesto de otra comuna: la JAL de la comuna 1 no aplica', in_array('JAL Comuna 1', $salaDe('PUESTO', (int) $p3->getKey())['no_aplican'] ?? [], true));
+
+$dMuniAsamblea = $tarjeta($salaDe('MUNICIPIO', (int) $muni->getKey()), 'Asamblea de Arauca');
+comprobar('sala en un municipio: la asamblea (mas grande) muestra los votos del municipio sin reparto', ($dMuniAsamblea['ambito']['propio'] ?? true) === false && ($dMuniAsamblea['curules'] ?? null) === [] && str_contains((string) ($dMuniAsamblea['reparto_motivo'] ?? ''), 'circunscripcion'));
+
+$dAjeno = $salaDe('MUNICIPIO', (int) $muniBogota->getKey());
+$nombresAjeno = array_column(array_column($dAjeno['cargos'] ?? [], 'cargo'), 'nombre');
+comprobar('sala en un municipio ajeno: solo aplica el cargo de ese municipio y los otros se informan como no aplicables',
+    $nombresAjeno === ['Alcaldia de Bogota'] && count(array_intersect(['Concejo de Arauca', 'Alcaldia de Arauca', 'JAL Comuna 1', 'Asamblea de Arauca'], $dAjeno['no_aplican'] ?? [])) === 4, json_encode([$nombresAjeno, $dAjeno['no_aplican'] ?? null]));
+
 $sinTerr = $web('/dia-d/sala/datos');
 comprobar('sala/datos sin territorio responde vacio, no error', $sinTerr->status() === 200 && ($sinTerr->decoded()['data']['cargos'] ?? null) === []);
 

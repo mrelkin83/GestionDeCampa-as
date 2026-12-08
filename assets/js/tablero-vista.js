@@ -209,10 +209,127 @@
     // Corporación (Concejo, Asamblea, JAL)
     // ------------------------------------------------------------------
 
+    /** Filas concéntricas según el total de escaños: 1 hasta 15, 2 hasta 35, 3 hasta 60, 4 hasta 80, 5 hasta 120, 6 más. */
+    function filasParaTotal(n) {
+        if (n <= 15) {
+            return 1;
+        }
+
+        if (n <= 35) {
+            return 2;
+        }
+
+        if (n <= 60) {
+            return 3;
+        }
+
+        return n <= 80 ? 4 : (n <= 120 ? 5 : 6);
+    }
+
+    var HEMI = { cx: 200, base: 190, radioExterior: 170, radioUnaFila: 160, pasoMaximo: 36, puntoMaximo: 14 };
+
     /**
-     * Hemiciclo en SVG: un punto por curul, en arcos concéntricos; los partidos ocupan cuñas contiguas.
+     * Posiciones del hemiciclo (función pura). Filas concéntricas en semicírculo con puestos por fila
+     * proporcionales a su radio; los escaños se ordenan por ángulo (de izquierda a derecha, y de afuera hacia
+     * adentro a igual ángulo) y los colores se asignan en ese orden: cada partido ocupa un sector contiguo,
+     * en el orden en que llegan los `items` (por votos). Los escaños sin asignar quedan al final.
      *
-     * @param {Array<{nombre: string, color: string, curules: number, sorteo?: number}>} items
+     * @param {number} total escaños del cargo
+     * @param {Array<{curules: number, sorteo?: number}>} items reparto en orden de listas por votos
+     * @returns {Array<{x: number, y: number, a: number, r: number, fila: number, radio: number, lista: number|null, sorteo: boolean}>}
+     *          `lista` es el índice del item (null si el escaño no tiene partido); ya vienen en orden de asignación.
+     */
+    function posicionesHemiciclo(total, items) {
+        var n = Math.max(0, Math.floor(Number(total) || 0));
+
+        if (n === 0) {
+            return [];
+        }
+
+        var filas = filasParaTotal(n);
+        var paso = filas === 1 ? 0 : Math.min(HEMI.pasoMaximo, 110 / (filas - 1));
+        var radios = [];
+        var suma = 0;
+
+        for (var i = 0; i < filas; i += 1) {
+            radios.push(filas === 1 ? HEMI.radioUnaFila : HEMI.radioExterior - paso * (filas - 1 - i));
+            suma += radios[i];
+        }
+
+        // Puestos por fila proporcionales al radio (mayor resto; a igual resto, la fila exterior).
+        var cuotas = radios.map(function (r) {
+            return n * r / suma;
+        });
+        var porFila = cuotas.map(function (c) {
+            return Math.floor(c);
+        });
+        var faltan = n - porFila.reduce(function (a, b) {
+            return a + b;
+        }, 0);
+
+        cuotas.map(function (c, fila) {
+            return { fila: fila, resto: c - Math.floor(c) };
+        }).sort(function (p, q) {
+            return q.resto - p.resto || q.fila - p.fila;
+        }).slice(0, faltan).forEach(function (p) {
+            porFila[p.fila] += 1;
+        });
+
+        var minimoArco = Infinity;
+        var puestos = [];
+
+        radios.forEach(function (r, fila) {
+            var m = porFila[fila];
+
+            if (m > 1) {
+                minimoArco = Math.min(minimoArco, Math.PI * r / (m - 1));
+            }
+
+            for (var j = 0; j < m; j += 1) {
+                var angulo = m === 1 ? Math.PI / 2 : Math.PI * (1 - j / (m - 1));
+
+                puestos.push({ x: HEMI.cx + r * Math.cos(angulo), y: HEMI.base - r * Math.sin(angulo), a: angulo, r: r, fila: fila });
+            }
+        });
+
+        var radio = Math.min(HEMI.puntoMaximo, 0.4 * Math.min(minimoArco, filas > 1 ? paso : Infinity));
+
+        puestos.sort(function (p, q) {
+            return Math.abs(p.a - q.a) < 1e-9 ? q.r - p.r : q.a - p.a;
+        });
+
+        // Secuencia de colores: firmes de cada partido y luego los que están en sorteo, en el orden recibido.
+        var secuencia = [];
+
+        (items || []).forEach(function (it, indice) {
+            var c = Math.max(0, Math.floor(Number(it.curules) || 0));
+            var s = Math.max(0, Math.floor(Number(it.sorteo) || 0));
+
+            for (var a = 0; a < c; a += 1) {
+                secuencia.push({ lista: indice, sorteo: false });
+            }
+
+            for (var b = 0; b < s; b += 1) {
+                secuencia.push({ lista: indice, sorteo: true });
+            }
+        });
+
+        return puestos.map(function (p, idx) {
+            var s = secuencia[idx];
+
+            p.radio = radio;
+            p.lista = s ? s.lista : null;
+            p.sorteo = s ? s.sorteo : false;
+
+            return p;
+        });
+    }
+
+    /**
+     * Hemiciclo en SVG: un punto por curul en filas concéntricas; cada partido ocupa un sector contiguo.
+     * Las curules en sorteo se dibujan con borde punteado y sin relleno. El texto alternativo trae el reparto.
+     *
+     * @param {Array<{nombre: string, color: string, curules: number, sorteo?: number}>} items en orden de votos
      * @param {number} total curules del cargo (los puntos sin asignar quedan en gris)
      */
     function hemiciclo(items, total, titulo) {
@@ -222,80 +339,62 @@
             return '';
         }
 
-        var filas = Math.max(1, Math.round(Math.sqrt(n) / 1.8));
-        var r0 = 60;
-        var paso = 130 / filas;
-        var radios = [];
-        var sumaRadios = 0;
-
-        for (var i = 0; i < filas; i += 1) {
-            radios.push(r0 + paso * i);
-            sumaRadios += radios[i];
-        }
-
-        // Puestos por fila, proporcionales al radio (la suma da n).
-        var porFila = radios.map(function (r) {
-            return Math.floor(n * r / sumaRadios);
-        });
-        var asignados = porFila.reduce(function (a, b) {
-            return a + b;
-        }, 0);
-
-        for (var k = 0; asignados < n; k += 1) {
-            porFila[filas - 1 - (k % filas)] += 1;
-            asignados += 1;
-        }
-
-        var puestos = [];
-
-        radios.forEach(function (r, fila) {
-            var m = porFila[fila];
-
-            for (var j = 0; j < m; j += 1) {
-                var angulo = m === 1 ? Math.PI / 2 : Math.PI - (Math.PI * j) / (m - 1);
-
-                puestos.push({ x: 200 + r * Math.cos(angulo), y: 190 - r * Math.sin(angulo), a: angulo, r: r });
-            }
-        });
-
-        puestos.sort(function (p, q) {
-            return q.a - p.a || p.r - q.r;
-        });
-
-        // Color de cada puesto: primero los firmes de cada partido, en el orden recibido; el resto, en gris.
-        var secuencia = [];
         var resumen = [];
 
         (items || []).forEach(function (it) {
             var c = Math.max(0, Math.floor(Number(it.curules) || 0));
             var s = Math.max(0, Math.floor(Number(it.sorteo) || 0));
 
-            for (var a = 0; a < c; a += 1) {
-                secuencia.push({ color: it.color, sorteo: false });
-            }
-
-            for (var b = 0; b < s; b += 1) {
-                secuencia.push({ color: it.color, sorteo: true });
-            }
-
             if (c > 0 || s > 0) {
                 resumen.push(it.nombre + ': ' + c + (s > 0 ? ' (+' + s + ' en sorteo)' : ''));
             }
         });
 
-        var puntos = puestos.map(function (p, idx) {
-            var s = secuencia[idx];
-            var relleno = s && !s.sorteo ? s.color : (s ? '#ffffff' : COLOR_SIN_CURUL);
-            var borde = s && s.sorteo ? s.color : '#ffffff';
+        var puntos = posicionesHemiciclo(n, items).map(function (p) {
+            var it = p.lista === null ? null : items[p.lista];
+            var color = it ? it.color : COLOR_SIN_CURUL;
 
-            return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (filas > 4 ? 6 : 8) + '" fill="' + relleno
-                + '" stroke="' + borde + '" stroke-width="' + (s && s.sorteo ? 2 : 1) + '"/>';
+            if (p.sorteo) {
+                return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + p.radio.toFixed(1) + '" fill="none" stroke="' + color
+                    + '" stroke-width="2" stroke-dasharray="3 2"/>';
+            }
+
+            return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + p.radio.toFixed(1) + '" fill="' + color
+                + '" stroke="#ffffff" stroke-width="1"/>';
         }).join('');
 
         var texto = (titulo ? titulo + '. ' : '') + n + ' curules. ' + (resumen.length > 0 ? resumen.join('; ') + '.' : 'Aún no hay curules asignadas.');
 
         return '<svg viewBox="0 0 400 210" class="mx-auto w-full max-w-md" role="img" aria-label="' + escapar(texto) + '">'
             + '<title>' + escapar(titulo || 'Reparto de curules') + '</title><desc>' + escapar(texto) + '</desc>' + puntos + '</svg>';
+    }
+
+    var PALABRAS_VACIAS = ['de', 'del', 'la', 'las', 'el', 'los', 'y', 'e', 'por', 'para', 'en', 'al'];
+
+    /** Nombre corto de una lista para líneas compactas: el nombre si es breve; si no, sus iniciales (máx. 4). */
+    function abreviar(nombre) {
+        var texto = String(nombre === null || nombre === undefined ? '' : nombre).replace(/\s+/g, ' ').trim();
+
+        if (texto.length <= 10) {
+            return texto;
+        }
+
+        var iniciales = texto.split(' ').filter(function (palabra) {
+            return palabra !== '' && PALABRAS_VACIAS.indexOf(palabra.toLowerCase()) === -1;
+        }).map(function (palabra) {
+            return palabra.charAt(0).toUpperCase();
+        }).slice(0, 4).join('');
+
+        return iniciales.length >= 2 ? iniciales : texto.slice(0, 9) + '…';
+    }
+
+    /** Línea compacta de curules por partido: "PLU 4 · AVA 3 (+1 en sorteo)". Sin escapar: el llamador la escapa. */
+    function lineaCurules(items) {
+        return (items || []).filter(function (it) {
+            return (Number(it.curules) || 0) > 0 || (Number(it.sorteo) || 0) > 0;
+        }).map(function (it) {
+            return abreviar(it.nombre) + ' ' + (Number(it.curules) || 0) + (Number(it.sorteo) > 0 ? ' (+' + Number(it.sorteo) + ')' : '');
+        }).join(' · ');
     }
 
     function leyendaHtml(listas, colores) {
@@ -312,19 +411,18 @@
             return l.r;
         }).map(function (l) {
             return { nombre: l.nombre, color: colores[String(l.id)], curules: l.r.curules_firmes, sorteo: l.r.curules_en_sorteo };
-        }).sort(function (a, b) {
-            return b.curules - a.curules;
         });
     }
 
     function metodoHtml(reparto) {
-        var umbralTxt = reparto.umbral === null || reparto.umbral === undefined ? '—'
-            : fmt(Math.round(reparto.umbral * 100) / 100) + ' (' + reparto.umbral_pct + ' % del cociente, ' + escapar(reparto.umbral_comparacion) + ')';
+        // Texto natural (tarjeta() ya escapa: no se escapa aquí para no duplicar entidades).
+        var umbralTxt = reparto.umbral === null || reparto.umbral === undefined ? ''
+            : reparto.umbral_pct + ' % del cociente · ' + (reparto.umbral_comparacion === '>' ? 'debe superarse' : 'se alcanza con igual o más votos');
 
         return '<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">'
             + tarjeta('Método', NOMBRES_METODO[reparto.metodo] || reparto.metodo, reparto.curules_reparto + ' curules por repartir de ' + reparto.curules)
             + tarjeta('Cociente electoral', reparto.cociente === null ? '—' : dec(reparto.cociente, 2), 'Votos válidos ÷ curules')
-            + tarjeta('Umbral', reparto.umbral === null ? '—' : dec(reparto.umbral, 2), umbralTxt === '—' ? '' : umbralTxt)
+            + tarjeta('Umbral', reparto.umbral === null ? '—' : dec(reparto.umbral, 2), umbralTxt)
             + tarjeta('Cifra repartidora', reparto.cifra_repartidora === null ? '—' : dec(reparto.cifra_repartidora, 2), 'Votos válidos: ' + fmt(reparto.votos_validos))
             + '</div>';
     }
@@ -354,12 +452,13 @@
         var supuestos = snap.supuestos || [];
 
         if (supuestos.length > 0) {
-            html += '<div class="mb-2 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-sm text-blue-900" role="note">'
-                + '<p class="font-medium">Supuestos jurídicos pendientes de confirmar</p><ul class="ml-4 list-disc text-xs">'
+            html += '<details class="mb-2 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-sm text-blue-900" data-supuestos>'
+                + '<summary class="cursor-pointer font-medium">Supuestos jurídicos pendientes de confirmar · ver supuestos (' + supuestos.length + ')</summary>'
+                + '<ul class="ml-4 mt-1 list-disc text-xs">'
                 + supuestos.map(function (s) {
-                    return '<li><strong>' + escapar(s.clave) + '</strong> (' + escapar(s.estado) + '): ' + escapar(s.resumen) + '</li>';
+                    return '<li>' + escapar(s.descripcion || s.resumen || '') + '</li>';
                 }).join('')
-                + '</ul><p class="mt-1 text-xs">Detalle de reglas y fundamentos: docs/MOTOR-ELECTORAL.md.</p></div>';
+                + '</ul><p class="mt-1 text-xs">Fundamentos y reglas completas: «Ver traza del cálculo» y docs/MOTOR-ELECTORAL.md.</p></details>';
         }
 
         return html;
@@ -411,10 +510,11 @@
         var detalles = [];
 
         if (r) {
-            detalles.push('<span>' + (r.alcanza_umbral === false ? '<strong class="text-red-700">No supera el umbral</strong>' : 'Supera el umbral') + '</span>');
-
-            if (r.alcanza_umbral === false && r.votos_faltan_umbral !== null && r.votos_faltan_umbral !== undefined) {
-                detalles.push('<span>Le faltan ' + fmt(r.votos_faltan_umbral) + ' votos para el umbral</span>');
+            if (r.alcanza_umbral === false) {
+                detalles.push('<span><strong class="text-red-700">No alcanza el umbral</strong>'
+                    + (r.votos_faltan_umbral !== null && r.votos_faltan_umbral !== undefined ? ' · le faltan ' + fmt(r.votos_faltan_umbral) + ' votos' : '') + '</span>');
+            } else {
+                detalles.push('<span>Supera el umbral</span>');
             }
 
             detalles.push('<span class="font-semibold text-gray-900">Curules: ' + r.curules_firmes
@@ -425,7 +525,9 @@
             }
 
             if (r.margen_ultima_curul !== null && r.margen_ultima_curul !== undefined) {
-                detalles.push('<span>Margen de la última curul: ' + fmt(r.margen_ultima_curul) + ' votos</span>');
+                detalles.push(Number(r.margen_ultima_curul) === 0
+                    ? '<span>Última curul en el límite: sin margen de votos</span>'
+                    : '<span>Margen de la última curul: ' + fmt(r.margen_ultima_curul) + ' votos</span>');
             }
         }
 
@@ -581,9 +683,8 @@
         var p = t.participacion || {};
         var corp = t.tipo_eleccion === 'corporacion';
         var colores = {};
-        var ordenados = (t.curules || []).map(function (c) {
-            return c;
-        });
+        // Orden recibido del servidor: las listas por votos (el hemiciclo y la línea compacta lo respetan).
+        var ordenados = (t.curules || []).slice();
 
         ordenados.slice().sort(function (a, b) {
             return Number(a.lista_id) - Number(b.lista_id);
@@ -600,15 +701,16 @@
 
         if (corp) {
             if (t.curules && t.curules.length > 0 && t.curules_total) {
-                cuerpo += hemiciclo(ordenados.map(function (c) {
+                var items = ordenados.map(function (c) {
                     return { nombre: c.nombre, color: colores[String(c.lista_id)], curules: c.curules, sorteo: c.en_sorteo };
-                }).sort(function (a, b) {
-                    return b.curules - a.curules;
-                }), t.curules_total, 'Curules provisionales de ' + (t.cargo ? t.cargo.nombre : ''))
-                    + '<ul class="mt-1 flex flex-wrap gap-x-3 text-sm text-gray-200">' + ordenados.map(function (c) {
-                        return '<li class="flex items-center gap-1"><span class="inline-block h-3 w-3 rounded-full" style="background-color: ' + colores[String(c.lista_id)] + '"></span>'
-                            + escapar(c.nombre) + ' ' + c.curules + (c.en_sorteo > 0 ? ' (+' + c.en_sorteo + ')' : '') + '</li>';
-                    }).join('') + '</ul>';
+                });
+
+                cuerpo += hemiciclo(items, t.curules_total, 'Curules provisionales de ' + (t.cargo ? t.cargo.nombre : ''))
+                    + '<p class="mt-1 flex flex-wrap items-center gap-x-3 text-base font-semibold text-gray-100" data-linea-curules>'
+                    + items.map(function (it) {
+                        return '<span class="flex items-center gap-1" title="' + escapar(it.nombre) + '"><span class="inline-block h-3 w-3 rounded-full" style="background-color: ' + it.color + '"></span>'
+                            + escapar(abreviar(it.nombre) + ' ' + it.curules + (it.sorteo > 0 ? ' (+' + it.sorteo + ')' : '')) + '</span>';
+                    }).join('<span class="text-gray-400" aria-hidden="true">·</span>') + '</p>';
             } else if (t.reparto_motivo) {
                 cuerpo += '<p class="mt-2 text-sm text-gray-300">' + escapar(t.reparto_motivo) + '</p>';
             }
@@ -616,11 +718,16 @@
             cuerpo += '<p class="mt-2 text-lg text-gray-200">Ventaja del primero: ' + fmt(t.diferencia_votos) + ' votos</p>';
         }
 
+        var ambito = t.ambito && t.ambito.etiqueta
+            ? '<p class="text-base font-medium text-gray-200" data-ambito-tarjeta>' + (t.ambito.propio === false ? 'Votos de ' : '') + escapar(t.ambito.etiqueta) + '</p>'
+            : '';
+
         return '<article class="rounded-xl border-2 border-gray-600 bg-gray-900 p-5 text-white" data-cargo-sala="' + escapar(t.cargo ? t.cargo.id : '') + '">'
-            + '<header class="mb-3"><h2 class="text-2xl font-bold">' + escapar(t.cargo ? t.cargo.nombre : '') + '</h2>'
+            + '<header class="mb-3"><h2 class="text-2xl font-bold">' + escapar(t.cargo ? t.cargo.nombre : '') + '</h2>' + ambito
             + '<p class="text-base text-gray-300">Mesas informadas ' + pct(av.porcentaje_reportadas) + ' (' + fmt(av.mesas_reportadas) + ' de ' + fmt(av.mesas_total) + ')'
             + ' · Participación ' + (p.porcentaje === null || p.porcentaje === undefined ? '—' : pct(p.porcentaje, 2)) + '</p>'
-            + (t.alerta === 'blanco' ? '<p class="mt-1 rounded bg-red-700 px-2 py-1 text-base font-semibold">Voto en blanco mayoritario</p>' : '')
+            + (t.alerta === 'blanco' ? '<p class="mt-1 rounded bg-red-700 px-2 py-1 text-base font-semibold" role="alert">Voto en blanco mayoritario</p>' : '')
+            + (t.sorteo_pendiente ? '<p class="mt-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-base font-semibold text-amber-900" role="alert">Sorteo pendiente por un empate</p>' : '')
             + '</header>' + cuerpo + '</article>';
     }
 
@@ -637,6 +744,9 @@
         corporacionHtml: corporacionHtml,
         tableroHtml: tableroHtml,
         hemiciclo: hemiciclo,
+        posicionesHemiciclo: posicionesHemiciclo,
+        abreviar: abreviar,
+        lineaCurules: lineaCurules,
         trazaHtml: trazaHtml,
         tarjetaSalaHtml: tarjetaSalaHtml
     };

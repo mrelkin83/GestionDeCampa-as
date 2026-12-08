@@ -61,11 +61,15 @@
             nombre.textContent = datos.scope_nombre || '';
         }
 
+        var noAplican = (datos.no_aplican || []).length > 0
+            ? '<p class="col-span-full text-base text-gray-400" data-no-aplican>No aplica en este territorio: ' + Vista.escapar(datos.no_aplican.join(', ')) + '.</p>'
+            : '';
+
         tarjetas.innerHTML = cargos.length === 0
-            ? '<p class="col-span-full py-16 text-center text-2xl text-gray-300">Ningún cargo de la elección aplica a este territorio todavía.</p>'
+            ? '<p class="col-span-full py-16 text-center text-2xl text-gray-300">Ningún cargo de la elección aplica a este territorio todavía.</p>' + noAplican
             : cargos.map(function (t) {
                 return Vista.tarjetaSalaHtml(t);
-            }).join('');
+            }).join('') + noAplican;
         aplicarRotacion();
 
         if (ultima) {

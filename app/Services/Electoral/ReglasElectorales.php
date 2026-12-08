@@ -156,6 +156,38 @@ final class ReglasElectorales
         return $this->reglas[$clave]['estado'];
     }
 
+    /**
+     * Descripcion corta en lenguaje claro (para personas no tecnicas) de una regla, segun su valor vigente.
+     * No sustituye al fundamento juridico ni entra en la traza ni en los hashes de auditoria: solo se muestra.
+     */
+    public function descripcionPublica(string $clave): string
+    {
+        $v = $this->valor($clave);
+
+        return match ($clave) {
+            'umbral_general' => $v['comparacion'] === '>='
+                ? "Umbral: se da por alcanzado con igual o más votos que el umbral ({$v['pct']} % del cociente; criterio de la Registraduría, aunque la Constitución dice «superen»)."
+                : "Umbral: una lista solo lo alcanza si supera el umbral ({$v['pct']} % del cociente), como dice la Constitución.",
+            'umbral_dos_curules' => $v['comparacion'] === '>'
+                ? "Umbral con 2 curules: la lista debe superar el {$v['pct']} % del cociente (se aplica el texto literal de la Constitución, art. 263; falta concepto jurídico)."
+                : "Umbral con 2 curules: basta con alcanzar el {$v['pct']} % del cociente (falta concepto jurídico).",
+            'curul_segundo_base' => $v === 'restantes'
+                ? 'Curul del segundo (art. 112): solo si se activa la simulación; el cociente se calcula sobre las curules restantes.'
+                : 'Curul del segundo (art. 112): solo si se activa la simulación; el cociente se calcula sobre el total de curules.',
+            'bogota' => "Bogotá (art. 323): gana en primera vuelta quien tenga al menos {$v['pct_minimo']} % de los votos válidos y {$v['ventaja_puntos']} puntos de ventaja sobre el segundo; si no, hay segunda vuelta. Las comparaciones exactas están por confirmar.",
+            'votos_validos' => 'Votos válidos: votos de listas más voto en blanco; nulos y no marcados no cuentan.',
+            'dos_curules' => 'Con 2 curules se usa cociente electoral y mayores residuos.',
+            'ninguna_supera_umbral' => 'Si ninguna lista supera el umbral, se reparte entre todas.',
+            'cifra_repartidora' => "Con más de 2 curules se usa la cifra repartidora (D'Hondt).",
+            'doble_marca_misma_lista' => 'Doble marca en una misma lista: el voto cuenta para el partido, no para un candidato.',
+            'orden_electos' => 'Electos: por votos del candidato (preferente) o por orden de inscripción (lista cerrada).',
+            'empates' => 'Los empates se resuelven por sorteo; el tablero solo lo reporta.',
+            'blanco_repeticion' => 'Si el voto en blanco supera la mitad de los votos válidos, se repite la elección.',
+            'precision' => 'Los cálculos son exactos; el redondeo es solo para mostrar.',
+            default => $this->reglas[$clave]['fundamento'],
+        };
+    }
+
     /** @return array<string, array{valor: mixed, estado: string, fundamento: string}> */
     public function todas(): array
     {

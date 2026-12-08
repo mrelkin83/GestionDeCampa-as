@@ -55,7 +55,9 @@ Campos nuevos:
 - `participacion`: `habilitados`, `sufragantes`, `porcentaje`, `habilitados_mesas_validadas`, `porcentaje_sobre_informadas`.
 - `avance`: `mesas_total`, `mesas_reportadas`, `mesas_validadas`, `porcentaje_reportadas`, `porcentaje_validadas`.
 - `provisional`: `{provisional: true, pct_mesas_informadas, nota: "Preconteo: resultado provisional, no oficial"}`.
-- `supuestos`: reglas del motor con estado distinto de `confirmada` (clave, estado, resumen corto).
+- `supuestos`: SOLO las reglas no confirmadas que intervinieron en este calculo (umbral que corresponde a las curules a repartir; la del
+  segundo solo con la simulacion activa; la de Bogota solo en su alcaldia; vacio si no hay reparto). Cada una trae `clave`, `estado`,
+  `resumen` (fundamento recortado) y `descripcion` (lenguaje claro, `ReglasElectorales::descripcionPublica`).
 - Uninominal: `resultado` (salida de `ResultadoUninominal`; sin traza salvo `detalle=1`) y `es_bogota` (alcaldia del municipio DANE 11001).
 - Corporacion: `listas[]` (`id`, `numero`, `nombre`, `tipo`, `es_coalicion`, `votos_logo`, `votos_candidatos`, `votos`, `pct`, `candidatos[]`),
   `reparto` (salida de `RepartoCurules`; sin `traza` ni `auditoria` salvo `detalle=1`; con `version_reglas`), `reparto_motivo`,
@@ -81,6 +83,9 @@ listas del cargo...". `segundo_acepta=1` (art. 112) solo se aplica a concejo y a
 - `/dia-d/sala` (permiso `diad.tablero.view`): pantalla completa de alto contraste; una tarjeta por cargo del territorio (avance, participacion,
   top 3 y, en corporaciones, curules por partido con mini hemiciclo). Datos de todos los cargos en una sola respuesta
   (`GET /dia-d/sala/datos?eleccion=&scope_type=&scope_id=`, sondeo cada 8 s), reloj, hora de la ultima actualizacion y modo rotacion.
+  Cada cargo se muestra en SU circunscripcion: si el territorio elegido la contiene o es igual (departamento > concejo del municipio, JAL de la
+  comuna) la tarjeta trae los datos de la circunscripcion con su reparto y `ambito` (`etiqueta`, `propio: true`); si es mas pequeno (puesto, mesa,
+  municipio para la asamblea) trae los votos de ese ambito sin reparto (`propio: false`); si no se solapan, el cargo va en `no_aplican`.
 
 ## Configuracion y carga
 

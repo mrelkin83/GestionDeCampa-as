@@ -287,5 +287,29 @@
         });
     }
 
+    /** Cierra el flujo y los temporizadores: al salir de la página no debe quedar un EventSource abierto. */
+    function desconectar() {
+        generacion += 1;
+
+        if (fuente) {
+            fuente.close();
+            fuente = null;
+        }
+
+        if (temporizador !== null) {
+            clearTimeout(temporizador);
+            temporizador = null;
+        }
+    }
+
+    window.addEventListener('pagehide', desconectar);
+    window.addEventListener('beforeunload', desconectar);
+    // Al volver desde la caché de páginas (atrás/adelante) el flujo estaba cerrado: se reabre.
+    window.addEventListener('pageshow', function (evento) {
+        if (evento.persisted) {
+            conectar();
+        }
+    });
+
     conectar();
 })();

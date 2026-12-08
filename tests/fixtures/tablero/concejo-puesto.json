@@ -290,22 +290,6 @@
     "reparto": null,
     "reparto_motivo": "El reparto se calcula sobre la circunscripcion completa del cargo.",
     "segundo_acepta": false,
-    "supuestos": [
-        {
-            "clave": "umbral_general",
-            "estado": "operativa",
-            "resumen": "Mas de 2 curules: 50 % del cociente. CUE (Circular Unica Electoral, seccion umbral, ~p. 248): \"las listas que obtengan o superen ... el umbral\" => >=. La Con..."
-        },
-        {
-            "clave": "umbral_dos_curules",
-            "estado": "literal_pendiente_juridica",
-            "resumen": "Dos curules: 30 % del cociente. Constitucion art. 263 inc. 3: \"entre las listas que superen en votos el 30% de dicho cuociente\"; la CUE lo transcribe igual. ..."
-        },
-        {
-            "clave": "curul_segundo_base",
-            "estado": "supuesto",
-            "resumen": "Curul del segundo (Constitucion art. 112; Ley 1909\/2018 art. 25): se reparten N-1. Base del cociente y del umbral: \"restantes\" (N-1, por defecto) o \"total\" (..."
-        }
-    ],
+    "supuestos": [],
     "segundo_permitido": true
 }

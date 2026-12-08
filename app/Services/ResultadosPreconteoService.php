@@ -38,11 +38,6 @@ final class ResultadosPreconteoService
 
     private const NOTA_PROVISIONAL = 'Preconteo: resultado provisional, no oficial';
 
-    /** Reglas del reparto cuyo estado se informa como supuesto si no estan confirmadas. */
-    private const REGLAS_CORPORACION = ['umbral_general', 'umbral_dos_curules', 'curul_segundo_base', 'doble_marca_misma_lista'];
-
-    private const REGLAS_UNINOMINAL = ['bogota'];
-
     public function __construct(
         private readonly AgregadosService $agregados = new AgregadosService(),
     ) {
@@ -67,34 +62,54 @@ final class ResultadosPreconteoService
     }
 
     /**
-     * Resumen de TODOS los cargos de una eleccion para un territorio (sala de situacion). Los cargos que
-     * no aplican al territorio (sin mesas en el) se omiten.
+     * Resumen de TODOS los cargos de una eleccion para un territorio (sala de situacion). Cada cargo se evalua
+     * en su propia circunscripcion:
+     *  - el territorio elegido la contiene o es igual: la tarjeta muestra los datos de la circunscripcion del
+     *    cargo (con su reparto de curules) e indica su ambito;
+     *  - el territorio elegido es mas pequeno (un puesto, una mesa, un municipio para la asamblea): se muestran
+     *    los votos de ese ambito, sin reparto;
+     *  - no se solapan (otro municipio): el cargo no aplica y se informa en `no_aplican`.
+     * Los cargos sin territorio propio (nacionales) se muestran con el territorio elegido.
      *
      * @return array<string, mixed>
      */
     public function sala(int $eleccionId, string $ambito, int $ambitoId): array
     {
         return CacheCorta::recordar(
-            "sala:v1:{$eleccionId}:{$ambito}:{$ambitoId}",
+            "sala:v2:{$eleccionId}:{$ambito}:{$ambitoId}",
             self::TTL_CACHE + 1,
             function () use ($eleccionId, $ambito, $ambitoId): array {
                 $cargos = Database::connection()->select(
-                    'SELECT `id` FROM `election_positions` WHERE `election_id` = ? ORDER BY `nivel`, `nombre`',
+                    'SELECT `id`, `nombre`, `departamento_id`, `municipio_id`, `zona_electoral_id` FROM `election_positions`'
+                    . ' WHERE `election_id` = ? ORDER BY `nivel`, `nombre`',
                     [$eleccionId]
                 );
+                $territorio = new TerritorioTableroService();
+                $cadenaElegido = $territorio->cadena($ambito, $ambitoId);
                 $tarjetas = [];
-                $nombre = null;
+                $noAplican = [];
 
                 foreach ($cargos as $fila) {
-                    $s = $this->construir((int) $fila['id'], $ambito, $ambitoId, false, false);
+                    $circ = self::circunscripcion($fila);
+                    $relacion = self::relacionTerritorial($ambito, $ambitoId, $cadenaElegido, $circ, $territorio);
+
+                    if ($relacion === 'ajeno') {
+                        $noAplican[] = (string) $fila['nombre'];
+
+                        continue;
+                    }
+
+                    [$ambitoCargo, $ambitoCargoId] = $relacion === 'contiene' && $circ !== null ? $circ : [$ambito, $ambitoId];
+                    $s = $this->construir((int) $fila['id'], $ambitoCargo, $ambitoCargoId, false, false);
 
                     if ($s === null || $s['total_mesas'] === 0) {
                         continue;
                     }
 
-                    $nombre ??= $s['scope_nombre'];
-                    $tarjetas[] = $this->resumenSala($s);
+                    $tarjetas[] = $this->resumenSala($s, $relacion === 'contiene');
                 }
+
+                $nombre = $this->agregados->infoAmbito($ambito, $ambitoId)['nombre'] ?? null;
 
                 return [
                     'eleccion_id' => $eleccionId,
@@ -102,11 +117,39 @@ final class ResultadosPreconteoService
                     'scope_id' => $ambitoId,
                     'scope_nombre' => $nombre,
                     'cargos' => $tarjetas,
+                    'no_aplican' => $noAplican,
                     'provisional' => ['provisional' => true, 'nota' => self::NOTA_PROVISIONAL],
                     'actualizado' => Dates::iso(Dates::now()),
                 ];
             }
         );
+    }
+
+    /**
+     * Relacion entre el territorio elegido y la circunscripcion de un cargo: 'contiene' (el elegido es la
+     * circunscripcion o la contiene), 'dentro' (el elegido es mas pequeno), 'ajeno' (no se solapan) o 'libre'
+     * (el cargo no tiene circunscripcion).
+     *
+     * @param array<string, int|null> $cadenaElegido ancestros del territorio elegido (TerritorioTableroService::cadena)
+     * @param array{0: string, 1: int}|null $circ
+     */
+    public static function relacionTerritorial(string $ambito, int $ambitoId, array $cadenaElegido, ?array $circ, TerritorioTableroService $territorio): string
+    {
+        if ($circ === null) {
+            return 'libre';
+        }
+
+        $cadenaCirc = $territorio->cadena($circ[0], $circ[1]);
+
+        if (($cadenaCirc[strtolower($ambito)] ?? null) === $ambitoId) {
+            return 'contiene';
+        }
+
+        if (($cadenaElegido[strtolower($circ[0])] ?? null) === $circ[1]) {
+            return 'dentro';
+        }
+
+        return 'ajeno';
     }
 
     /**
@@ -271,7 +314,7 @@ final class ResultadosPreconteoService
 
         $salida['resultado'] = $resultado;
         $salida['es_bogota'] = $esBogota;
-        $salida['supuestos'] = $this->supuestos(self::REGLAS_UNINOMINAL);
+        $salida['supuestos'] = $esBogota && $resultado !== null ? $this->supuestos(['bogota']) : [];
     }
 
     /**
@@ -292,7 +335,7 @@ final class ResultadosPreconteoService
         $salida['reparto'] = null;
         $salida['reparto_motivo'] = null;
         $salida['segundo_acepta'] = false;
-        $salida['supuestos'] = $this->supuestos(self::REGLAS_CORPORACION);
+        $salida['supuestos'] = [];
 
         // Para listas la lista de candidatos de `resultados` es redundante: se recorta (compatibilidad).
         if ($listasDb !== [] && count($salida['resultados']) > self::MAX_RESULTADOS_COMPAT) {
@@ -413,6 +456,12 @@ final class ResultadosPreconteoService
 
                 $salida['reparto'] = $reparto;
                 $salida['segundo_acepta'] = $segundo;
+                // Solo las reglas que intervinieron en ESTE calculo: el umbral que corresponde al numero de
+                // curules a repartir y, si se simula, la base del curul del segundo.
+                $salida['supuestos'] = $this->supuestos(array_merge(
+                    [(int) $reparto['curules_reparto'] === 2 ? 'umbral_dos_curules' : ((int) $reparto['curules_reparto'] > 2 ? 'umbral_general' : '')],
+                    $segundo ? ['curul_segundo_base'] : []
+                ));
             } catch (InvalidArgumentException $e) {
                 $motivo = 'No se pudo calcular el reparto: ' . $e->getMessage();
             }
@@ -453,10 +502,11 @@ final class ResultadosPreconteoService
     }
 
     /**
-     * Reglas no confirmadas (supuestos) con su resumen corto, para el aviso del tablero.
+     * Reglas no confirmadas (supuestos) que intervinieron en el calculo, con su descripcion en lenguaje claro
+     * (`descripcion`) y el resumen tecnico del fundamento (`resumen`).
      *
      * @param list<string> $claves
-     * @return list<array{clave: string, estado: string, resumen: string}>
+     * @return list<array{clave: string, estado: string, resumen: string, descripcion: string}>
      */
     private function supuestos(array $claves): array
     {
@@ -464,6 +514,10 @@ final class ResultadosPreconteoService
         $salida = [];
 
         foreach ($claves as $clave) {
+            if ($clave === '') {
+                continue;
+            }
+
             $estado = $reglas->estado($clave);
 
             if ($estado === 'confirmada') {
@@ -475,22 +529,56 @@ final class ResultadosPreconteoService
                 'clave' => $clave,
                 'estado' => $estado,
                 'resumen' => mb_strlen($texto) > 160 ? mb_substr($texto, 0, 157) . '...' : $texto,
+                'descripcion' => $reglas->descripcionPublica($clave),
             ];
         }
 
         return $salida;
     }
 
+    /** Nombre del ambito para la tarjeta: "Municipio de Arauca", "Comuna 1", "Puesto X"... */
+    private function etiquetaAmbito(string $ambito, int $id, string $nombre): string
+    {
+        switch ($ambito) {
+            case 'DEPARTAMENTO':
+                return 'Departamento de ' . $nombre;
+            case 'MUNICIPIO':
+                return 'Municipio de ' . $nombre;
+            case 'COMUNA':
+                $z = Database::connection()->selectOne('SELECT `tipo`, `nombre` FROM `zonas_electorales` WHERE `id` = ?', [$id]);
+
+                if ($z === null) {
+                    return $nombre;
+                }
+
+                $tipo = ucfirst((string) $z['tipo']);
+
+                return stripos((string) $z['nombre'], (string) $z['tipo']) === 0 ? (string) $z['nombre'] : $tipo . ' ' . $z['nombre'];
+            case 'PUESTO':
+                return 'Puesto ' . $nombre;
+            default:
+                return $nombre;
+        }
+    }
+
     /**
      * Tarjeta compacta de un cargo para la sala de situacion.
      *
      * @param array<string, mixed> $s instantanea completa
+     * @param bool $ambitoPropio true si la tarjeta muestra la circunscripcion del cargo (no el territorio elegido)
      * @return array<string, mixed>
      */
-    private function resumenSala(array $s): array
+    private function resumenSala(array $s, bool $ambitoPropio): array
     {
         $tarjeta = [
             'cargo' => $s['cargo'],
+            'ambito' => [
+                'scope' => $s['scope'],
+                'scope_id' => $s['scope_id'],
+                'nombre' => $s['scope_nombre'],
+                'etiqueta' => $this->etiquetaAmbito((string) $s['scope'], (int) $s['scope_id'], (string) $s['scope_nombre']),
+                'propio' => $ambitoPropio,
+            ],
             'tipo_eleccion' => $s['tipo_eleccion'],
             'avance' => $s['avance'],
             'participacion' => $s['participacion'],
@@ -501,6 +589,7 @@ final class ResultadosPreconteoService
             'reparto_motivo' => null,
             'metodo' => null,
             'alerta' => null,
+            'sorteo_pendiente' => false,
         ];
 
         if ($s['tipo_eleccion'] === 'uninominal') {
@@ -514,6 +603,7 @@ final class ResultadosPreconteoService
             $tarjeta['diferencia_votos'] = $r['diferencia_votos'] ?? null;
             $tarjeta['segunda_vuelta'] = (bool) ($r['segunda_vuelta'] ?? false);
             $tarjeta['alerta'] = ($r['repeticion_blanco'] ?? false) ? 'blanco' : null;
+            $tarjeta['sorteo_pendiente'] = ($r['sorteos'] ?? []) !== [];
 
             return $tarjeta;
         }
@@ -527,6 +617,7 @@ final class ResultadosPreconteoService
         if ($s['reparto'] !== null) {
             $tarjeta['metodo'] = $s['reparto']['metodo'];
             $tarjeta['alerta'] = $s['reparto']['repeticion_blanco'] ? 'blanco' : null;
+            $tarjeta['sorteo_pendiente'] = ($s['reparto']['sorteos'] ?? []) !== [];
 
             foreach ($s['reparto']['listas'] as $l) {
                 if ($l['curules_firmes'] > 0 || $l['curules_en_sorteo'] > 0) {
