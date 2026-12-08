@@ -21,6 +21,9 @@ use PDOException;
  */
 final class PreciosIaService
 {
+    public const FACTOR_CACHE_CREACION = 1.25;
+    public const FACTOR_CACHE_LECTURA = 0.10;
+
     /**
      * Precio de un modelo. $modelos son candidatos en orden de preferencia (p. ej. el
      * que respondio y el que se pidio); gana el primero que tenga precio.
@@ -58,13 +61,13 @@ final class PreciosIaService
      * @param list<string|null> $modelos
      * @return array{costo: float, desconocido: bool, precio_entrada: float|null, precio_salida: float|null, origen: string}
      */
-    public function costo(?int $proveedorId, array $modelos, int $tokensEntrada, int $tokensSalida): array
+    public function costo(?int $proveedorId, array $modelos, int $tokensEntrada, int $tokensSalida, int $tokensCacheCreacion = 0, int $tokensCacheLectura = 0): array
     {
         $precio = $this->precio($proveedorId, $modelos);
 
         if ($precio !== null) {
             return [
-                'costo' => self::calcular($tokensEntrada, $tokensSalida, $precio['entrada'], $precio['salida']),
+                'costo' => self::calcular($tokensEntrada, $tokensSalida, $precio['entrada'], $precio['salida'], $tokensCacheCreacion, $tokensCacheLectura),
                 'desconocido' => false,
                 'precio_entrada' => $precio['entrada'],
                 'precio_salida' => $precio['salida'],
@@ -75,7 +78,7 @@ final class PreciosIaService
         $techo = $this->conservador();
 
         return [
-            'costo' => self::calcular($tokensEntrada, $tokensSalida, $techo['entrada'], $techo['salida']),
+            'costo' => self::calcular($tokensEntrada, $tokensSalida, $techo['entrada'], $techo['salida'], $tokensCacheCreacion, $tokensCacheLectura),
             'desconocido' => true,
             'precio_entrada' => null,
             'precio_salida' => null,
@@ -83,9 +86,19 @@ final class PreciosIaService
         ];
     }
 
-    public static function calcular(int $tokensEntrada, int $tokensSalida, float $precioEntrada, float $precioSalida): float
+    /**
+     * Costo en USD. Los tokens de cache se cobran aparte (la entrada normal NO los incluye):
+     * creacion de cache = 1,25 x el precio de entrada; lectura de cache = 0,10 x.
+     */
+    public static function calcular(int $tokensEntrada, int $tokensSalida, float $precioEntrada, float $precioSalida, int $tokensCacheCreacion = 0, int $tokensCacheLectura = 0): float
     {
-        return round(($tokensEntrada / 1_000_000) * $precioEntrada + ($tokensSalida / 1_000_000) * $precioSalida, 5);
+        return round(
+            ($tokensEntrada / 1_000_000) * $precioEntrada
+            + ($tokensSalida / 1_000_000) * $precioSalida
+            + ($tokensCacheCreacion / 1_000_000) * $precioEntrada * self::FACTOR_CACHE_CREACION
+            + ($tokensCacheLectura / 1_000_000) * $precioEntrada * self::FACTOR_CACHE_LECTURA,
+            5
+        );
     }
 
     /** @return array{entrada: float, salida: float} */

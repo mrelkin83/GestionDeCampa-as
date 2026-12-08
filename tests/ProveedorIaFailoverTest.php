@@ -51,6 +51,7 @@ use App\Services\E14\FakeLectorE14;
 use App\Services\E14\LectorE14Exception;
 use App\Services\E14\LecturaActaService;
 use App\Services\E14\LecturaE14;
+use App\Services\E14\ReplayLectorE14;
 use App\Services\PreciosIaService;
 use App\Services\ProveedorIaException;
 use App\Services\ProveedorIaService;
@@ -471,6 +472,47 @@ $lectorReal = static fn (int $proveedorId, string $modelo): ClaudeLectorE14 => n
 ], null, $GLOBALS['servicioIa']);
 $lecOpus = $lectorReal($P1, 'claude-opus-5-5')->leer(imagenPng(), 'image/png', ['candidatos' => []]);
 comprobar('ClaudeLectorE14: costo con el precio del modelo (1000 x 5/M + 500 x 25/M = 0.0175) y no desconocido', abs($lecOpus->costoUsd - 0.0175) < 0.000001 && $lecOpus->costoDesconocido === false, (string) $lecOpus->costoUsd);
+// Tokens de cache: creacion 1,25 x y lectura 0,10 x el precio de entrada (opus 5/25 por Mtok).
+comprobar('calcular: sin cache el resultado no cambia (compatibilidad)', abs(PreciosIaService::calcular(1000, 500, 5.0, 25.0) - 0.0175) < 0.000001);
+comprobar('calcular: cache creacion 1,25 x + lectura 0,10 x la entrada', abs(PreciosIaService::calcular(0, 0, 5.0, 25.0, 1_000_000, 1_000_000) - (6.25 + 0.5)) < 0.000001);
+$rCache = $precios->costo($P1, ['claude-opus-5-5'], 1000, 500, 2000, 10000);
+comprobar('costo() con cache suma 2000 x 1,25 x 5/M + 10000 x 0,1 x 5/M al costo base', abs($rCache['costo'] - (0.0175 + 0.0125 + 0.005)) < 0.000001, (string) $rCache['costo']);
+$mockCache = new class () implements Psr\Http\Client\ClientInterface {
+    public function sendRequest(Psr\Http\Message\RequestInterface $request): Psr\Http\Message\ResponseInterface
+    {
+        return new GuzzleHttp\Psr7\Response(200, ['Content-Type' => 'application/json'], (string) json_encode([
+            'id' => 'msg_2', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-opus-5-5', 'stop_reason' => 'end_turn', 'stop_sequence' => null,
+            'content' => [['type' => 'text', 'text' => json_encode(['resultados' => []])]],
+            'usage' => ['input_tokens' => 1000, 'output_tokens' => 500, 'cache_creation_input_tokens' => 2000, 'cache_read_input_tokens' => 10000],
+        ]));
+    }
+};
+$lecCache = (new ClaudeLectorE14([
+    'transporter' => $mockCache, 'api_key' => 'sk-ant-falsa', 'base_url' => null, 'proveedor_id' => $P1,
+    'modelo_e14' => 'claude-opus-5-5', 'e14_fallback' => false, 'e14_mosaico' => false,
+], null, $servicioIa))->leer(imagenPng(), 'image/png', ['candidatos' => []]);
+comprobar('ClaudeLectorE14 expone los 4 conteos de tokens y cobra la cache', $lecCache->tokensEntrada === 1000 && $lecCache->tokensSalida === 500
+    && $lecCache->tokensCacheCreacion === 2000 && $lecCache->tokensCacheLectura === 10000 && abs($lecCache->costoUsd - 0.035) < 0.000001, (string) $lecCache->costoUsd);
+comprobar('conOrigen conserva los tokens de cache', $lecCache->conOrigen(['proveedor' => 'x'])->tokensCacheLectura === 10000);
+// ReplayLectorE14: devuelve la lectura real guardada; sin lectura no inventa nada.
+$dirReplay = sys_get_temp_dir() . '/replay-e14-' . getmypid();
+@mkdir($dirReplay . '/GOB/001', 0775, true);
+file_put_contents($dirReplay . '/GOB/001/a.pdf.lectura.json', json_encode([
+    'estado' => 'ok', 'tokens' => ['entrada' => 10, 'salida' => 5, 'cache_creacion' => 7, 'cache_lectura' => 9], 'costo_usd' => 0.02, 'duracion_ms' => 5,
+    'resultado' => ['resultados' => [['candidate_id' => 1, 'votos' => 11, 'legible' => true], ['candidate_id' => 2, 'votos' => 22, 'legible' => true], ['candidate_id' => 3, 'votos' => 33, 'legible' => true]]],
+]));
+file_put_contents($dirReplay . '/GOB/001/b.pdf.lectura.json', json_encode(['estado' => 'error', 'error' => 'PDF ilegible']));
+$replay = new ReplayLectorE14($dirReplay, static fn (string $img): ?string => ['A' => 'GOB/001/a.pdf', 'B' => 'GOB/001/b.pdf'][$img] ?? null);
+$lecR = $replay->leer('A', 'image/png', ['candidatos' => [['candidate_id' => 901], ['candidate_id' => 902]]]);
+comprobar('Replay: devuelve la lectura guardada con sus 4 conteos de tokens', $lecR->tokensCacheCreacion === 7 && $lecR->tokensCacheLectura === 9 && $lecR->tokensEntrada === 10 && abs($lecR->costoUsd - 0.02) < 0.00001);
+comprobar('Replay: reasigna candidate_id por posicion y descarta los que sobran', array_column((array) $lecR->resultado['resultados'], 'candidate_id') === [901, 902] && array_column((array) $lecR->resultado['resultados'], 'votos') === [11, 22]);
+comprobar('Replay: sin lectura guardada o con estado error lanza (no se inventa)', falla(static fn () => $GLOBALS['replay']->leer('B', 'image/png', [])) !== null
+    && falla(static fn () => $GLOBALS['replay']->leer('Z', 'image/png', [])) !== null && count($replay->sinLectura) === 2 && count($replay->conLectura) === 1);
+array_map('unlink', glob($dirReplay . '/GOB/001/*') ?: []);
+@rmdir($dirReplay . '/GOB/001');
+@rmdir($dirReplay . '/GOB');
+@rmdir($dirReplay);
+
 $mock->modelo = 'modelo-sin-precio';
 $lecRaro = $lectorReal($P2, 'modelo-sin-precio')->leer(imagenPng(), 'image/png', ['candidatos' => []]);
 comprobar('ClaudeLectorE14: modelo sin precio -> costo desconocido con estimacion conservadora (0.0525)', $lecRaro->costoDesconocido === true && abs($lecRaro->costoUsd - 0.0525) < 0.000001, (string) $lecRaro->costoUsd);

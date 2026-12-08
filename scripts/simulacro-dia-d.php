@@ -9,7 +9,7 @@ declare(strict_types=1);
  *
  *   php scripts/simulacro-dia-d.php --preparar [--importar-mesas]
  *   php scripts/simulacro-dia-d.php --ejecutar [--modo=interno|http] [--url=...] [--concurrencia=20]
- *                                   [--mesas=N] [--semilla=S] [--sin-fotos] [--leer-ia-fake]
+ *                                   [--mesas=N] [--semilla=S] [--sin-fotos] [--leer-ia-fake] [--lecturas-ia=DIR]
  *   php scripts/simulacro-dia-d.php --informe
  *   php scripts/simulacro-dia-d.php --limpiar
  *
@@ -17,6 +17,10 @@ declare(strict_types=1);
  * limpiar). Porcentajes de fallas inyectadas: --pct-suma=5 --pct-sin-blanco=3
  * --pct-reenvio=10 --pct-correccion=2 --pct-no-asignada=1 (y
  * --pct-ia-discrepancia=3 con --leer-ia-fake).
+ *
+ * --lecturas-ia=DIR procesa la cola de IA con las lecturas REALES guardadas por
+ * scripts/leer-e14-lote.php en DIR (<ruta relativa del PDF>.lectura.json), sin red ni costo.
+ * Implica la lectura de IA. Una mesa sin lectura guardada queda "sin lectura IA" (no se inventa).
  *
  * Aborta con APP_ENV=production salvo --forzar-produccion. Termina con codigo
  * 1 si alguna verificacion del informe no cuadra.
@@ -60,9 +64,17 @@ function abortar(string $m, int $codigo = 1): never
 $o = getopt('', [
     'preparar', 'ejecutar', 'informe', 'limpiar', 'leer-ia-fake', 'sin-fotos', 'forzar-produccion', 'importar-mesas',
     'modo::', 'url::', 'concurrencia::', 'mesas::', 'semilla::',
-    'pct-suma::', 'pct-sin-blanco::', 'pct-reenvio::', 'pct-correccion::', 'pct-no-asignada::', 'pct-ia-discrepancia::',
+    'pct-suma::', 'pct-sin-blanco::', 'pct-reenvio::', 'pct-correccion::', 'pct-no-asignada::', 'pct-ia-discrepancia::', 'lecturas-ia:',
 ]);
 $tiene = static fn (string $k): bool => array_key_exists($k, $o);
+$lecturasIa = isset($o['lecturas-ia']) && is_string($o['lecturas-ia']) && $o['lecturas-ia'] !== '' ? rtrim($o['lecturas-ia'], '/\\') : null;
+
+if (array_key_exists('lecturas-ia', $o) && ($lecturasIa === null || !is_dir($lecturasIa))) {
+    abortar('--lecturas-ia debe ser un directorio existente con las lecturas de scripts/leer-e14-lote.php.');
+}
+
+// Las lecturas reales guardadas se procesan por la misma via que el lector fake.
+$leerIa = $tiene('leer-ia-fake') || $lecturasIa !== null;
 
 if (!$tiene('preparar') && !$tiene('ejecutar') && !$tiene('informe') && !$tiene('limpiar')) {
     decir('Uso: php scripts/simulacro-dia-d.php --preparar | --ejecutar | --informe | --limpiar  (ver cabecera del archivo)');
@@ -100,7 +112,7 @@ try {
 
     if ($tiene('ejecutar')) {
         decir("- Ejecutar: modo {$modo}" . ($modo === 'http' ? " ({$url}, concurrencia {$concurrencia})" : '') . ', mesas ' . ($o['mesas'] ?? 'todas')
-            . ', semilla ' . ($o['semilla'] ?? 1) . ($tiene('sin-fotos') ? ', sin fotos' : ', con fotos') . ($tiene('leer-ia-fake') ? ', lectura IA fake' : ''));
+            . ', semilla ' . ($o['semilla'] ?? 1) . ($tiene('sin-fotos') ? ', sin fotos' : ', con fotos') . ($lecturasIa !== null ? ', lecturas IA REALES de ' . $lecturasIa : ($tiene('leer-ia-fake') ? ', lectura IA fake' : '')));
     }
 
     if ($tiene('informe')) {
@@ -138,6 +150,7 @@ try {
             'pct_suma' => $pct('pct-suma', 5.0), 'pct_sin_blanco' => $pct('pct-sin-blanco', 3.0),
             'pct_reenvio' => $pct('pct-reenvio', 10.0), 'pct_correccion' => $pct('pct-correccion', 2.0),
             'pct_no_asignada' => $pct('pct-no-asignada', 1.0), 'pct_ia_discrepancia' => $pct('pct-ia-discrepancia', 3.0),
+            'lecturas_ia' => $lecturasIa,
         ]);
 
         $t = microtime(true);
@@ -151,7 +164,7 @@ try {
         $ia = null;
         $previoIa = null;
 
-        if ($tiene('leer-ia-fake')) {
+        if ($leerIa) {
             if ($ejecutor->hayWorkerIa()) {
                 abortar('Hay un worker de la cola ia en marcha: podria llamar a la API real con las lecturas del simulacro. Detengalo antes.');
             }

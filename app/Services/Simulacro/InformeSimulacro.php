@@ -224,7 +224,14 @@ final class InformeSimulacro
         if (isset($ejec['ia'])) {
             $ia = $ejec['ia'];
             $add('Cola ia vacia tras procesar', 0, $ia['pendientes_final']);
-            $add('Lecturas IA completadas = evidencias', $guardadas, $lecturas['completada'] ?? 0);
+            $replay = ($ia['lector'] ?? '') === 'replay';
+
+            // Con lecturas reales (replay) no hay una lectura por evidencia garantizada (las mesas sin
+            // lectura guardada quedan sin lectura IA) ni discrepancias inducidas: solo se informa.
+            if (!$replay) {
+                $add('Lecturas IA completadas = evidencias', $guardadas, $lecturas['completada'] ?? 0);
+            }
+
             $disc = 0;
 
             foreach (array_chunk($ids, 500) as $lote) {
@@ -234,7 +241,9 @@ final class InformeSimulacro
                 )['n'];
             }
 
-            $add('DISCREPANCIA_IA detectadas = discrepancias inducidas', (int) $ia['discrepancias_inducidas'], $disc);
+            if (!$replay) {
+                $add('DISCREPANCIA_IA detectadas = discrepancias inducidas', (int) $ia['discrepancias_inducidas'], $disc);
+            }
         }
 
         $ok = !in_array(false, array_column($v, 'ok'), true);
@@ -261,7 +270,12 @@ final class InformeSimulacro
             . "\n- Evidencias de esta corrida: {$inf['bd']['evidencias_esta_corrida']}\n";
 
         if ($inf['ia'] !== null) {
-            $o .= '- IA (lector fake): ' . json_encode($inf['ia']) . "\n";
+            if (($inf['ia']['lector'] ?? '') === 'replay') {
+                $o .= '- IA (lecturas reales guardadas): mesas con lectura IA real ' . $inf['ia']['mesas_con_lectura_ia_real']
+                    . ', mesas sin lectura IA ' . $inf['ia']['mesas_sin_lectura_ia'] . ' | ' . json_encode($inf['ia']) . "\n";
+            } else {
+                $o .= '- IA (lector fake): ' . json_encode($inf['ia']) . "\n";
+            }
         }
 
         $o .= "\n## Verificaciones (esperado vs obtenido)\n\n| Resultado | Verificacion | Esperado | Obtenido |\n|---|---|---|---|\n";

@@ -12,6 +12,7 @@ use App\Core\Request;
 use App\Core\Worker;
 use App\Services\E14\FakeLectorE14;
 use App\Services\E14\LecturaActaService;
+use App\Services\E14\ReplayLectorE14;
 use RuntimeException;
 use Throwable;
 
@@ -33,13 +34,16 @@ final class EjecutorSimulacro
     /** @var array<int, true> actas con discrepancia de IA inducida */
     private array $iaInducidas = [];
 
+    /** @var array<int, string> mesa_id => ruta relativa del PDF de divulgacion (para --lecturas-ia) */
+    private array $rutaPorMesa = [];
+
     /** @param array<string, mixed> $opciones */
     public function __construct(private readonly string $dirStorage, array $opciones)
     {
         $this->opciones = $opciones + [
             'semilla' => 1, 'sin_fotos' => false, 'mesas' => null,
             'pct_suma' => 5.0, 'pct_sin_blanco' => 3.0, 'pct_reenvio' => 10.0, 'pct_correccion' => 2.0,
-            'pct_no_asignada' => 1.0, 'pct_ia_discrepancia' => 3.0, 'base_datos' => null,
+            'pct_no_asignada' => 1.0, 'pct_ia_discrepancia' => 3.0, 'base_datos' => null, 'lecturas_ia' => null,
         ];
     }
 
@@ -169,10 +173,12 @@ final class EjecutorSimulacro
     /** @return array{b64: string, mime: string, bytes: int}|null */
     private function foto(string $datosE14, array $m, array &$fotos): ?array
     {
-        $ruta = sprintf(
-            '%s/GOB/%s/%s/%s/E14_GOB_X_40_%s_%s_%s_%s_X_XXX.pdf',
-            $datosE14, $m['reg'], $m['zona'], $m['puesto'], $m['reg'], '0' . $m['zona'], $m['puesto'], $m['mesa']
+        $relativa = sprintf(
+            'GOB/%s/%s/%s/E14_GOB_X_40_%s_%s_%s_%s_X_XXX.pdf',
+            $m['reg'], $m['zona'], $m['puesto'], $m['reg'], '0' . $m['zona'], $m['puesto'], $m['mesa']
         );
+        $this->rutaPorMesa[(int) $m['mesa_id']] = $relativa;
+        $ruta = $datosE14 . '/' . $relativa;
         $img = ActaPdfImagen::extraer($ruta);
 
         if ($img === null) {
@@ -532,7 +538,8 @@ final class EjecutorSimulacro
 
     /**
      * Procesa la cola 'ia' con FakeLectorE14: devuelve lo que digito el
-     * testigo (salvo las discrepancias inducidas). Sin red.
+     * testigo (salvo las discrepancias inducidas). Sin red. Con la opcion
+     * 'lecturas_ia' usa en su lugar ReplayLectorE14 (lecturas reales guardadas).
      *
      * @return array<string, mixed>
      */
@@ -542,7 +549,25 @@ final class EjecutorSimulacro
         $pct = (float) $this->opciones['pct_ia_discrepancia'];
         $inducidas = &$this->iaInducidas;
 
-        $lector = new FakeLectorE14(function (string $imagen, string $mime, array $ctx) use ($db, $pct, &$inducidas): array {
+        $replay = null;
+
+        if (is_string($this->opciones['lecturas_ia']) && $this->opciones['lecturas_ia'] !== '') {
+            // Lecturas REALES guardadas por scripts/leer-e14-lote.php: nada se inventa ni se paga.
+            // La foto que recibe el lector se asocia a su mesa por el hash de la evidencia guardada.
+            $rutaPorMesa = &$this->rutaPorMesa;
+            $replay = new ReplayLectorE14((string) $this->opciones['lecturas_ia'], static function (string $imagen) use ($db, &$rutaPorMesa): ?string {
+                $f = $db->selectOne(
+                    'SELECT r.`polling_table_id` AS mesa FROM `precount_evidence` e'
+                    . ' INNER JOIN `precount_records` r ON r.`id` = e.`precount_record_id`'
+                    . ' WHERE e.`hash_imagen` = ? ORDER BY e.`id` DESC LIMIT 1',
+                    [hash('sha256', $imagen)]
+                );
+
+                return $f === null ? null : ($rutaPorMesa[(int) $f['mesa']] ?? null);
+            });
+        }
+
+        $fake = new FakeLectorE14(function (string $imagen, string $mime, array $ctx) use ($db, $pct, &$inducidas): array {
             $fila = $db->selectOne(
                 'SELECT e.`precount_record_id` AS rid FROM `precount_evidence` e'
                 . ' INNER JOIN `precount_lecturas_ia` l ON l.`precount_evidence_id` = e.`id`'
@@ -579,9 +604,10 @@ final class EjecutorSimulacro
             ];
         });
 
+        $lector = $replay ?? $fake;
         $worker = new Worker(lecturaActas: new LecturaActaService($lector));
         $pendientes = Queue::pending('ia');
-        $log("Cola ia: {$pendientes} trabajos; se procesan con lector fake (sin red).");
+        $log("Cola ia: {$pendientes} trabajos; " . ($replay !== null ? 'se procesan con las lecturas IA REALES guardadas (sin red, sin costo).' : 'se procesan con lector fake (sin red).'));
         $t0 = microtime(true);
         $hechos = 0;
 
@@ -591,10 +617,18 @@ final class EjecutorSimulacro
 
         $dur = microtime(true) - $t0;
 
-        return [
+        $r = [
             'encolados' => $pendientes, 'procesados' => $hechos, 'pendientes_final' => Queue::pending('ia'),
             'segundos' => round($dur, 3), 'lecturas_por_s' => $dur > 0 ? round($hechos / $dur, 2) : 0.0,
             'lector_llamadas' => $lector->llamadas, 'discrepancias_inducidas' => count($this->iaInducidas),
         ];
+
+        if ($replay !== null) {
+            $r['lector'] = 'replay';
+            $r['mesas_con_lectura_ia_real'] = count(array_unique($replay->conLectura));
+            $r['mesas_sin_lectura_ia'] = count(array_unique($replay->sinLectura));
+        }
+
+        return $r;
     }
 }

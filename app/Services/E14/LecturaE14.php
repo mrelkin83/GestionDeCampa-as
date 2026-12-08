@@ -15,6 +15,9 @@ namespace App\Services\E14;
  * modelo (costoUsd es entonces una estimacion conservadora) y $origen dice que
  * proveedor y modelo la produjeron: ['proveedor_id', 'proveedor', 'modelo',
  * 'conmutada', 'intentos'] (lo pone la cadena de respaldo).
+ *
+ * $tokensCacheCreacion / $tokensCacheLectura: tokens de cache de prompt (no estan en
+ * $tokensEntrada); el costo los incluye (1,25 x y 0,10 x el precio de entrada).
  */
 final class LecturaE14
 {
@@ -32,7 +35,9 @@ final class LecturaE14
         public readonly ?string $modeloRespuesta = null,
         public readonly ?string $motivoRechazo = null,
         public readonly bool $costoDesconocido = false,
-        public readonly ?array $origen = null
+        public readonly ?array $origen = null,
+        public readonly int $tokensCacheCreacion = 0,
+        public readonly int $tokensCacheLectura = 0
     ) {
     }
 
@@ -41,18 +46,19 @@ final class LecturaE14
     {
         return new self(
             $this->resultado, $this->rechazada, $this->tokensEntrada, $this->tokensSalida, $this->costoUsd,
-            $this->duracionMs, $this->modeloRespuesta, $this->motivoRechazo, $this->costoDesconocido, $origen
+            $this->duracionMs, $this->modeloRespuesta, $this->motivoRechazo, $this->costoDesconocido, $origen,
+            $this->tokensCacheCreacion, $this->tokensCacheLectura
         );
     }
 
     /** @param array<string, mixed> $resultado */
-    public static function completada(array $resultado, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, ?string $modelo = null, bool $costoDesconocido = false): self
+    public static function completada(array $resultado, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, ?string $modelo = null, bool $costoDesconocido = false, int $tokensCacheCreacion = 0, int $tokensCacheLectura = 0): self
     {
-        return new self($resultado, false, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, $modelo, null, $costoDesconocido);
+        return new self($resultado, false, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, $modelo, null, $costoDesconocido, null, $tokensCacheCreacion, $tokensCacheLectura);
     }
 
-    public static function rechazada(?string $motivo = null, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, bool $costoDesconocido = false): self
+    public static function rechazada(?string $motivo = null, int $tokensEntrada = 0, int $tokensSalida = 0, float $costoUsd = 0.0, int $duracionMs = 0, bool $costoDesconocido = false, int $tokensCacheCreacion = 0, int $tokensCacheLectura = 0): self
     {
-        return new self(null, true, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, null, $motivo, $costoDesconocido);
+        return new self(null, true, $tokensEntrada, $tokensSalida, $costoUsd, $duracionMs, null, $motivo, $costoDesconocido, null, $tokensCacheCreacion, $tokensCacheLectura);
     }
 }

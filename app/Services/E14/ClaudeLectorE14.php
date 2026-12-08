@@ -136,16 +136,19 @@ final class ClaudeLectorE14 implements LectorE14
         $duracionMs = (int) round((hrtime(true) - $inicio) / 1_000_000);
         $entrada = (int) $mensaje->usage->inputTokens;
         $salida = (int) $mensaje->usage->outputTokens;
+        $cacheCreacion = (int) ($mensaje->usage->cacheCreationInputTokens ?? 0);
+        $cacheLectura = (int) ($mensaje->usage->cacheReadInputTokens ?? 0);
         $modeloPedido = (string) $this->opcion('modelo_e14', self::MODELO_DEFECTO);
-        ['costo' => $costo, 'desconocido' => $desconocido] = $this->costo($entrada, $salida, [(string) $mensaje->model, $modeloPedido]);
+        ['costo' => $costo, 'desconocido' => $desconocido] = $this->costo($entrada, $salida, [(string) $mensaje->model, $modeloPedido], $cacheCreacion, $cacheLectura);
         $parada = (string) $mensaje->stopReason;
 
         // Revisar la causa de parada ANTES de leer el contenido.
         if ($parada === 'refusal') {
-            return LecturaE14::rechazada('El modelo rechazo la solicitud (refusal).', $entrada, $salida, $costo, $duracionMs, $desconocido);
+            return LecturaE14::rechazada('El modelo rechazo la solicitud (refusal).', $entrada, $salida, $costo, $duracionMs, $desconocido, $cacheCreacion, $cacheLectura);
         }
 
-        $uso = ['tokens_entrada' => $entrada, 'tokens_salida' => $salida, 'costo_usd' => $costo, 'duracion_ms' => $duracionMs, 'costo_desconocido' => $desconocido];
+        $uso = ['tokens_entrada' => $entrada, 'tokens_salida' => $salida, 'costo_usd' => $costo, 'duracion_ms' => $duracionMs, 'costo_desconocido' => $desconocido,
+            'tokens_cache_creacion' => $cacheCreacion, 'tokens_cache_lectura' => $cacheLectura];
 
         // La llamada se cobro: el uso viaja en la excepcion para registrarlo.
         if ($parada === 'max_tokens') {
@@ -169,7 +172,7 @@ final class ClaudeLectorE14 implements LectorE14
             throw new LectorE14Exception('La respuesta no trae un JSON valido.', true, null, $uso, true);
         }
 
-        return LecturaE14::completada($resultado, $entrada, $salida, $costo, $duracionMs, (string) $mensaje->model, $desconocido);
+        return LecturaE14::completada($resultado, $entrada, $salida, $costo, $duracionMs, (string) $mensaje->model, $desconocido, $cacheCreacion, $cacheLectura);
     }
 
     /**
@@ -639,17 +642,17 @@ final class ClaudeLectorE14 implements LectorE14
      * @param list<string> $modelos el que respondio y el que se pidio
      * @return array{costo: float, desconocido: bool}
      */
-    private function costo(int $entrada, int $salida, array $modelos): array
+    private function costo(int $entrada, int $salida, array $modelos, int $cacheCreacion = 0, int $cacheLectura = 0): array
     {
         if (isset($this->config['precio_entrada_mtok'], $this->config['precio_salida_mtok'])) {
             return [
-                'costo' => PreciosIaService::calcular($entrada, $salida, (float) $this->config['precio_entrada_mtok'], (float) $this->config['precio_salida_mtok']),
+                'costo' => PreciosIaService::calcular($entrada, $salida, (float) $this->config['precio_entrada_mtok'], (float) $this->config['precio_salida_mtok'], $cacheCreacion, $cacheLectura),
                 'desconocido' => false,
             ];
         }
 
         $proveedorId = $this->opcion('proveedor_id', null);
-        $r = ($this->precios ??= new PreciosIaService())->costo(is_numeric($proveedorId) ? (int) $proveedorId : null, $modelos, $entrada, $salida);
+        $r = ($this->precios ??= new PreciosIaService())->costo(is_numeric($proveedorId) ? (int) $proveedorId : null, $modelos, $entrada, $salida, $cacheCreacion, $cacheLectura);
 
         return ['costo' => $r['costo'], 'desconocido' => $r['desconocido']];
     }

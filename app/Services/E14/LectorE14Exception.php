@@ -25,7 +25,7 @@ use Throwable;
 final class LectorE14Exception extends RuntimeException
 {
     /**
-     * @param array{tokens_entrada: int, tokens_salida: int, costo_usd: float, duracion_ms: int, costo_desconocido?: bool}|null $uso
+     * @param array{tokens_entrada: int, tokens_salida: int, costo_usd: float, duracion_ms: int, costo_desconocido?: bool, tokens_cache_creacion?: int, tokens_cache_lectura?: int}|null $uso
      */
     public function __construct(
         string $mensaje,
