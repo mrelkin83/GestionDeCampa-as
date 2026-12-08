@@ -399,7 +399,7 @@ final class ReporteService
         $hoja->setTitle('Reporte');
 
         $linea = 1;
-        $hoja->setCellValue('A' . $linea, (string) $reporte->getAttribute('nombre'));
+        $this->celdaTexto($hoja, 'A' . $linea, (string) $reporte->getAttribute('nombre'));
         $hoja->getStyle('A' . $linea)->getFont()->setBold(true)->setSize(14);
         $linea += 2;
 
@@ -409,13 +409,13 @@ final class ReporteService
         ++$linea;
 
         foreach ($datos['resumen'] as $indicador => $valor) {
-            $hoja->setCellValue('A' . $linea, (string) $indicador);
-            $hoja->setCellValue('B' . $linea, (string) $valor);
+            $this->celdaTexto($hoja, 'A' . $linea, (string) $indicador);
+            $this->celdaTexto($hoja, 'B' . $linea, (string) $valor);
             ++$linea;
         }
 
         ++$linea;
-        $hoja->setCellValue('A' . $linea, (string) ($datos['detalle_titulo'] ?? 'Detalle'));
+        $this->celdaTexto($hoja, 'A' . $linea, (string) ($datos['detalle_titulo'] ?? 'Detalle'));
         $hoja->getStyle('A' . $linea)->getFont()->setBold(true);
         ++$linea;
 
@@ -459,19 +459,19 @@ final class ReporteService
         // tildes y la ñ corruptas al abrir el CSV directamente.
         fwrite($puntero, "\xEF\xBB\xBF");
 
-        fputcsv($puntero, [(string) $reporte->getAttribute('nombre')]);
+        fputcsv($puntero, \App\Support\ExportSeguro::fila([(string) $reporte->getAttribute('nombre')]));
         fputcsv($puntero, []);
 
         foreach ($datos['resumen'] as $indicador => $valor) {
-            fputcsv($puntero, [(string) $indicador, (string) $valor]);
+            fputcsv($puntero, \App\Support\ExportSeguro::fila([(string) $indicador, (string) $valor]));
         }
 
         fputcsv($puntero, []);
-        fputcsv($puntero, [(string) ($datos['detalle_titulo'] ?? 'Detalle')]);
-        fputcsv($puntero, (array) ($datos['detalle_columnas'] ?? []));
+        fputcsv($puntero, \App\Support\ExportSeguro::fila([(string) ($datos['detalle_titulo'] ?? 'Detalle')]));
+        fputcsv($puntero, \App\Support\ExportSeguro::fila((array) ($datos['detalle_columnas'] ?? [])));
 
         foreach ((array) ($datos['detalle'] ?? []) as $fila) {
-            fputcsv($puntero, (array) $fila);
+            fputcsv($puntero, \App\Support\ExportSeguro::fila((array) $fila));
         }
 
         rewind($puntero);
@@ -503,6 +503,19 @@ final class ReporteService
         return $relativa . '/' . $nombre;
     }
 
+    /**
+     * Escribe texto en una celda SIEMPRE como cadena (nunca como formula) y con el
+     * prefijo que neutraliza = + - @ (inyeccion de formulas).
+     */
+    private function celdaTexto(object $hoja, string $celda, mixed $valor): void
+    {
+        $hoja->setCellValueExplicit(
+            $celda,
+            \App\Support\ExportSeguro::texto($valor),
+            \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING
+        );
+    }
+
     /** @param list<mixed> $valores */
     private function filaExcel(object $hoja, int $linea, array $valores, bool $negrita): void
     {
@@ -514,7 +527,16 @@ final class ReporteService
             }
 
             $celda = $columnas[$i] . $linea;
-            $hoja->setCellValue($celda, is_scalar($valor) ? (string) $valor : '');
+            // Siempre como texto explicito: una celda que empieza por '=' nunca se evalua como formula.
+            if (is_int($valor) || is_float($valor)) {
+                $hoja->setCellValue($celda, $valor);
+            } else {
+                $hoja->setCellValueExplicit(
+                    $celda,
+                    \App\Support\ExportSeguro::texto($valor),
+                    \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING
+                );
+            }
 
             if ($negrita) {
                 $hoja->getStyle($celda)->getFont()->setBold(true);

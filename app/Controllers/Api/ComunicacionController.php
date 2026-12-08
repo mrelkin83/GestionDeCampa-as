@@ -237,6 +237,8 @@ final class ComunicacionController extends Controller
 
     public function storeCampana(Request $request): Response
     {
+        $this->autorizar($request, 'comunicacion.create');
+
         // 'multiple' no se admite aunque el ENUM lo tenga: ni las
         // plantillas pueden ser multicanal ni el envio sabria por donde
         // salir, de modo que una campana asi quedaria "completada" sin un
@@ -426,6 +428,8 @@ final class ComunicacionController extends Controller
      */
     public function enviarCampana(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'comunicacion.send');
+
         $envio = CampanaComunicacion::find((int) $id);
 
         if ($envio === null) {
@@ -472,6 +476,8 @@ final class ComunicacionController extends Controller
 
     public function programarCampana(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'comunicacion.send');
+
         $envio = CampanaComunicacion::find((int) $id);
 
         if ($envio === null) {
@@ -500,6 +506,8 @@ final class ComunicacionController extends Controller
 
     public function cancelarCampana(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'comunicacion.send');
+
         $envio = CampanaComunicacion::find((int) $id);
 
         if ($envio === null) {
@@ -665,6 +673,8 @@ final class ComunicacionController extends Controller
 
     public function enviarMensajeIndividual(Request $request): Response
     {
+        $this->autorizar($request, 'comunicacion.send');
+
         $datos = $this->validate($request, [
             'campana_id' => 'required|integer|exists:campanas,id',
             'votante_id' => 'required|integer|exists:votantes,id',
@@ -734,6 +744,8 @@ final class ComunicacionController extends Controller
 
     public function reenviarMensaje(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'comunicacion.send');
+
         $mensaje = Mensaje::with('campanaComunicacion')->find((int) $id);
 
         if ($mensaje === null) {

@@ -319,7 +319,7 @@ comprobar('el coordinador (sin auditoria.view): 403 en la pantalla', $app->handl
 comprobar('el coordinador: 403 en los datos', $app->handle(Request::create('GET', '/auditoria/datos', [], [], $jsonWeb))->status() === 403);
 comprobar('el menu del coordinador no muestra Auditoria', !str_contains($app->handle(Request::create('GET', '/dashboard', [], [], $html))->content(), 'href="/auditoria"'));
 $entrar($testigo);
-comprobar('el testigo: 403', $app->handle(Request::create('GET', '/auditoria', [], [], $html))->status() === 403);
+comprobar('el testigo se redirige a /testigos', redirigeATestigos($app->handle(Request::create('GET', '/auditoria', [], [], $html))));
 
 // Datos para filtros y paginacion.
 for ($i = 1; $i <= 120; ++$i) {

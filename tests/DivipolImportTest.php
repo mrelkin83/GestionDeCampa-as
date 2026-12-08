@@ -445,7 +445,7 @@ $sinSesion = $app->handle(Request::create('GET', '/electoral/importar', [], [], 
 comprobar('sin sesion redirige a la entrada', $sinSesion->status() === 302 && ($sinSesion->headers()['Location'] ?? '') === '/login');
 
 $entrar($testigo);
-comprobar('un testigo no abre la pagina: 403', $app->handle(Request::create('GET', '/electoral/importar', [], [], $html))->status() === 403);
+comprobar('un testigo no abre la pagina: redirige a /testigos', redirigeATestigos($app->handle(Request::create('GET', '/electoral/importar', [], [], $html))));
 
 $entrar($coordinador);
 $menuCoord = $app->handle(Request::create('GET', '/perfil', [], [], $html));

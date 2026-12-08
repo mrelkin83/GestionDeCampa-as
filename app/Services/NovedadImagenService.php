@@ -162,7 +162,7 @@ final class NovedadImagenService
         }
 
         if (function_exists('imagecreatefromstring')) {
-            $imagen = @imagecreatefromstring($crudo);
+            $imagen = \App\Support\ImagenSegura::crear($crudo);
 
             if ($imagen !== false) {
                 $ancho = imagesx($imagen);

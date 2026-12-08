@@ -83,19 +83,15 @@ RedirectMatch 404 ^/(?!index\.php$).+\.php(/|$)
     # y en local molestaria). Sin 'preload' a proposito: es irreversible.
     Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" "expr=%{HTTPS} == 'on'"
 
-    # Content-Security-Policy en modo SOLO REPORTE.
-    # Motivo: views/pages/dashboard/dia-d.php emite un <script> en linea
-    # (window.preconteoVivo) y varias vistas usan atributos style="...".
-    # Con 'unsafe-inline' la politica no rompe nada y ya impide cargar
-    # recursos de terceros; aun asi se deja en Report-Only hasta verificar en
-    # la consola del navegador que no hay violaciones. Para ponerla en
-    # vigor: cambie el nombre de la cabecera a Content-Security-Policy.
-    # Endurecimiento posterior: mover el script en linea a un atributo
-    # data-* y quitar 'unsafe-inline' de script-src.
+    # Content-Security-Policy BLOQUEANTE.
+    # script-src 'self' (sin 'unsafe-inline'): las vistas no tienen <script> en
+    # linea ni atributos on*=; la configuracion del tablero viaja en data-*.
+    # style-src conserva 'unsafe-inline' porque Tailwind/las vistas usan
+    # style="width: N%" en las barras de progreso (no ejecuta codigo).
     # Si se activa el mapa de Google, anadir https://maps.googleapis.com y
     # https://maps.gstatic.com a script-src, img-src y connect-src.
     # EventSource (/api/preconteo/stream) es del mismo origen: lo cubre connect-src 'self'.
-    Header always set Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
 </IfModule>
 
 <IfModule mod_deflate.c>

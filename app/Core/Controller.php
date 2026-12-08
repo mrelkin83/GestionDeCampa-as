@@ -40,6 +40,30 @@ abstract class Controller
         return Response::error($message, 403);
     }
 
+    /**
+     * Defensa en profundidad: comprueba el permiso dentro del controlador
+     * aunque la ruta ya lo exija con middleware. super_admin pasa siempre;
+     * con varios permisos basta uno.
+     *
+     * @throws HttpException 403 si el usuario no lo tiene
+     */
+    protected function autorizar(Request $request, string ...$permisos): void
+    {
+        $user = $this->user($request);
+
+        if (method_exists($user, 'hasRole') && $user->hasRole('super_admin')) {
+            return;
+        }
+
+        foreach ($permisos as $permiso) {
+            if (method_exists($user, 'hasPermission') && $user->hasPermission($permiso)) {
+                return;
+            }
+        }
+
+        throw new HttpException('No tienes permiso para realizar esta accion.', 403);
+    }
+
     /** @param array{data: list<mixed>, meta: array<string, int>} $paginated */
     protected function paginated(array $paginated, ?string $message = null): Response
     {

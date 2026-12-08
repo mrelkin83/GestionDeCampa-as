@@ -116,7 +116,8 @@ final class ActaImagenService
 
         $info = @getimagesizefromstring($crudo);
 
-        if ($info === false) {
+        // Tope de megapixeles: una bomba de descompresion se rechaza aqui, antes de decodificar.
+        if ($info === false || !\App\Support\ImagenSegura::dimensionesAceptables($crudo)) {
             return null;
         }
 
@@ -130,7 +131,7 @@ final class ActaImagenService
             return null;
         }
 
-        $imagen = @imagecreatefromstring($crudo);
+        $imagen = \App\Support\ImagenSegura::crear($crudo);
 
         if ($imagen === false) {
             return null;

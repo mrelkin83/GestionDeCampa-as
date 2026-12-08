@@ -70,14 +70,14 @@ $activo = (bool) $testigo['is_active'];
 
         <?php if ($puedeGestionar): ?>
             <form method="post" action="/gestion/testigos/<?= $id ?>/clave" class="mt-4"
-                  onsubmit="return confirm('Se emitira un codigo nuevo y el anterior dejara de servir. Continuar?');">
+                  data-confirmar="Se emitira un codigo nuevo y el anterior dejara de servir. Continuar?">
                 <input type="hidden" name="_token" value="<?= $this->e($csrf) ?>">
                 <button type="submit" class="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50">Emitir codigo de acceso nuevo</button>
             </form>
 
             <?php if ($activo): ?>
                 <form method="post" action="/gestion/testigos/<?= $id ?>/baja" class="mt-3"
-                      onsubmit="return confirm('Se desactivan el testigo y todas sus asignaciones. Continuar?');">
+                      data-confirmar="Se desactivan el testigo y todas sus asignaciones. Continuar?">
                     <input type="hidden" name="_token" value="<?= $this->e($csrf) ?>">
                     <button type="submit" class="rounded-lg border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50">Dar de baja</button>
                 </form>
@@ -125,7 +125,7 @@ $activo = (bool) $testigo['is_active'];
                         <td class="px-3 py-2 text-right">
                             <?php if ($puedeGestionar): ?>
                                 <form method="post" action="/gestion/testigos/<?= $id ?>/asignaciones/<?= (int) $a['id'] ?>/quitar"
-                                      onsubmit="return confirm('Quitar esta asignacion?');">
+                                      data-confirmar="Quitar esta asignacion?">
                                     <input type="hidden" name="_token" value="<?= $this->e($csrf) ?>">
                                     <button type="submit" class="text-red-600 hover:text-red-700">Quitar</button>
                                 </form>

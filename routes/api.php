@@ -42,6 +42,7 @@ use App\Controllers\Api\WebhookController;
 use App\Core\Dates;
 use App\Core\Response;
 use App\Core\Router;
+use App\Services\SaludIaService;
 
 /** @var Router $router */
 $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $router): void {
@@ -51,6 +52,18 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         'message' => 'Plataforma Electoral Colombia - API',
         'version' => '2.0.0',
         'timestamp' => Dates::iso(Dates::now()),
+        // Fase D4: estado de la IA (solo estados y contadores, sin nombres ni errores).
+        'ia' => (static function (): array {
+            $r = (new SaludIaService())->resumen();
+
+            return [
+                'estado' => $r['estado'],
+                'primario' => $r['primario'],
+                'respaldos_disponibles' => $r['respaldos_disponibles'],
+                'cola_pendiente' => $r['cola_pendiente'],
+                'alerta' => $r['alerta'],
+            ];
+        })(),
     ]));
 
     /*
@@ -142,68 +155,102 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | usuario autenticado -incluido un testigo, el rol de menor
         | privilegio- podria crearse una campana propia y administrarla.
         */
-        $router->get('/campanas', [CampanaController::class, 'index']);
+        $router->get('/campanas', [CampanaController::class, 'index'])
+            ->middleware('permission:campana.view');
         $router->post('/campanas', [CampanaController::class, 'store'])->middleware('role:super_admin');
-        $router->get('/campanas/{id}', [CampanaController::class, 'show']);
-        $router->put('/campanas/{id}', [CampanaController::class, 'update']);
-        $router->get('/campanas/{id}/estadisticas', [CampanaController::class, 'estadisticas']);
+        $router->get('/campanas/{id}', [CampanaController::class, 'show'])
+            ->middleware('permission:campana.view');
+        $router->put('/campanas/{id}', [CampanaController::class, 'update'])
+            ->middleware('permission:campana.edit');
+        $router->get('/campanas/{id}/estadisticas', [CampanaController::class, 'estadisticas'])
+            ->middleware('permission:campana.view');
 
         /*
         |--------------------------------------------------------------
         | CRM - Votantes
         |--------------------------------------------------------------
         */
-        $router->get('/crm/votantes', [VotanteController::class, 'index']);
-        $router->post('/crm/votantes', [VotanteController::class, 'store']);
+        $router->get('/crm/votantes', [VotanteController::class, 'index'])
+            ->middleware('permission:crm.view');
+        $router->post('/crm/votantes', [VotanteController::class, 'store'])
+            ->middleware('permission:crm.create');
         // '/estadisticas' antes de '/{id}', por el orden de resolucion.
-        $router->get('/crm/votantes/estadisticas', [VotanteController::class, 'estadisticas']);
-        $router->get('/crm/votantes/{id}', [VotanteController::class, 'show']);
-        $router->put('/crm/votantes/{id}', [VotanteController::class, 'update']);
-        $router->post('/crm/votantes/{id}/contacto', [VotanteController::class, 'registrarContacto']);
-        $router->get('/crm/votantes/{id}/contactos', [VotanteController::class, 'listarContactos']);
+        $router->get('/crm/votantes/estadisticas', [VotanteController::class, 'estadisticas'])
+            ->middleware('permission:crm.view');
+        $router->get('/crm/votantes/{id}', [VotanteController::class, 'show'])
+            ->middleware('permission:crm.view');
+        $router->put('/crm/votantes/{id}', [VotanteController::class, 'update'])
+            ->middleware('permission:crm.edit');
+        $router->post('/crm/votantes/{id}/contacto', [VotanteController::class, 'registrarContacto'])
+            ->middleware('permission:crm.edit');
+        $router->get('/crm/votantes/{id}/contactos', [VotanteController::class, 'listarContactos'])
+            ->middleware('permission:crm.view');
 
         /*
         |--------------------------------------------------------------
         | CRM - Segmentos
         |--------------------------------------------------------------
         */
-        $router->get('/crm/segmentos', [SegmentoController::class, 'index']);
-        $router->post('/crm/segmentos', [SegmentoController::class, 'store']);
-        $router->get('/crm/segmentos/{id}', [SegmentoController::class, 'show']);
-        $router->get('/crm/segmentos/{id}/votantes', [SegmentoController::class, 'getVotantes']);
-        $router->put('/crm/segmentos/{id}', [SegmentoController::class, 'update']);
-        $router->delete('/crm/segmentos/{id}', [SegmentoController::class, 'destroy']);
-        $router->post('/crm/segmentos/{id}/agregar-votantes', [SegmentoController::class, 'agregarVotantes']);
-        $router->post('/crm/segmentos/{id}/remover-votantes', [SegmentoController::class, 'removerVotantes']);
-        $router->post('/crm/segmentos/{id}/recalcular', [SegmentoController::class, 'recalcular']);
+        $router->get('/crm/segmentos', [SegmentoController::class, 'index'])
+            ->middleware('permission:crm.view');
+        $router->post('/crm/segmentos', [SegmentoController::class, 'store'])
+            ->middleware('permission:crm.edit');
+        $router->get('/crm/segmentos/{id}', [SegmentoController::class, 'show'])
+            ->middleware('permission:crm.view');
+        $router->get('/crm/segmentos/{id}/votantes', [SegmentoController::class, 'getVotantes'])
+            ->middleware('permission:crm.view');
+        $router->put('/crm/segmentos/{id}', [SegmentoController::class, 'update'])
+            ->middleware('permission:crm.edit');
+        $router->delete('/crm/segmentos/{id}', [SegmentoController::class, 'destroy'])
+            ->middleware('permission:crm.edit');
+        $router->post('/crm/segmentos/{id}/agregar-votantes', [SegmentoController::class, 'agregarVotantes'])
+            ->middleware('permission:crm.edit');
+        $router->post('/crm/segmentos/{id}/remover-votantes', [SegmentoController::class, 'removerVotantes'])
+            ->middleware('permission:crm.edit');
+        $router->post('/crm/segmentos/{id}/recalcular', [SegmentoController::class, 'recalcular'])
+            ->middleware('permission:crm.edit');
 
         /*
         |--------------------------------------------------------------
         | Eventos
         |--------------------------------------------------------------
         */
-        $router->get('/eventos', [EventoController::class, 'index']);
-        $router->post('/eventos', [EventoController::class, 'store']);
+        $router->get('/eventos', [EventoController::class, 'index'])
+            ->middleware('permission:eventos.view');
+        $router->post('/eventos', [EventoController::class, 'store'])
+            ->middleware('permission:eventos.create');
         // '/checkin/{qrToken}' lleva tres segmentos, asi que no compite
         // con '/eventos/{id}'; se declara aqui para seguir el orden que
         // ya tenia la API.
-        $router->post('/eventos/checkin/{qrToken}', [EventoController::class, 'checkin']);
-        $router->get('/eventos/{id}', [EventoController::class, 'show']);
-        $router->put('/eventos/{id}', [EventoController::class, 'update']);
-        $router->post('/eventos/{id}/confirmar-asistencia', [EventoController::class, 'confirmarAsistencia']);
-        $router->get('/eventos/{id}/estadisticas', [EventoController::class, 'estadisticas']);
-        $router->get('/eventos/{id}/asistencias', [EventoController::class, 'asistencias']);
+        $router->post('/eventos/checkin/{qrToken}', [EventoController::class, 'checkin'])
+            ->middleware('permission:eventos.edit');
+        $router->get('/eventos/{id}', [EventoController::class, 'show'])
+            ->middleware('permission:eventos.view');
+        $router->put('/eventos/{id}', [EventoController::class, 'update'])
+            ->middleware('permission:eventos.edit');
+        $router->post('/eventos/{id}/confirmar-asistencia', [EventoController::class, 'confirmarAsistencia'])
+            ->middleware('permission:eventos.edit');
+        $router->get('/eventos/{id}/estadisticas', [EventoController::class, 'estadisticas'])
+            ->middleware('permission:eventos.view');
+        $router->get('/eventos/{id}/asistencias', [EventoController::class, 'asistencias'])
+            ->middleware('permission:eventos.view');
         /*
         |--------------------------------------------------------------
         | Donantes
         |--------------------------------------------------------------
         */
-        $router->get('/donantes', [DonanteController::class, 'index']);
-        $router->post('/donantes', [DonanteController::class, 'store']);
-        $router->get('/donantes/{id}', [DonanteController::class, 'show']);
-        $router->put('/donantes/{id}', [DonanteController::class, 'update']);
-        $router->post('/donantes/{id}/marcar-invalido', [DonanteController::class, 'marcarInvalido']);
-        $router->get('/donantes/{id}/historial', [DonanteController::class, 'historialDonaciones']);
+        $router->get('/donantes', [DonanteController::class, 'index'])
+            ->middleware('permission:donaciones.view');
+        $router->post('/donantes', [DonanteController::class, 'store'])
+            ->middleware('permission:donaciones.create');
+        $router->get('/donantes/{id}', [DonanteController::class, 'show'])
+            ->middleware('permission:donaciones.view');
+        $router->put('/donantes/{id}', [DonanteController::class, 'update'])
+            ->middleware('permission:donaciones.edit');
+        $router->post('/donantes/{id}/marcar-invalido', [DonanteController::class, 'marcarInvalido'])
+            ->middleware('permission:donaciones.edit');
+        $router->get('/donantes/{id}/historial', [DonanteController::class, 'historialDonaciones'])
+            ->middleware('permission:donaciones.view');
 
         /*
         |--------------------------------------------------------------
@@ -212,16 +259,23 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | Confirmar, rechazar y reportar al CNE son acciones de direccion
         | de campana, no de quien registra la donacion.
         */
-        $router->get('/donaciones', [DonacionController::class, 'index']);
-        $router->post('/donaciones', [DonacionController::class, 'store']);
+        $router->get('/donaciones', [DonacionController::class, 'index'])
+            ->middleware('permission:donaciones.view');
+        $router->post('/donaciones', [DonacionController::class, 'store'])
+            ->middleware('permission:donaciones.create');
         // '/estadisticas' antes de '/{id}', por el orden de resolucion.
-        $router->get('/donaciones/estadisticas', [DonacionController::class, 'estadisticas']);
-        $router->get('/donaciones/{id}', [DonacionController::class, 'show']);
+        $router->get('/donaciones/estadisticas', [DonacionController::class, 'estadisticas'])
+            ->middleware('permission:donaciones.view');
+        $router->get('/donaciones/{id}', [DonacionController::class, 'show'])
+            ->middleware('permission:donaciones.view');
         $router->post('/donaciones/{id}/confirmar', [DonacionController::class, 'confirmar'])
+            ->middleware('permission:donaciones.edit')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/donaciones/{id}/rechazar', [DonacionController::class, 'rechazar'])
+            ->middleware('permission:donaciones.edit')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/donaciones/{id}/reportar-cne', [DonacionController::class, 'reportarCNE'])
+            ->middleware('permission:donaciones.edit')
             ->middleware('role:admin_campana,super_admin');
 
         /*
@@ -231,31 +285,46 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | Aprobar, rechazar, pagar y reportar al CNE son acciones de
         | direccion de campana, no de quien registra el gasto.
         */
-        $router->get('/gastos', [GastoController::class, 'index']);
-        $router->post('/gastos', [GastoController::class, 'store']);
+        $router->get('/gastos', [GastoController::class, 'index'])
+            ->middleware('permission:gastos.view');
+        $router->post('/gastos', [GastoController::class, 'store'])
+            ->middleware('permission:gastos.create');
         // '/estadisticas' antes de '/{id}', por el orden de resolucion.
-        $router->get('/gastos/estadisticas', [GastoController::class, 'estadisticas']);
-        $router->get('/gastos/{id}', [GastoController::class, 'show']);
-        $router->put('/gastos/{id}', [GastoController::class, 'update']);
+        $router->get('/gastos/estadisticas', [GastoController::class, 'estadisticas'])
+            ->middleware('permission:gastos.view');
+        $router->get('/gastos/{id}', [GastoController::class, 'show'])
+            ->middleware('permission:gastos.view');
+        $router->put('/gastos/{id}', [GastoController::class, 'update'])
+            ->middleware('permission:gastos.edit');
         $router->post('/gastos/{id}/aprobar', [GastoController::class, 'aprobar'])
+            ->middleware('permission:gastos.edit')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/gastos/{id}/rechazar', [GastoController::class, 'rechazar'])
+            ->middleware('permission:gastos.edit')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/gastos/{id}/pagar', [GastoController::class, 'pagar'])
+            ->middleware('permission:gastos.edit')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/gastos/{id}/reportar-cne', [GastoController::class, 'reportarCNE'])
+            ->middleware('permission:gastos.edit')
             ->middleware('role:admin_campana,super_admin');
         /*
         |--------------------------------------------------------------
         | Comunicacion - Plantillas
         |--------------------------------------------------------------
         */
-        $router->get('/comunicacion/templates', [ComunicacionController::class, 'indexTemplates']);
-        $router->post('/comunicacion/templates', [ComunicacionController::class, 'storeTemplate']);
-        $router->get('/comunicacion/templates/{id}', [ComunicacionController::class, 'showTemplate']);
-        $router->put('/comunicacion/templates/{id}', [ComunicacionController::class, 'updateTemplate']);
-        $router->delete('/comunicacion/templates/{id}', [ComunicacionController::class, 'destroyTemplate']);
-        $router->get('/comunicacion/templates/{id}/preview/{votanteId}', [ComunicacionController::class, 'previewTemplate']);
+        $router->get('/comunicacion/templates', [ComunicacionController::class, 'indexTemplates'])
+            ->middleware('permission:comunicacion.view');
+        $router->post('/comunicacion/templates', [ComunicacionController::class, 'storeTemplate'])
+            ->middleware('permission:comunicacion.create');
+        $router->get('/comunicacion/templates/{id}', [ComunicacionController::class, 'showTemplate'])
+            ->middleware('permission:comunicacion.view');
+        $router->put('/comunicacion/templates/{id}', [ComunicacionController::class, 'updateTemplate'])
+            ->middleware('permission:comunicacion.create');
+        $router->delete('/comunicacion/templates/{id}', [ComunicacionController::class, 'destroyTemplate'])
+            ->middleware('permission:comunicacion.create');
+        $router->get('/comunicacion/templates/{id}/preview/{votanteId}', [ComunicacionController::class, 'previewTemplate'])
+            ->middleware('permission:comunicacion.view');
 
         /*
         |--------------------------------------------------------------
@@ -264,17 +333,26 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | Enviar, programar y cancelar son acciones de direccion de
         | campana: mueven dinero y llegan a miles de personas.
         */
-        $router->get('/comunicacion/campanas', [ComunicacionController::class, 'indexCampanas']);
-        $router->post('/comunicacion/campanas', [ComunicacionController::class, 'storeCampana']);
-        $router->get('/comunicacion/campanas/{id}', [ComunicacionController::class, 'showCampana']);
-        $router->put('/comunicacion/campanas/{id}', [ComunicacionController::class, 'updateCampana']);
-        $router->delete('/comunicacion/campanas/{id}', [ComunicacionController::class, 'destroyCampana']);
-        $router->get('/comunicacion/campanas/{id}/estadisticas', [ComunicacionController::class, 'estadisticasCampana']);
+        $router->get('/comunicacion/campanas', [ComunicacionController::class, 'indexCampanas'])
+            ->middleware('permission:comunicacion.view');
+        $router->post('/comunicacion/campanas', [ComunicacionController::class, 'storeCampana'])
+            ->middleware('permission:comunicacion.create');
+        $router->get('/comunicacion/campanas/{id}', [ComunicacionController::class, 'showCampana'])
+            ->middleware('permission:comunicacion.view');
+        $router->put('/comunicacion/campanas/{id}', [ComunicacionController::class, 'updateCampana'])
+            ->middleware('permission:comunicacion.create');
+        $router->delete('/comunicacion/campanas/{id}', [ComunicacionController::class, 'destroyCampana'])
+            ->middleware('permission:comunicacion.create');
+        $router->get('/comunicacion/campanas/{id}/estadisticas', [ComunicacionController::class, 'estadisticasCampana'])
+            ->middleware('permission:comunicacion.view');
         $router->post('/comunicacion/campanas/{id}/enviar', [ComunicacionController::class, 'enviarCampana'])
+            ->middleware('permission:comunicacion.send')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/comunicacion/campanas/{id}/programar', [ComunicacionController::class, 'programarCampana'])
+            ->middleware('permission:comunicacion.send')
             ->middleware('role:admin_campana,super_admin');
         $router->post('/comunicacion/campanas/{id}/cancelar', [ComunicacionController::class, 'cancelarCampana'])
+            ->middleware('permission:comunicacion.send')
             ->middleware('role:admin_campana,super_admin');
 
         /*
@@ -282,11 +360,15 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | Comunicacion - Mensajes
         |--------------------------------------------------------------
         */
-        $router->get('/comunicacion/mensajes', [ComunicacionController::class, 'indexMensajes']);
+        $router->get('/comunicacion/mensajes', [ComunicacionController::class, 'indexMensajes'])
+            ->middleware('permission:comunicacion.view');
         // '/individual' antes de '/{id}', por el orden de resolucion.
-        $router->post('/comunicacion/mensajes/individual', [ComunicacionController::class, 'enviarMensajeIndividual']);
-        $router->get('/comunicacion/mensajes/{id}', [ComunicacionController::class, 'showMensaje']);
-        $router->post('/comunicacion/mensajes/{id}/reenviar', [ComunicacionController::class, 'reenviarMensaje']);
+        $router->post('/comunicacion/mensajes/individual', [ComunicacionController::class, 'enviarMensajeIndividual'])
+            ->middleware('permission:comunicacion.send');
+        $router->get('/comunicacion/mensajes/{id}', [ComunicacionController::class, 'showMensaje'])
+            ->middleware('permission:comunicacion.view');
+        $router->post('/comunicacion/mensajes/{id}/reenviar', [ComunicacionController::class, 'reenviarMensaje'])
+            ->middleware('permission:comunicacion.send');
         /*
         |--------------------------------------------------------------
         | Preconteo del dia D - captura (autenticado)
@@ -295,11 +377,14 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | testigo que la reporto.
         */
         $router->post('/internal/preconteo/acta', [PrecountController::class, 'storeActa'])
-            ->middleware('permission:diad.actas.create');
+            ->middleware('permission:diad.actas.create', 'throttle:60,1');
         $router->get('/internal/preconteo/actas', [PrecountController::class, 'listarActas'])
             ->middleware('permission:diad.actas.view');
         $router->post('/internal/preconteo/acta/{id}/validar', [PrecountController::class, 'validarActa'])
             ->middleware('permission:diad.actas.validate');
+        // Lectura de IA a demanda: ignora la politica de lectura (todas | alertas | muestra).
+        $router->post('/internal/preconteo/acta/{id}/leer-ia', [PrecountController::class, 'leerConIa'])
+            ->middleware('permission:diad.actas.validate', 'throttle:30,1');
         $router->post('/internal/preconteo/alertas/{id}/resolver', [PrecountController::class, 'resolverAlerta'])
             ->middleware('permission:diad.actas.validate');
         // Auditoria de acciones sensibles (solo lectura).
@@ -321,6 +406,13 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
             ->middleware('permission:ajustes.ia', 'throttle:10,1');
         $router->post('/internal/ajustes/ia/proveedores/{id}/probar', [AjustesIaController::class, 'probar'])
             ->middleware('permission:ajustes.ia', 'throttle:10,1');
+        // Fase D4: cadena de respaldo, precios por modelo y cortacircuitos.
+        $router->put('/internal/ajustes/ia/respaldo', [AjustesIaController::class, 'respaldo'])
+            ->middleware('permission:ajustes.ia');
+        $router->put('/internal/ajustes/ia/precios', [AjustesIaController::class, 'precio'])
+            ->middleware('permission:ajustes.ia');
+        $router->post('/internal/ajustes/ia/circuitos/{id}/restablecer', [AjustesIaController::class, 'restablecerCircuito'])
+            ->middleware('permission:ajustes.ia');
         // Revision de un acta (fotos, digitado, lectura de IA) y entrega de las fotos.
         // La foto la ve quien valida o el testigo que la subio: el permiso se
         // comprueba dentro, no con middleware.
@@ -369,7 +461,7 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         $router->post('/testigos', [TestigoController::class, 'store'])
             ->middleware('permission:testigos.manage');
         $router->post('/testigos/llegada', [TestigoController::class, 'llegada'])
-            ->middleware('permission:diad.actas.create');
+            ->middleware('permission:diad.actas.create', 'throttle:60,1');
         $router->get('/testigos/llegadas', [TestigoController::class, 'panelLlegadas'])
             ->middleware('permission:testigos.view');
         $router->get('/testigos/cobertura', [TestigoReporteController::class, 'cobertura'])
@@ -393,14 +485,14 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         // Incidencias y reclamaciones ante jurados (Fase E): las crea el testigo con
         // diad.actas.create (idempotentes por uuid_cliente). Van antes de '/testigos/{id}'.
         $router->post('/testigos/incidencias', [NovedadController::class, 'storeIncidencia'])
-            ->middleware('permission:diad.actas.create');
+            ->middleware('permission:diad.actas.create', 'throttle:30,1');
         $router->post('/testigos/reclamaciones', [NovedadController::class, 'storeReclamacion'])
-            ->middleware('permission:diad.actas.create');
+            ->middleware('permission:diad.actas.create', 'throttle:30,1');
         // Fotos adicionales a una novedad ya registrada (solo su autor, maximo 5 en total).
         $router->post('/testigos/incidencias/{id}/evidencias', [NovedadController::class, 'adjuntarIncidencia'])
-            ->middleware('permission:diad.actas.create');
+            ->middleware('permission:diad.actas.create', 'throttle:30,1');
         $router->post('/testigos/reclamaciones/{id}/evidencias', [NovedadController::class, 'adjuntarReclamacion'])
-            ->middleware('permission:diad.actas.create');
+            ->middleware('permission:diad.actas.create', 'throttle:30,1');
         $router->get('/testigos/novedades', [NovedadController::class, 'misNovedades'])
             ->middleware('permission:diad.actas.create');
         $router->get('/testigos/{id}', [TestigoController::class, 'show'])
@@ -422,21 +514,30 @@ $router->group(['prefix' => 'api', 'middleware' => ['cors']], function (Router $
         | Analitica
         |--------------------------------------------------------------
         */
-        $router->get('/analytics/general', [AnalyticsController::class, 'general']);
-        $router->get('/analytics/votantes', [AnalyticsController::class, 'votantes']);
-        $router->get('/analytics/financiero', [AnalyticsController::class, 'financiero']);
-        $router->get('/analytics/comunicacion', [AnalyticsController::class, 'comunicacion']);
-        $router->get('/analytics/eventos', [AnalyticsController::class, 'eventos']);
+        $router->get('/analytics/general', [AnalyticsController::class, 'general'])
+            ->middleware('permission:analytics.view');
+        $router->get('/analytics/votantes', [AnalyticsController::class, 'votantes'])
+            ->middleware('permission:crm.view');
+        $router->get('/analytics/financiero', [AnalyticsController::class, 'financiero'])
+            ->middleware('permission:donaciones.view');
+        $router->get('/analytics/comunicacion', [AnalyticsController::class, 'comunicacion'])
+            ->middleware('permission:comunicacion.view');
+        $router->get('/analytics/eventos', [AnalyticsController::class, 'eventos'])
+            ->middleware('permission:eventos.view');
 
         /*
         |--------------------------------------------------------------
         | Reportes exportables
         |--------------------------------------------------------------
         */
-        $router->get('/reportes', [ReporteController::class, 'index']);
-        $router->post('/reportes/generar', [ReporteController::class, 'generar']);
-        $router->get('/reportes/{id}/descargar', [ReporteController::class, 'descargar']);
-        $router->delete('/reportes/{id}', [ReporteController::class, 'destroy']);
+        $router->get('/reportes', [ReporteController::class, 'index'])
+            ->middleware('permission:reportes.view');
+        $router->post('/reportes/generar', [ReporteController::class, 'generar'])
+            ->middleware('permission:reportes.create');
+        $router->get('/reportes/{id}/descargar', [ReporteController::class, 'descargar'])
+            ->middleware('permission:reportes.view');
+        $router->delete('/reportes/{id}', [ReporteController::class, 'destroy'])
+            ->middleware('permission:reportes.delete');
 
 
     });

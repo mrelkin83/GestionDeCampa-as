@@ -87,6 +87,8 @@ final class DonacionController extends Controller
 
     public function store(Request $request): Response
     {
+        $this->autorizar($request, 'donaciones.create');
+
         $datos = $this->validate($request, [
             'campana_id' => 'required|integer|exists:campanas,id',
             'donante_id' => 'required|integer|exists:donantes,id',
@@ -190,6 +192,8 @@ final class DonacionController extends Controller
 
     public function confirmar(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'donaciones.edit');
+
         $donacion = Donacion::find((int) $id);
 
         if ($donacion === null) {
@@ -236,6 +240,8 @@ final class DonacionController extends Controller
 
     public function rechazar(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'donaciones.edit');
+
         $donacion = Donacion::find((int) $id);
 
         if ($donacion === null) {
@@ -260,6 +266,8 @@ final class DonacionController extends Controller
 
     public function reportarCNE(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'donaciones.edit');
+
         $donacion = Donacion::find((int) $id);
 
         if ($donacion === null) {

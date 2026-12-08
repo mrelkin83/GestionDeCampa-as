@@ -33,11 +33,15 @@ final class CampanaController extends Controller
         'created_at',
     ];
 
+    /** Campos de configuracion que solo ve quien puede editar la campana. */
+    private const RESERVADOS = ['users', 'tope_gastos', 'tope_donaciones_individuales', 'candidato_documento'];
+
     /** Relaciones que acompanan a una campana en todas las respuestas. */
     private const RELACIONES = ['cargoElectoral', 'departamento', 'municipio'];
 
     public function index(Request $request): Response
     {
+        $this->autorizar($request, 'campana.view');
         $usuario = $this->user($request);
 
         if ($this->esSuperAdmin($usuario)) {
@@ -66,9 +70,31 @@ final class CampanaController extends Controller
 
         return Response::json([
             'success' => true,
-            'data' => array_map(static fn (Campana $c): array => $c->toArray(), $campanas),
+            'data' => array_map(fn (Campana $c): array => $this->presentar($c, $usuario), $campanas),
             'total' => count($campanas),
         ]);
+    }
+
+    /**
+     * Serializa la campana para el usuario. Quien no puede editarla (campana.edit)
+     * no recibe la configuracion sensible: topes de gasto y donacion, documento
+     * del candidato ni la lista de usuarios asignados.
+     *
+     * @return array<string, mixed>
+     */
+    private function presentar(Campana $campana, Model $usuario): array
+    {
+        $datos = $campana->toArray();
+
+        if ($this->esSuperAdmin($usuario) || (method_exists($usuario, 'hasPermission') && $usuario->hasPermission('campana.edit'))) {
+            return $datos;
+        }
+
+        foreach (self::RESERVADOS as $campo) {
+            unset($datos[$campo]);
+        }
+
+        return $datos;
     }
 
     public function store(Request $request): Response
@@ -138,6 +164,8 @@ final class CampanaController extends Controller
 
     public function show(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'campana.view');
+
         $campana = Campana::with('cargoElectoral', 'departamento', 'municipio', 'users')->find((int) $id);
 
         if ($campana === null) {
@@ -148,11 +176,13 @@ final class CampanaController extends Controller
             return $this->forbidden('No tiene acceso a esta campana');
         }
 
-        return $this->success($campana->toArray());
+        return $this->success($this->presentar($campana, $this->user($request)));
     }
 
     public function update(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'campana.edit');
+
         $campana = Campana::find((int) $id);
 
         if ($campana === null) {
@@ -186,6 +216,8 @@ final class CampanaController extends Controller
 
     public function estadisticas(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'campana.view');
+
         $campana = Campana::find((int) $id);
 
         if ($campana === null) {

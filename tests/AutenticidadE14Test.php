@@ -738,7 +738,7 @@ $web = static fn (string $metodo, string $ruta, array $query = []): Response => 
 $_SESSION = [];
 comprobar('sin sesion redirige al login', $web('GET', '/dia-d/autenticidad')->status() === 302);
 $entrar($testigo);
-comprobar('el testigo recibe 403', $web('GET', '/dia-d/autenticidad')->status() === 403);
+comprobar('el testigo se redirige a /testigos', redirigeATestigos($web('GET', '/dia-d/autenticidad')));
 $entrar($coord);
 $pagina = $web('GET', '/dia-d/autenticidad');
 comprobar('quien valida actas ve el resumen', $pagina->status() === 200 && str_contains($pagina->content(), 'Autenticidad del E-14')

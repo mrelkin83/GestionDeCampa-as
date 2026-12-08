@@ -154,7 +154,7 @@ final class NovedadDocumentosService
                     $valor = $valor ? 'Sí' : 'No';
                 }
 
-                if (in_array($campo, $comoTexto, true) || (is_string($valor) && str_starts_with($valor, '='))) {
+                if (in_array($campo, $comoTexto, true) || (is_string($valor) && \App\Support\ExportSeguro::empiezaComoFormula($valor))) {
                     // Texto siempre: Excel se come los ceros de la mesa y no debe interpretar formulas del testigo.
                     $h->setCellValueExplicit([$i + 1, $n + 2], (string) $valor, DataType::TYPE_STRING);
                 } else {

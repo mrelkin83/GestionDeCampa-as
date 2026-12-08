@@ -506,7 +506,7 @@ $web = static fn (string $metodo, string $ruta, array $campos = [], array $query
 $_SESSION = [];
 comprobar('sin sesion redirige al login', $web('GET', '/dia-d/incidencias')->status() === 302);
 $entrar($testigo);
-comprobar('el testigo recibe 403 en incidencias y reclamaciones', $web('GET', '/dia-d/incidencias')->status() === 403 && $web('GET', '/dia-d/reclamaciones')->status() === 403);
+comprobar('el testigo se redirige a /testigos en incidencias y reclamaciones', redirigeATestigos($web('GET', '/dia-d/incidencias')) && redirigeATestigos($web('GET', '/dia-d/reclamaciones')));
 
 $entrar($coord);
 $web('GET', '/dia-d', [], ['campana_id' => $campana->getKey()]);

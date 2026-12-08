@@ -58,5 +58,7 @@ return [
         // Interfaz web: sesion con cookie y token de formulario.
         'web.auth' => App\Middleware\WebAuthenticate::class,
         'csrf' => App\Middleware\VerifyCsrfToken::class,
+        // Cierra el panel web a quien es solo testigo (se le lleva a /testigos).
+        'web.panel' => App\Middleware\WebPanelAccess::class,
     ],
 ];

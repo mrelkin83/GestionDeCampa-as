@@ -29,7 +29,7 @@ final class HuellaImagen
             return null;
         }
 
-        $imagen = @imagecreatefromstring($binario);
+        $imagen = \App\Support\ImagenSegura::crear($binario);
 
         if ($imagen === false) {
             return null;

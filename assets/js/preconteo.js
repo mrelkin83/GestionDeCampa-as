@@ -9,13 +9,18 @@
 (function () {
     'use strict';
 
-    var config = window.preconteoVivo;
+    var contenedor = document.querySelector('[data-resultados]');
 
-    if (!config || !config.cargo || !config.ambitoId || typeof EventSource === 'undefined') {
+    // La configuracion viaja en atributos data-* (la CSP no permite script en linea).
+    var config = contenedor ? {
+        cargo: contenedor.getAttribute('data-cargo'),
+        ambito: contenedor.getAttribute('data-ambito'),
+        ambitoId: contenedor.getAttribute('data-ambito-id')
+    } : null;
+
+    if (!config || !config.cargo || !config.ambitoId) {
         return;
     }
-
-    var contenedor = document.querySelector('[data-resultados]');
     var sello = document.querySelector('[data-actualizado]');
     var latido = document.querySelector('[data-latido]');
 
@@ -27,7 +32,16 @@
         + '&scope_type=' + encodeURIComponent(config.ambito)
         + '&scope_id=' + encodeURIComponent(config.ambitoId);
 
-    var fuente = new EventSource(url);
+    var urlSondeo = '/api/preconteo/resultados?election_position_id=' + encodeURIComponent(config.cargo)
+        + '&scope_type=' + encodeURIComponent(config.ambito)
+        + '&scope_id=' + encodeURIComponent(config.ambitoId);
+
+    // Espera (ms) entre intentos: crece al fallar (503/red) y vuelve al valor base al acertar.
+    var ESPERA_BASE = 5000;
+    var ESPERA_MAXIMA = 60000;
+    var espera = ESPERA_BASE;
+    var fuente = null;
+    var temporizador = null;
 
     function escapar(texto) {
         var nodo = document.createElement('span');
@@ -66,35 +80,97 @@
         }).join('');
     }
 
-    fuente.addEventListener('resultados', function (evento) {
-        try {
-            var datos = JSON.parse(evento.data);
-            pintar(datos);
-
-            if (sello) {
-                sello.textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-CO');
-            }
-        } catch (error) {
-            // Un evento ilegible no debe dejar la pagina a medias: se
-            // ignora y se espera el siguiente.
-        }
-    });
-
-    fuente.addEventListener('error', function () {
-        if (latido) {
-            latido.classList.remove('bg-green-500');
-            latido.classList.add('bg-amber-500');
-        }
+    function recibir(datos) {
+        pintar(datos);
 
         if (sello) {
-            sello.textContent = 'Reconectando...';
+            sello.textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-CO');
         }
-    });
+    }
 
-    fuente.addEventListener('open', function () {
+    function estado(ok, texto) {
         if (latido) {
-            latido.classList.remove('bg-amber-500');
-            latido.classList.add('bg-green-500');
+            latido.classList.toggle('bg-green-500', ok);
+            latido.classList.toggle('bg-amber-500', !ok);
         }
-    });
+
+        if (!ok && sello && texto) {
+            sello.textContent = texto;
+        }
+    }
+
+    // Sondeo: lo usa el tablero cuando el flujo en vivo no esta disponible
+    // (503 por falta de cupo, navegador sin EventSource o corte repetido).
+    // Respeta Retry-After y duplica la espera tras cada fallo, hasta 60 s.
+    function sondear() {
+        temporizador = null;
+
+        fetch(urlSondeo, { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+            .then(function (respuesta) {
+                if (!respuesta.ok) {
+                    var retry = parseInt(respuesta.headers.get('Retry-After') || '0', 10);
+                    var error = new Error('HTTP ' + respuesta.status);
+                    error.retryMs = retry > 0 ? retry * 1000 : 0;
+                    throw error;
+                }
+
+                return respuesta.json();
+            })
+            .then(function (cuerpo) {
+                recibir(cuerpo.data || cuerpo);
+                estado(true);
+                espera = ESPERA_BASE;
+                temporizador = setTimeout(sondear, espera);
+            })
+            .catch(function (error) {
+                estado(false, 'Sin conexion, reintentando...');
+                espera = Math.min(ESPERA_MAXIMA, Math.max(espera * 2, error.retryMs || 0));
+                temporizador = setTimeout(sondear, espera);
+            });
+    }
+
+    function pasarASondeo() {
+        if (fuente) {
+            fuente.close();
+            fuente = null;
+        }
+
+        if (temporizador === null) {
+            temporizador = setTimeout(sondear, 0);
+        }
+    }
+
+    function abrirFlujo() {
+        fuente = new EventSource(url);
+
+        fuente.addEventListener('resultados', function (evento) {
+            try {
+                recibir(JSON.parse(evento.data));
+                espera = ESPERA_BASE;
+            } catch (error) {
+                // Un evento ilegible no debe dejar la pagina a medias: se
+                // ignora y se espera el siguiente.
+            }
+        });
+
+        fuente.addEventListener('open', function () {
+            estado(true);
+        });
+
+        fuente.addEventListener('error', function () {
+            estado(false, 'Reconectando...');
+
+            // Con CLOSED el navegador no reconecta (p. ej. un 503): se pasa a
+            // sondeo con espera creciente en lugar de martillar al servidor.
+            if (fuente && fuente.readyState === 2) {
+                pasarASondeo();
+            }
+        });
+    }
+
+    if (typeof EventSource === 'undefined') {
+        sondear();
+    } else {
+        abrirFlujo();
+    }
 })();

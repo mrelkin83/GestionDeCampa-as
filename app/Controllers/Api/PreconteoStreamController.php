@@ -9,6 +9,7 @@ use App\Core\Dates;
 use App\Core\Request;
 use App\Core\Response;
 use App\Services\AgregadosService;
+use App\Services\PreconteoStreamSupport;
 
 /**
  * Resultados del preconteo en vivo, por eventos enviados por el servidor
@@ -27,15 +28,16 @@ use App\Services\AgregadosService;
  */
 final class PreconteoStreamController extends Controller
 {
-    /** Segundos entre consultas a la base de datos. */
+    /** Segundos entre envios al cliente. */
     private const INTERVALO = 3;
 
-    /**
-     * Duracion maxima de una conexion. Al cerrarse, EventSource reconecta
-     * solo; asi se evita que un cliente olvidado mantenga un proceso de
-     * PHP vivo indefinidamente.
-     */
-    private const DURACION_MAXIMA = 300;
+    /** Segundos que sugiere el 503 antes de reintentar. */
+    private const REINTENTO_503 = 10;
+
+    // La duracion maxima de una conexion (PRECONTEO_STREAM_DURACION, 120 s por
+    // defecto) y el tope de clientes por instancia (PRECONTEO_STREAM_MAX_CLIENTES)
+    // salen del entorno: ver PreconteoStreamSupport. Al cerrarse, EventSource
+    // reconecta solo; asi un cliente olvidado no mantiene un proceso vivo.
 
     public function __construct(
         private readonly AgregadosService $agregados = new AgregadosService()
@@ -54,7 +56,18 @@ final class PreconteoStreamController extends Controller
         $ambito = (string) $datos['scope_type'];
         $ambitoId = (int) $datos['scope_id'];
 
-        $emitir = function () use ($cargoId, $ambito, $ambitoId): void {
+        // Tope de clientes simultaneos: sin cupo se responde 503 y el cliente
+        // cae a sondeo con espera creciente (assets/js/preconteo.js).
+        $cupo = PreconteoStreamSupport::tomarCupo();
+
+        if ($cupo === null) {
+            return Response::json([
+                'success' => false,
+                'message' => 'Hay demasiados clientes conectados en vivo. Reintente en unos segundos.',
+            ], 503)->withHeaders(['Retry-After' => (string) self::REINTENTO_503]);
+        }
+
+        $emitir = function () use ($cargoId, $ambito, $ambitoId, $cupo): void {
             $inicio = time();
             $ultimaHuella = null;
 
@@ -62,9 +75,12 @@ final class PreconteoStreamController extends Controller
             echo "retry: 5000\n\n";
             $this->descargar();
 
-            while (!connection_aborted() && (time() - $inicio) < self::DURACION_MAXIMA) {
+            $duracion = PreconteoStreamSupport::duracionMaxima();
+
+            try {
+            while (!connection_aborted() && (time() - $inicio) < $duracion) {
                 $carga = $this->instantanea($cargoId, $ambito, $ambitoId);
-                $huella = md5((string) json_encode($carga));
+                $huella = md5((string) json_encode(array_diff_key($carga, ["actualizado" => true])));
 
                 if ($huella !== $ultimaHuella) {
                     $ultimaHuella = $huella;
@@ -80,6 +96,9 @@ final class PreconteoStreamController extends Controller
                 $this->descargar();
                 sleep(self::INTERVALO);
             }
+            } finally {
+                PreconteoStreamSupport::liberarCupo($cupo);
+            }
         };
 
         return Response::stream($emitir);
@@ -87,6 +106,16 @@ final class PreconteoStreamController extends Controller
 
     /** @return array<string, mixed> */
     private function instantanea(int $cargoId, string $ambito, int $ambitoId): array
+    {
+        // Una consulta cada pocos segundos por tablero, la compartan 1 o 500 clientes.
+        return PreconteoStreamSupport::instantanea(
+            "{$ambito}:{$ambitoId}:{$cargoId}",
+            fn (): array => $this->calcularInstantanea($cargoId, $ambito, $ambitoId)
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function calcularInstantanea(int $cargoId, string $ambito, int $ambitoId): array
     {
         $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
         $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);

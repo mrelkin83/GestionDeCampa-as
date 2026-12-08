@@ -124,6 +124,32 @@ final class User extends Model
     }
 
     /**
+     * True si el usuario es solo un testigo: ningun permiso fuera de los de
+     * la aplicacion del dia D (diad.actas.create / diad.actas.view). Un
+     * usuario asi no entra al panel administrativo; se le lleva a /testigos.
+     */
+    public function esSoloTestigo(): bool
+    {
+        $role = $this->role;
+
+        if (!$role instanceof Role) {
+            return false;
+        }
+
+        if ($role->getAttribute('name') === 'testigo') {
+            return true;
+        }
+
+        $permisos = $role->permissionList();
+
+        if ($permisos === []) {
+            return false;
+        }
+
+        return array_diff($permisos, ['diad.actas.create', 'diad.actas.view']) === [];
+    }
+
+    /**
      * Acceso a una campana concreta. Es la barrera multi-campana: solo un
      * vinculo ACTIVO en campana_user concede acceso, y super_admin pasa
      * siempre.

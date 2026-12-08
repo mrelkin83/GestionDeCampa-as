@@ -51,7 +51,7 @@ class CodigosE14Service
             return $vacio;
         }
 
-        $imagen = @imagecreatefromstring($binarioImagen);
+        $imagen = \App\Support\ImagenSegura::crear($binarioImagen);
 
         if ($imagen === false) {
             $vacio['estrategia'] = 'imagen_ilegible';

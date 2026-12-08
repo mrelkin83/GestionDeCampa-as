@@ -99,6 +99,22 @@ final class WebhookController extends Controller
 
     public function sesEvents(Request $request): Response
     {
+        // Barreras baratas ANTES de descargar ningun certificado: tema autorizado
+        // (lista blanca; sin configurar se rechaza todo) y sobre reciente.
+        $permitidos = array_values(array_filter(array_map('trim', explode(',', (string) Config::get('services.ses.topic_arn', '')))));
+        $rechazo = self::rechazoSobreSns(
+            (string) ($request->input('TopicArn') ?? ''),
+            (string) ($request->input('Timestamp') ?? ''),
+            $permitidos,
+            time()
+        );
+
+        if ($rechazo !== null) {
+            Logger::warning('Sobre SNS rechazado en el webhook de SES', ['motivo' => $rechazo, 'ip' => $request->ip()]);
+
+            return Response::json(['error' => 'Rejected'], 403);
+        }
+
         if (!$this->firmaSnsValida($request)) {
             Logger::warning('Firma SNS invalida en el webhook de SES', ['ip' => $request->ip()]);
 
@@ -106,6 +122,11 @@ final class WebhookController extends Controller
         }
 
         $tipo = (string) ($request->input('Type') ?? $request->header('x-amz-sns-message-type') ?? '');
+
+        // Repeticion de un sobre ya procesado (replay): se acusa recibo sin reprocesar.
+        if (!self::registrarMessageIdSns((string) $request->input('MessageId'))) {
+            return Response::json(['status' => 'duplicate']);
+        }
 
         if ($tipo === 'SubscriptionConfirmation') {
             return $this->confirmarSuscripcionSns($request);
@@ -432,6 +453,86 @@ final class WebhookController extends Controller
         Logger::info('Suscripcion SNS confirmada');
 
         return Response::json(['status' => 'subscribed']);
+    }
+
+    /** Antiguedad maxima aceptada de un sobre SNS, en segundos. */
+    public const SNS_VENTANA_SEGUNDOS = 900;
+
+    /**
+     * Motivo por el que un sobre SNS no se acepta, o null si pasa.
+     *
+     * @param list<string> $topicsPermitidos ARN autorizados (services.ses.topic_arn)
+     */
+    public static function rechazoSobreSns(string $topicArn, string $timestamp, array $topicsPermitidos, int $ahora): ?string
+    {
+        if ($topicsPermitidos === []) {
+            return 'topic_arn_no_configurado';
+        }
+
+        if ($topicArn === '' || !in_array($topicArn, $topicsPermitidos, true)) {
+            return 'topic_no_autorizado';
+        }
+
+        $momento = $timestamp === '' ? false : strtotime($timestamp);
+
+        if ($momento === false) {
+            return 'timestamp_invalido';
+        }
+
+        if (abs($ahora - $momento) > self::SNS_VENTANA_SEGUNDOS) {
+            return 'timestamp_fuera_de_ventana';
+        }
+
+        return null;
+    }
+
+    /**
+     * Registra un MessageId de SNS. Devuelve false si ya se habia visto dentro
+     * de la ventana (duplicado). Creacion atomica de archivo en storage/cache/sns.
+     */
+    public static function registrarMessageIdSns(string $messageId, ?int $ahora = null): bool
+    {
+        if ($messageId === '') {
+            return false;
+        }
+
+        $ahora ??= time();
+        $dir = \App\Core\App::instance()->storagePath('cache/sns');
+
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+
+        $archivo = $dir . '/' . hash('sha256', $messageId) . '.seen';
+        $ttl = self::SNS_VENTANA_SEGUNDOS * 2;
+
+        if (is_file($archivo)) {
+            if ($ahora - (int) @filemtime($archivo) < $ttl) {
+                return false;
+            }
+
+            @unlink($archivo);
+        }
+
+        $h = @fopen($archivo, 'x');
+
+        if ($h === false) {
+            return false;
+        }
+
+        fclose($h);
+        @touch($archivo, $ahora);
+
+        // Limpieza oportunista de marcas vencidas.
+        if (random_int(1, 50) === 1) {
+            foreach (glob($dir . '/*.seen') ?: [] as $viejo) {
+                if ($ahora - (int) @filemtime($viejo) >= $ttl) {
+                    @unlink($viejo);
+                }
+            }
+        }
+
+        return true;
     }
 
     /** Solo hosts de SNS: evita que una URL falsificada sirva de puente. */

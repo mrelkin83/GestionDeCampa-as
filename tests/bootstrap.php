@@ -25,3 +25,12 @@ if (!defined('APP_TESTING')) {
 
 putenv('APP_ENV=testing');
 $_ENV['APP_ENV'] = $_SERVER['APP_ENV'] = 'testing';
+
+/**
+ * Un testigo con sesion web no entra al panel: se le redirige a /testigos
+ * (302 con Location exacta). Las rutas de API siguen respondiendo 403.
+ */
+function redirigeATestigos(\App\Core\Response $respuesta): bool
+{
+    return $respuesta->status() === 302 && ($respuesta->headers()['Location'] ?? '') === '/testigos';
+}

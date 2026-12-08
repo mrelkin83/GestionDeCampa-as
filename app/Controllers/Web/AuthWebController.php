@@ -69,7 +69,10 @@ final class AuthWebController extends WebController
 
         $usuario->update(['last_login_at' => \App\Core\Dates::nowString()]);
 
-        return $this->conExito('/dashboard', 'Bienvenido, ' . $usuario->getAttribute('first_name') . '.');
+        // Un testigo no usa el panel: su pantalla es la PWA.
+        $destino = $usuario->esSoloTestigo() ? '/testigos' : '/dashboard';
+
+        return $this->conExito($destino, 'Bienvenido, ' . $usuario->getAttribute('first_name') . '.');
     }
 
     public function salir(Request $request): Response

@@ -92,6 +92,8 @@ final class GastoController extends Controller
 
     public function store(Request $request): Response
     {
+        $this->autorizar($request, 'gastos.create');
+
         $datos = $this->validate($request, [
             'campana_id' => 'required|integer|exists:campanas,id',
             'categoria' => 'required|in:' . self::CATEGORIAS,
@@ -163,6 +165,8 @@ final class GastoController extends Controller
 
     public function update(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'gastos.edit');
+
         $gasto = Gasto::find((int) $id);
 
         if ($gasto === null) {
@@ -202,6 +206,8 @@ final class GastoController extends Controller
 
     public function aprobar(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'gastos.edit');
+
         $gasto = Gasto::find((int) $id);
 
         if ($gasto === null) {
@@ -237,6 +243,8 @@ final class GastoController extends Controller
 
     public function rechazar(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'gastos.edit');
+
         $gasto = Gasto::find((int) $id);
 
         if ($gasto === null) {
@@ -267,6 +275,8 @@ final class GastoController extends Controller
      */
     public function pagar(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'gastos.edit');
+
         $gasto = Gasto::find((int) $id);
 
         if ($gasto === null) {
@@ -300,6 +310,8 @@ final class GastoController extends Controller
 
     public function reportarCNE(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'gastos.edit');
+
         $gasto = Gasto::find((int) $id);
 
         if ($gasto === null) {

@@ -43,6 +43,8 @@ final class VotanteController extends Controller
 
     public function index(Request $request): Response
     {
+        $this->autorizar($request, 'crm.view');
+
         $campanaId = $request->input('campana_id');
 
         // Este listado exige campana_id explicito; no se infiere.
@@ -108,6 +110,8 @@ final class VotanteController extends Controller
 
     public function store(Request $request): Response
     {
+        $this->autorizar($request, 'crm.create');
+
         $datos = $this->validate($request, [
             'campana_id' => 'required|integer|exists:campanas,id',
             'documento' => 'required|string|max:20',
@@ -157,6 +161,8 @@ final class VotanteController extends Controller
 
     public function show(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'crm.view');
+
         $votante = Votante::find((int) $id);
 
         if ($votante === null) {
@@ -187,6 +193,8 @@ final class VotanteController extends Controller
 
     public function update(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'crm.edit');
+
         $votante = Votante::find((int) $id);
 
         if ($votante === null) {
@@ -218,6 +226,8 @@ final class VotanteController extends Controller
 
     public function registrarContacto(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'crm.edit');
+
         $votante = Votante::find((int) $id);
 
         if ($votante === null) {
@@ -270,6 +280,8 @@ final class VotanteController extends Controller
 
     public function listarContactos(Request $request, string $id): Response
     {
+        $this->autorizar($request, 'crm.view');
+
         $votante = Votante::find((int) $id);
 
         if ($votante === null) {
@@ -308,6 +320,8 @@ final class VotanteController extends Controller
 
     public function estadisticas(Request $request): Response
     {
+        $this->autorizar($request, 'crm.view');
+
         $campanaId = $request->input('campana_id');
 
         if ($campanaId === null || $campanaId === '' || !is_numeric($campanaId)) {

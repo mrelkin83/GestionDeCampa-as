@@ -735,8 +735,8 @@ $web = static fn (string $metodo, string $ruta, array $campos = [], array $query
 $_SESSION = [];
 comprobar('sin sesion la gestion redirige al login', $web('GET', '/gestion/testigos')->status() === 302);
 $entrar($usuarioT1);
-comprobar('el testigo recibe 403 en la gestion', $web('GET', '/gestion/testigos')->status() === 403);
-comprobar('y en la cobertura y la importacion', $web('GET', '/gestion/testigos/cobertura')->status() === 403 && $web('GET', '/gestion/testigos/importar')->status() === 403);
+comprobar('el testigo se redirige a /testigos en la gestion', redirigeATestigos($web('GET', '/gestion/testigos')));
+comprobar('y en la cobertura y la importacion', redirigeATestigos($web('GET', '/gestion/testigos/cobertura')) && redirigeATestigos($web('GET', '/gestion/testigos/importar')));
 $entrar($analista);
 comprobar('el analista tampoco entra', $web('GET', '/gestion/testigos')->status() === 403);
 

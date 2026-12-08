@@ -133,6 +133,12 @@ final class PrecountRecord extends Model
         return $maxima === null ? 1 : ((int) $maxima) + 1;
     }
 
+    /** True si la excepcion es la colision de la clave unique_acta_version (carrera de versiones). */
+    public static function esColisionDeVersion(\PDOException $e): bool
+    {
+        return str_contains($e->getMessage(), 'unique_acta_version');
+    }
+
     public static function scopeByEstado(QueryBuilder $query, string $estado): QueryBuilder
     {
         return $query->where('precount_records.estado', '=', $estado);

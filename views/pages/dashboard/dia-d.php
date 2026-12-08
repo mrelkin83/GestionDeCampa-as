@@ -17,8 +17,10 @@
  * @var list<string> $ambitos
  * @var bool $puedeRevisar
  * @var bool $iaPresupuestoSuperado
+ * @var array<string, mixed>|null $iaSalud estado de la IA (Fase D4): alerta, motivos, cola
  * @var array<string, mixed>|null $testigos cobertura y llegadas (null sin permiso testigos.view)
  * @var array<string, mixed>|null $novedades contadores de incidencias y reclamaciones (null sin permisos .view)
+ * @var array<string, mixed>|null $anomalias resumen de anomalias y conciliacion (Fase K)
  */
 
 $this->extend('layouts/app');
@@ -33,6 +35,19 @@ $this->section('content');
     <div class="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
         Se alcanzo el presupuesto diario de lectura de actas con IA: las fotos nuevas ya no se leen
         automaticamente y requieren revision humana.
+    </div>
+<?php endif; ?>
+
+<?php if (!empty($iaSalud['alerta'])): ?>
+    <div class="mb-4 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert" data-alerta-ia>
+        <strong>La lectura de actas con IA esta degradada.</strong>
+        <?php if (in_array('primario_abierto', (array) ($iaSalud['motivos'] ?? []), true) || in_array('primario_en_prueba', (array) ($iaSalud['motivos'] ?? []), true)): ?>
+            El proveedor principal no responde<?= ($iaSalud['respaldos_disponibles'] ?? 0) > 0 ? ' y se esta usando un proveedor de respaldo.' : ' y no hay respaldo disponible: las fotos esperan en la cola y requieren revision humana mientras tanto.' ?>
+        <?php endif; ?>
+        <?php if (in_array('cola_ia_alta', (array) ($iaSalud['motivos'] ?? []), true)): ?>
+            Hay <?= (int) ($iaSalud['cola_pendiente'] ?? 0) ?> lecturas esperando en la cola de IA (umbral <?= (int) ($iaSalud['cola_umbral'] ?? 0) ?>).
+        <?php endif; ?>
+        Las actas de los testigos se siguen recibiendo y validando; solo se retrasa el segundo lector.
     </div>
 <?php endif; ?>
 
@@ -101,6 +116,31 @@ $this->section('content');
                 </table>
             </div>
         <?php endif; ?>
+    </section>
+<?php endif; ?>
+<?php if (!empty($anomalias)): ?>
+    <?php $nfA = static fn (int|float $n): string => number_format((float) $n, 0, ',', '.'); ?>
+    <section class="mb-6 rounded-lg border border-gray-200 bg-white p-5" aria-label="Anomalías y conciliación">
+        <h2 class="mb-1 text-sm font-semibold text-gray-900">Anomalías y conciliación de resultados</h2>
+        <p class="mb-4 text-xs text-gray-500">Reglas deterministas (sin IA): indicios para revisión humana, no pruebas.</p>
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+                <p class="text-xs text-gray-500">Anomalías críticas abiertas</p>
+                <p class="text-2xl font-semibold <?= $anomalias['criticas'] > 0 ? 'text-red-700' : 'text-gray-900' ?>"><?= $nfA($anomalias['criticas']) ?></p>
+                <p class="text-xs text-gray-500"><?= $nfA($anomalias['warning']) ?> advertencias · <?= $nfA($anomalias['info']) ?> informativas</p>
+                <a href="/dia-d/anomalias" class="text-xs text-primary-600 hover:text-primary-700">Ver anomalías</a>
+            </div>
+            <div>
+                <p class="text-xs text-gray-500">Mesas discrepantes entre fuentes</p>
+                <p class="text-2xl font-semibold <?= $anomalias['conciliacion']['discrepante'] > 0 ? 'text-red-700' : 'text-gray-900' ?>"><?= $nfA($anomalias['conciliacion']['discrepante']) ?></p>
+                <a href="/dia-d/conciliacion" class="text-xs text-primary-600 hover:text-primary-700">Ver conciliación</a>
+            </div>
+            <div>
+                <p class="text-xs text-gray-500">Mesas conciliadas</p>
+                <p class="text-2xl font-semibold text-green-700"><?= $nfA($anomalias['conciliacion']['conciliada']) ?></p>
+                <p class="text-xs text-gray-500"><?= $nfA($anomalias['conciliacion']['una_fuente']) ?> con una sola fuente</p>
+            </div>
+        </div>
     </section>
 <?php endif; ?>
 <?php if (!empty($novedades)): ?>
@@ -215,7 +255,8 @@ $this->section('content');
                 </span>
             </header>
 
-            <div class="space-y-4 p-5" data-resultados>
+            <div class="space-y-4 p-5" data-resultados
+                 data-cargo="<?= (int) $cargoId ?>" data-ambito="<?= $this->e((string) $ambito) ?>" data-ambito-id="<?= (int) $ambitoId ?>">
                 <?php if ($resultados['resultados'] === []): ?>
                     <p class="py-6 text-center text-sm text-gray-500">Todavia no hay actas validadas en este ambito.</p>
                 <?php endif; ?>
@@ -278,14 +319,6 @@ $this->section('content');
 <?php $this->endSection(); ?>
 
 <?php $this->section('scripts'); ?>
-<script>
-    // Flujo de resultados en vivo. El servidor solo emite cuando algo
-    // cambia de verdad, asi que cada evento recibido implica redibujar.
-    window.preconteoVivo = {
-        cargo: <?= (int) $cargoId ?>,
-        ambito: <?= json_encode($ambito) ?>,
-        ambitoId: <?= (int) $ambitoId ?>
-    };
-</script>
+<?php // Sin script en linea (CSP bloqueante): assets/js/preconteo.js lee data-cargo, data-ambito y data-ambito-id de [data-resultados]. ?>
 <script src="<?= asset('assets/js/preconteo.js') ?>" defer></script>
 <?php $this->endSection(); ?>

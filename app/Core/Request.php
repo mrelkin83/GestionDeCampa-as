@@ -341,24 +341,94 @@ final class Request
         // No se confia en X-Forwarded-For salvo que la app declare proxies:
         // es una cabecera que el cliente puede falsificar, y de la IP
         // depende el registro de auditoria de login.
-        $trusted = (array) Config::get('app.trusted_proxies', []);
+        $trusted = array_values(array_filter(
+            array_map('trim', (array) Config::get('app.trusted_proxies', [])),
+            static fn (string $p): bool => $p !== ''
+        ));
         $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
 
-        if ($trusted !== [] && in_array($remote, $trusted, true)) {
-            $forwarded = $this->header('x-forwarded-for');
+        if ($trusted === [] || !self::ipEnLista($remote, $trusted)) {
+            return $remote;
+        }
 
-            if ($forwarded !== null) {
-                $first = trim(explode(',', $forwarded)[0]);
+        $forwarded = $this->header('x-forwarded-for');
 
-                if (filter_var($first, FILTER_VALIDATE_IP) !== false) {
-                    return $first;
-                }
+        if ($forwarded === null || trim($forwarded) === '') {
+            return $remote;
+        }
+
+        // De derecha a izquierda: cada proxy de confianza agrega al cliente que
+        // le hablo al final de la lista. La primera IP que NO es de confianza
+        // es el cliente real; lo que haya a su izquierda lo puede inventar el
+        // cliente y se ignora. Una entrada invalida corta el recorrido.
+        $cadena = array_map('trim', explode(',', $forwarded));
+        $cliente = $remote;
+
+        for ($i = count($cadena) - 1; $i >= 0; --$i) {
+            $ip = $cadena[$i];
+
+            if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+                return $cliente;
+            }
+
+            $cliente = $ip;
+
+            if (!self::ipEnLista($ip, $trusted)) {
+                return $ip;
             }
         }
 
-        return $remote;
+        return $cliente;
     }
 
+    /**
+     * @param list<string> $lista IPs o rangos CIDR
+     */
+    private static function ipEnLista(string $ip, array $lista): bool
+    {
+        foreach ($lista as $item) {
+            if ($item === $ip) {
+                return true;
+            }
+
+            if (!str_contains($item, '/')) {
+                continue;
+            }
+
+            [$red, $bits] = explode('/', $item, 2);
+            $a = @inet_pton($ip);
+            $r = @inet_pton($red);
+
+            if ($a === false || $r === false || strlen($a) !== strlen($r) || !ctype_digit($bits)) {
+                continue;
+            }
+
+            $bits = (int) $bits;
+
+            if ($bits > strlen($a) * 8) {
+                continue;
+            }
+
+            $bytes = intdiv($bits, 8);
+            $resto = $bits % 8;
+
+            if (substr($a, 0, $bytes) !== substr($r, 0, $bytes)) {
+                continue;
+            }
+
+            if ($resto === 0) {
+                return true;
+            }
+
+            $mascara = (0xFF << (8 - $resto)) & 0xFF;
+
+            if ((ord($a[$bytes]) & $mascara) === (ord($r[$bytes]) & $mascara)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
     public function userAgent(): string
     {
         return $this->header('user-agent') ?? '';

@@ -36,6 +36,18 @@ require $base . '/app/Core/Autoloader.php';
 
 App\Core\App::boot($base);
 
+// Usuario de migracion (DDL): si .env define DB_MIGRATE_USERNAME se conecta con el;
+// el usuario de ejecucion (DB_USERNAME) no tiene DDL ni TRIGGER. Sin esas variables
+// se usan las credenciales normales (instalaciones locales de un solo usuario).
+$usuarioMigracion = (string) App\Core\Env::get('DB_MIGRATE_USERNAME', '');
+
+if ($usuarioMigracion !== '') {
+    $nombreConexion = (string) App\Core\Config::get('database.default', 'mysql');
+    App\Core\Config::set("database.connections.{$nombreConexion}.username", $usuarioMigracion);
+    App\Core\Config::set("database.connections.{$nombreConexion}.password", (string) App\Core\Env::get('DB_MIGRATE_PASSWORD', ''));
+    App\Core\Database::purge();
+}
+
 $opciones = getopt('', ['estado']);
 $soloEstado = array_key_exists('estado', $opciones);
 
@@ -165,7 +177,33 @@ if ($soloEstado) {
     exit(0);
 }
 
+/**
+ * Tras migrar (puede haber tablas nuevas) se reajustan los permisos del usuario de
+ * ejecucion: tabla por tabla, y solo SELECT/INSERT sobre `auditoria`.
+ */
+$sincronizarPermisos = static function () use ($pdo, $usuarioMigracion): void {
+    if ($usuarioMigracion === '') {
+        return;
+    }
+
+    $usuario = (string) App\Core\Env::get('DB_USERNAME', '');
+
+    if ($usuario === '' || $usuario === $usuarioMigracion) {
+        return;
+    }
+
+    $bd = (string) $pdo->query('SELECT DATABASE()')->fetchColumn();
+    $host = App\Support\PermisosBd::hostDelUsuario((string) App\Core\Env::get('DB_HOST', '127.0.0.1'), (string) App\Core\Env::get('DB_USER_HOST', ''));
+    $resultado = App\Support\PermisosBd::sincronizar($pdo, $bd, $usuario, $host);
+    fwrite(STDOUT, "Permisos de '{$usuario}'@'{$host}': {$resultado['ejecutadas']} sentencias.\n");
+
+    foreach ($resultado['errores'] as $error) {
+        fwrite(STDERR, "  AVISO permisos: {$error}\n");
+    }
+};
+
 if ($pendientes === []) {
+    $sincronizarPermisos();
     fwrite(STDOUT, "Nada que migrar: la base esta al dia.\n");
     exit(0);
 }
@@ -197,5 +235,6 @@ foreach ($pendientes as $nombre => $archivo) {
     fwrite(STDOUT, "  aplicada   {$nombre}\n");
 }
 
+$sincronizarPermisos();
 fwrite(STDOUT, "{$hechas} migraciones aplicadas.\n");
 exit(0);

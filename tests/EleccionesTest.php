@@ -439,7 +439,7 @@ $_SESSION = [];
 comprobar('sin sesion redirige a la entrada', $web('GET', '/electoral/elecciones')->status() === 302);
 
 $entrar($testigo);
-comprobar('un testigo no abre el listado: 403', $web('GET', '/electoral/elecciones')->status() === 403);
+comprobar('un testigo no abre el listado: redirige a /testigos', redirigeATestigos($web('GET', '/electoral/elecciones')));
 $entrar($coordinador);
 $menuCoord = $web('GET', '/perfil');
 comprobar('el coordinador no ve el enlace del menu y tampoco abre las pantallas', !str_contains($menuCoord->content(), '/electoral/elecciones')

@@ -57,6 +57,12 @@ DB_PORT="$(leer_env DB_PORT)"; DB_PORT="${DB_PORT:-3306}"
 DB_NAME="$(leer_env DB_DATABASE)"
 DB_USER="$(leer_env DB_USERNAME)"
 DB_PASS="$(leer_env DB_PASSWORD)"
+# Volcar triggers/rutinas o recrear la base exige mas que el usuario de ejecucion: se usa el
+# usuario de migracion (DB_MIGRATE_*) si existe; si no, el normal (instalacion de un solo usuario).
+if [[ -n "$(leer_env DB_MIGRATE_USERNAME)" ]]; then
+    DB_USER="$(leer_env DB_MIGRATE_USERNAME)"
+    DB_PASS="$(leer_env DB_MIGRATE_PASSWORD)"
+fi
 [[ -n "${DB_NAME}" && -n "${DB_USER}" ]] || fallar "DB_DATABASE o DB_USERNAME vacios en .env."
 
 ACTAS="${ACTAS_PATH:-$(leer_env ACTAS_PATH)}"

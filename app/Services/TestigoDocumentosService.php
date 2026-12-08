@@ -343,7 +343,7 @@ final class TestigoDocumentosService
             foreach ($campos as $i => $campo) {
                 $valor = $f[$campo] ?? '';
 
-                if ($campo === 'codigo') {
+                if ($campo === 'codigo' || (is_string($valor) && \App\Support\ExportSeguro::empiezaComoFormula($valor))) {
                     $hoja->setCellValueExplicit([$i + 1, $linea], (string) $valor, DataType::TYPE_STRING);
                 } else {
                     $hoja->setCellValue([$i + 1, $linea], $valor);

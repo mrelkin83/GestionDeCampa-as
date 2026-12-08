@@ -17,6 +17,7 @@ use App\Controllers\Api\AuditoriaController;
 use App\Controllers\Api\PrecountController;
 use App\Controllers\Web\AjustesWebController;
 use App\Controllers\Web\AnalyticsWebController;
+use App\Controllers\Web\AnomaliasWebController;
 use App\Controllers\Web\AuditoriaWebController;
 use App\Controllers\Web\AutenticidadWebController;
 use App\Controllers\Web\AuthWebController;
@@ -59,7 +60,7 @@ $router->get('/', static fn (): Response => Response::redirect('/dashboard'));
 | Aplicacion (requiere sesion)
 |----------------------------------------------------------------------
 */
-$router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void {
+$router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $router): void {
 
     $router->post('/logout', [AuthWebController::class, 'salir']);
 
@@ -74,11 +75,27 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
     $router->get('/dia-d/autenticidad', [AutenticidadWebController::class, 'index'])
         ->middleware('permission:diad.actas.validate');
 
+    // Anomalias y conciliacion de resultados (Fase K, deterministas): ver con tablero.view o actas.validate;
+    // cambiar el estado de una anomalia exige actas.validate. Las rutas fijas (exportar) van antes de '/{id}'.
+    $router->get('/dia-d/anomalias', [AnomaliasWebController::class, 'index'])
+        ->middleware('permission:diad.tablero.view,diad.actas.validate');
+    $router->get('/dia-d/anomalias/exportar', [AnomaliasWebController::class, 'exportar'])
+        ->middleware('permission:diad.tablero.view,diad.actas.validate');
+    $router->post('/dia-d/anomalias/{id}', [AnomaliasWebController::class, 'revisar'])
+        ->middleware('permission:diad.actas.validate');
+    $router->get('/dia-d/conciliacion', [AnomaliasWebController::class, 'conciliacion'])
+        ->middleware('permission:diad.tablero.view,diad.actas.validate');
+    $router->get('/dia-d/conciliacion/exportar', [AnomaliasWebController::class, 'exportarConciliacion'])
+        ->middleware('permission:diad.tablero.view,diad.actas.validate');
+
     // Revision de actas: foto | digitado | IA. Validar es accion de coordinacion.
     $router->get('/dia-d/acta/{id}', [RevisionActaWebController::class, 'ver'])
         ->middleware('permission:diad.actas.validate');
     $router->post('/dia-d/acta/{id}/validar', [RevisionActaWebController::class, 'resolver'])
         ->middleware('permission:diad.actas.validate');
+    // Lectura de IA a demanda (ignora la politica de lectura).
+    $router->post('/dia-d/acta/{id}/leer-ia', [RevisionActaWebController::class, 'leerConIa'])
+        ->middleware('permission:diad.actas.validate', 'throttle:30,1');
     // Resolver una alerta del acta (nota obligatoria). La usa assets/js/revision-alertas.js
     // y comparte controlador con /api/internal/preconteo/alertas/{id}/resolver.
     $router->post('/dia-d/alertas/{id}/resolver/datos', [PrecountController::class, 'resolverAlerta'])
@@ -144,6 +161,13 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
         ->middleware('permission:ajustes.ia', 'throttle:10,1');
     $router->post('/ajustes/ia/datos/proveedores/{id}/probar', [AjustesIaController::class, 'probar'])
         ->middleware('permission:ajustes.ia', 'throttle:10,1');
+    // Fase D4: cadena de respaldo, precios por modelo y cortacircuitos.
+    $router->put('/ajustes/ia/datos/respaldo', [AjustesIaController::class, 'respaldo'])
+        ->middleware('permission:ajustes.ia');
+    $router->put('/ajustes/ia/datos/precios', [AjustesIaController::class, 'precio'])
+        ->middleware('permission:ajustes.ia');
+    $router->post('/ajustes/ia/datos/circuitos/{id}/restablecer', [AjustesIaController::class, 'restablecerCircuito'])
+        ->middleware('permission:ajustes.ia');
 
     // Configuracion de elecciones, cargos y candidatos (electoral.configurar).
     $router->get('/electoral/elecciones', [EleccionWebController::class, 'index'])
@@ -235,61 +259,107 @@ $router->middleware(['web.auth', 'csrf'])->group(function (Router $router): void
     $router->post('/gestion/puestos/{id}/asignaciones', [GestionTestigosWebController::class, 'asignarEnPuesto'])
         ->middleware('permission:testigos.manage');
     // Votantes
-    $router->get('/votantes', [VotanteWebController::class, 'index']);
+    $router->get('/votantes', [VotanteWebController::class, 'index'])
+        ->middleware('permission:crm.view');
     // '/nuevo' va antes de '/{id}': el enrutador resuelve en orden de
     // registro y, al contrario, "nuevo" entraria como si fuera un id.
-    $router->get('/votantes/nuevo', [VotanteWebController::class, 'crear']);
-    $router->post('/votantes', [VotanteWebController::class, 'guardar']);
-    $router->get('/votantes/{id}', [VotanteWebController::class, 'ver']);
-    $router->get('/votantes/{id}/editar', [VotanteWebController::class, 'editar']);
-    $router->post('/votantes/{id}', [VotanteWebController::class, 'actualizar']);
-    $router->post('/votantes/{id}/contacto', [VotanteWebController::class, 'registrarContacto']);
+    $router->get('/votantes/nuevo', [VotanteWebController::class, 'crear'])
+        ->middleware('permission:crm.create');
+    $router->post('/votantes', [VotanteWebController::class, 'guardar'])
+        ->middleware('permission:crm.create');
+    $router->get('/votantes/{id}', [VotanteWebController::class, 'ver'])
+        ->middleware('permission:crm.view');
+    $router->get('/votantes/{id}/editar', [VotanteWebController::class, 'editar'])
+        ->middleware('permission:crm.edit');
+    $router->post('/votantes/{id}', [VotanteWebController::class, 'actualizar'])
+        ->middleware('permission:crm.edit');
+    $router->post('/votantes/{id}/contacto', [VotanteWebController::class, 'registrarContacto'])
+        ->middleware('permission:crm.edit');
 
     // Segmentos
-    $router->get('/segmentos', [SegmentoWebController::class, 'index']);
-    $router->get('/segmentos/nuevo', [SegmentoWebController::class, 'crear']);
-    $router->post('/segmentos', [SegmentoWebController::class, 'guardar']);
-    $router->post('/segmentos/{id}/recalcular', [SegmentoWebController::class, 'recalcularSegmento']);
-    $router->post('/segmentos/{id}/borrar', [SegmentoWebController::class, 'borrar']);
+    $router->get('/segmentos', [SegmentoWebController::class, 'index'])
+        ->middleware('permission:crm.view');
+    $router->get('/segmentos/nuevo', [SegmentoWebController::class, 'crear'])
+        ->middleware('permission:crm.edit');
+    $router->post('/segmentos', [SegmentoWebController::class, 'guardar'])
+        ->middleware('permission:crm.edit');
+    $router->post('/segmentos/{id}/recalcular', [SegmentoWebController::class, 'recalcularSegmento'])
+        ->middleware('permission:crm.edit');
+    $router->post('/segmentos/{id}/borrar', [SegmentoWebController::class, 'borrar'])
+        ->middleware('permission:crm.edit');
 
     // Eventos
-    $router->get('/eventos', [EventoWebController::class, 'index']);
-    $router->get('/eventos/nuevo', [EventoWebController::class, 'crear']);
-    $router->post('/eventos', [EventoWebController::class, 'guardar']);
-    $router->get('/eventos/{id}', [EventoWebController::class, 'ver']);
-    $router->post('/eventos/{id}/estado', [EventoWebController::class, 'cambiarEstado']);
-    $router->post('/eventos/{id}/confirmar', [EventoWebController::class, 'confirmar']);
+    $router->get('/eventos', [EventoWebController::class, 'index'])
+        ->middleware('permission:eventos.view');
+    $router->get('/eventos/nuevo', [EventoWebController::class, 'crear'])
+        ->middleware('permission:eventos.create');
+    $router->post('/eventos', [EventoWebController::class, 'guardar'])
+        ->middleware('permission:eventos.create');
+    $router->get('/eventos/{id}', [EventoWebController::class, 'ver'])
+        ->middleware('permission:eventos.view');
+    $router->post('/eventos/{id}/estado', [EventoWebController::class, 'cambiarEstado'])
+        ->middleware('permission:eventos.edit');
+    $router->post('/eventos/{id}/confirmar', [EventoWebController::class, 'confirmar'])
+        ->middleware('permission:eventos.edit');
 
     // Comunicacion
-    $router->get('/comunicacion/templates', [ComunicacionWebController::class, 'plantillas']);
-    $router->post('/comunicacion/templates', [ComunicacionWebController::class, 'guardarPlantilla']);
-    $router->post('/comunicacion/templates/{id}/borrar', [ComunicacionWebController::class, 'borrarPlantilla']);
-    $router->get('/comunicacion/campanas', [ComunicacionWebController::class, 'envios']);
-    $router->post('/comunicacion/campanas', [ComunicacionWebController::class, 'guardarEnvio']);
-    $router->post('/comunicacion/campanas/{id}/enviar', [ComunicacionWebController::class, 'enviar']);
-    $router->post('/comunicacion/campanas/{id}/cancelar', [ComunicacionWebController::class, 'cancelar']);
-    $router->get('/comunicacion/mensajes', [ComunicacionWebController::class, 'mensajes']);
-    $router->post('/comunicacion/mensajes/{id}/reenviar', [ComunicacionWebController::class, 'reenviar']);
+    $router->get('/comunicacion/templates', [ComunicacionWebController::class, 'plantillas'])
+        ->middleware('permission:comunicacion.view');
+    $router->post('/comunicacion/templates', [ComunicacionWebController::class, 'guardarPlantilla'])
+        ->middleware('permission:comunicacion.create');
+    $router->post('/comunicacion/templates/{id}/borrar', [ComunicacionWebController::class, 'borrarPlantilla'])
+        ->middleware('permission:comunicacion.create');
+    $router->get('/comunicacion/campanas', [ComunicacionWebController::class, 'envios'])
+        ->middleware('permission:comunicacion.view');
+    $router->post('/comunicacion/campanas', [ComunicacionWebController::class, 'guardarEnvio'])
+        ->middleware('permission:comunicacion.create');
+    $router->post('/comunicacion/campanas/{id}/enviar', [ComunicacionWebController::class, 'enviar'])
+        ->middleware('permission:comunicacion.send');
+    $router->post('/comunicacion/campanas/{id}/cancelar', [ComunicacionWebController::class, 'cancelar'])
+        ->middleware('permission:comunicacion.send');
+    $router->get('/comunicacion/mensajes', [ComunicacionWebController::class, 'mensajes'])
+        ->middleware('permission:comunicacion.view');
+    $router->post('/comunicacion/mensajes/{id}/reenviar', [ComunicacionWebController::class, 'reenviar'])
+        ->middleware('permission:comunicacion.send');
 
     // Finanzas
-    $router->get('/donantes', [FinanzasWebController::class, 'donantes']);
-    $router->post('/donantes', [FinanzasWebController::class, 'guardarDonante']);
-    $router->get('/donaciones', [FinanzasWebController::class, 'donaciones']);
-    $router->post('/donaciones', [FinanzasWebController::class, 'guardarDonacion']);
-    $router->post('/donaciones/{id}/resolver', [FinanzasWebController::class, 'resolverDonacion']);
-    $router->get('/gastos', [FinanzasWebController::class, 'gastos']);
-    $router->post('/gastos', [FinanzasWebController::class, 'guardarGasto']);
-    $router->post('/gastos/{id}/resolver', [FinanzasWebController::class, 'resolverGasto']);
+    $router->get('/donantes', [FinanzasWebController::class, 'donantes'])
+        ->middleware('permission:donaciones.view');
+    $router->post('/donantes', [FinanzasWebController::class, 'guardarDonante'])
+        ->middleware('permission:donaciones.create');
+    $router->get('/donaciones', [FinanzasWebController::class, 'donaciones'])
+        ->middleware('permission:donaciones.view');
+    $router->post('/donaciones', [FinanzasWebController::class, 'guardarDonacion'])
+        ->middleware('permission:donaciones.create');
+    $router->post('/donaciones/{id}/resolver', [FinanzasWebController::class, 'resolverDonacion'])
+        ->middleware('permission:donaciones.edit');
+    $router->get('/gastos', [FinanzasWebController::class, 'gastos'])
+        ->middleware('permission:gastos.view');
+    $router->post('/gastos', [FinanzasWebController::class, 'guardarGasto'])
+        ->middleware('permission:gastos.create');
+    $router->post('/gastos/{id}/resolver', [FinanzasWebController::class, 'resolverGasto'])
+        ->middleware('permission:gastos.edit');
 
     // Analitica y reportes
-    $router->get('/analytics', [AnalyticsWebController::class, 'panel']);
-    $router->get('/analytics/reportes', [AnalyticsWebController::class, 'reportes']);
-    $router->post('/analytics/reportes', [AnalyticsWebController::class, 'generar']);
-    $router->get('/analytics/reportes/{id}/descargar', [AnalyticsWebController::class, 'descargar']);
-    $router->post('/analytics/reportes/{id}/borrar', [AnalyticsWebController::class, 'borrar']);
+    $router->get('/analytics', [AnalyticsWebController::class, 'panel'])
+        ->middleware('permission:analytics.view');
+    $router->get('/analytics/reportes', [AnalyticsWebController::class, 'reportes'])
+        ->middleware('permission:reportes.view');
+    $router->post('/analytics/reportes', [AnalyticsWebController::class, 'generar'])
+        ->middleware('permission:reportes.create');
+    $router->get('/analytics/reportes/{id}/descargar', [AnalyticsWebController::class, 'descargar'])
+        ->middleware('permission:reportes.view');
+    $router->post('/analytics/reportes/{id}/borrar', [AnalyticsWebController::class, 'borrar'])
+        ->middleware('permission:reportes.delete');
+    // Vistas de analitica con permiso propio del dominio: van antes de '/analytics/{vista}'.
+    $router->get('/analytics/votantes', [AnalyticsWebController::class, 'panel'])
+        ->middleware('permission:crm.view');
+    $router->get('/analytics/financiero', [AnalyticsWebController::class, 'panel'])
+        ->middleware('permission:donaciones.view');
     // Las dos vistas restantes de analitica comparten controlador: el
     // segundo parametro de panel() decide que calculo se pide.
-    $router->get('/analytics/{vista}', [AnalyticsWebController::class, 'panel']);
+    $router->get('/analytics/{vista}', [AnalyticsWebController::class, 'panel'])
+        ->middleware('permission:analytics.view');
 
     // Cuenta
     $router->get('/perfil', [CuentaWebController::class, 'perfil']);
