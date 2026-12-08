@@ -44,6 +44,8 @@ final class PrecountController extends Controller
 {
     /** Imagenes de acta que se aceptan por reporte. */
     private const MAX_IMAGENES = 5;
+    /** Intentos al insertar un acta ante una colision de version simultanea. */
+    private const INTENTOS_VERSION = 3;
 
     /** Roles que pueden capturar actas de cualquier mesa. */
     private const ROLES_SIN_ASIGNACION = ['coordinador', 'admin_campana', 'super_admin'];
@@ -190,21 +192,31 @@ final class PrecountController extends Controller
         $ambitoId = (int) $datos['scope_id'];
         $cargoId = (int) $datos['election_position_id'];
 
-        $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
-        $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
+        // Ruta publica de sondeo (el respaldo del SSE): 2 s compartidos entre todos los clientes
+        // del mismo ambito, para que 200 tableros no hagan 200 consultas por intervalo.
+        $datosRespuesta = \App\Support\CacheCorta::recordar(
+            "resultados:{$ambito}:{$ambitoId}:{$cargoId}",
+            2,
+            function () use ($ambito, $ambitoId, $cargoId): array {
+                $resultados = $this->agregados->obtenerResultados($ambito, $ambitoId, $cargoId);
+                $info = $this->agregados->infoAmbito($ambito, $ambitoId, $cargoId);
 
-        return $this->success([
-            'scope' => $ambito,
-            'scope_id' => $ambitoId,
-            'scope_nombre' => $info['nombre'],
-            'election_position_id' => $cargoId,
-            'total_votos' => $resultados['total_votos'],
-            'total_mesas' => $info['total_mesas'],
-            'mesas_reportadas' => $info['mesas_reportadas'],
-            'porcentaje_avance' => $info['porcentaje_avance'],
-            'resultados' => $resultados['resultados'],
-            'ganador' => $resultados['ganador'],
-        ]);
+                return [
+                    'scope' => $ambito,
+                    'scope_id' => $ambitoId,
+                    'scope_nombre' => $info['nombre'],
+                    'election_position_id' => $cargoId,
+                    'total_votos' => $resultados['total_votos'],
+                    'total_mesas' => $info['total_mesas'],
+                    'mesas_reportadas' => $info['mesas_reportadas'],
+                    'porcentaje_avance' => $info['porcentaje_avance'],
+                    'resultados' => $resultados['resultados'],
+                    'ganador' => $resultados['ganador'],
+                ];
+            }
+        );
+
+        return $this->success($datosRespuesta);
     }
 
     public function getProgreso(Request $request): Response
@@ -216,27 +228,30 @@ final class PrecountController extends Controller
         ]);
 
         $cargoId = (int) $datos['election_position_id'];
-        $mesaIds = $this->mesasDelFiltro($datos);
+        $filtro = $this->subconsultaDelFiltro($datos);
 
-        $contar = function (?string $estado) use ($cargoId, $mesaIds): int {
-            $query = MesaCargoStatus::query();
-            MesaCargoStatus::scopeCargo($query, $cargoId);
+        // Una sola consulta agrupada por estado (antes cuatro COUNT) y el territorio como
+        // subconsulta, no como una lista de ids (16.000 en un departamento grande).
+        $sql = 'SELECT s.`estado`, COUNT(*) AS n FROM `mesa_cargo_status` s WHERE s.`cargo_id` = ?';
+        $bindings = [$cargoId];
 
-            if ($mesaIds !== null) {
-                $query->whereIn('mesa_cargo_status.mesa_id', $mesaIds);
-            }
+        if ($filtro !== null) {
+            $sql .= ' AND s.`mesa_id` IN (' . $filtro[0] . ')';
+            $bindings = [...$bindings, ...$filtro[1]];
+        }
 
-            if ($estado === 'REPORTADAS') {
-                MesaCargoStatus::scopeReportadas($query);
-            } elseif ($estado !== null) {
-                MesaCargoStatus::scopeByEstado($query, $estado);
-            }
+        $porEstado = [];
 
-            return $query->count();
-        };
+        foreach (Database::connection()->select($sql . ' GROUP BY s.`estado`', $bindings) as $f) {
+            $porEstado[(string) $f['estado']] = (int) $f['n'];
+        }
 
-        $total = $contar(null);
-        $reportadas = $contar('REPORTADAS');
+        $total = array_sum($porEstado);
+        $reportadas = 0;
+
+        foreach (MesaCargoStatus::REPORTADOS as $estado) {
+            $reportadas += $porEstado[$estado] ?? 0;
+        }
 
         // Actas recibidas en la ultima hora: medida honesta de actividad en
         // vivo. El tablero mostraba antes una cifra fija e inventada de
@@ -245,16 +260,16 @@ final class PrecountController extends Controller
         $actas = PrecountRecord::where('precount_records.election_position_id', '=', $cargoId)
             ->where('precount_records.created_at', '>=', Dates::toSql(Dates::now()->modify('-1 hour')));
 
-        if ($mesaIds !== null) {
-            $actas->whereIn('precount_records.polling_table_id', $mesaIds);
+        if ($filtro !== null) {
+            $actas->whereRaw('precount_records.polling_table_id IN (' . $filtro[0] . ')', $filtro[1]);
         }
 
         return $this->success([
             'election_position_id' => $cargoId,
             'total_mesas' => $total,
             'reportadas' => $reportadas,
-            'observadas' => $contar('OBSERVADA'),
-            'validadas' => $contar('VALIDADA'),
+            'observadas' => $porEstado['OBSERVADA'] ?? 0,
+            'validadas' => $porEstado['VALIDADA'] ?? 0,
             'pendientes' => $total - $reportadas,
             'porcentaje_avance' => $total > 0 ? round(($reportadas / $total) * 100, 2) : 0,
             'actas_ultima_hora' => $actas->count(),
@@ -270,7 +285,7 @@ final class PrecountController extends Controller
             'departamento_id' => 'nullable|integer',
         ]);
 
-        $mesaIds = $this->mesasDelFiltro($datos);
+        $filtro = $this->subconsultaDelFiltro($datos);
 
         $sql = 'SELECT v.`id`, v.`tipo`, v.`severidad`, v.`mensaje`, v.`created_at`,'
             . ' r.`polling_table_id`, m.`numero` AS mesa_numero'
@@ -283,13 +298,9 @@ final class PrecountController extends Controller
 
         $bindings = [(int) $datos['election_position_id']];
 
-        if ($mesaIds !== null) {
-            if ($mesaIds === []) {
-                return $this->success([]);
-            }
-
-            $sql .= ' AND r.`polling_table_id` IN (' . implode(', ', array_fill(0, count($mesaIds), '?')) . ')';
-            $bindings = [...$bindings, ...$mesaIds];
+        if ($filtro !== null) {
+            $sql .= ' AND r.`polling_table_id` IN (' . $filtro[0] . ')';
+            $bindings = [...$bindings, ...$filtro[1]];
         }
 
         // Primero lo critico: es el orden en que un coordinador necesita
@@ -404,13 +415,37 @@ final class PrecountController extends Controller
             }
         }
 
+        // Serializa los envios de la MISMA mesa y cargo (reenvios simultaneos del testigo, dos
+        // dispositivos): en la prueba de carga, 5 envios a la vez de una mesa daban 20 % de 500
+        // (colision de version o interbloqueo) y miles de esperas de bloqueo de fila. Con el
+        // candado, el segundo espera al primero, ve su acta ya confirmada y responde como reintento.
+        $candado = $this->tomarCandadoActa((int) $datos['polling_table_id'], $cargoId);
+
+        try {
+        if ($candado && $uuid !== null) {
+            $previa = $this->actaPorUuid($uuid, $usuario);
+
+            if ($previa !== null) {
+                return $previa;
+            }
+        }
+
         $imagenesRechazadas = 0;
         $evidenciasParaLeer = [];
+        $intento = 0;
+
+        // Dos envios simultaneos de la misma mesa/cargo pueden calcular la misma
+        // version: gana uno (unique_acta_version) y el otro recalcula y reintenta.
+        do {
+        $reintentar = false;
+        ++$intento;
 
         try {
             $resultado = Database::connection()->transaction(
             function () use ($datos, $resultados, $cargoId, $uuid, $imagenes, $metadatosImagenes, $usuario, $gps, $request, &$imagenesRechazadas, &$evidenciasParaLeer): array {
                 $mesaId = (int) $datos['polling_table_id'];
+                $imagenesRechazadas = 0;
+                $evidenciasParaLeer = [];
 
                 // Cada reporte guarda su propia version: una correccion no
                 // borra lo que se dijo antes.
@@ -500,6 +535,12 @@ final class PrecountController extends Controller
             }
             );
         } catch (\PDOException $e) {
+            if ((PrecountRecord::esColisionDeVersion($e) || self::esInterbloqueo($e)) && $intento < self::INTENTOS_VERSION) {
+                $reintentar = true;
+
+                continue;
+            }
+
             // Dos envios simultaneos del mismo uuid: gana el primero y el otro responde como reintento.
             $previa = $uuid !== null && str_contains($e->getMessage(), 'uuid_cliente')
                 ? $this->actaPorUuid($uuid, $usuario)
@@ -510,6 +551,12 @@ final class PrecountController extends Controller
             }
 
             return $previa;
+        }
+        } while ($reintentar);
+        } finally {
+            if ($candado) {
+                $this->soltarCandadoActa((int) $datos['polling_table_id'], $cargoId);
+            }
         }
 
         Auditoria::registrar('acta.crear', 'precount_record', (int) $resultado['record_id'], [
@@ -540,6 +587,33 @@ final class PrecountController extends Controller
         }
 
         return $this->created($resultado, 'Acta registrada exitosamente');
+    }
+
+    /** Candado de aplicacion (GET_LOCK) por mesa y cargo. False si no se obtuvo en 10 s: se sigue sin el. */
+    private function tomarCandadoActa(int $mesaId, int $cargoId): bool
+    {
+        try {
+            $fila = Database::connection()->selectOne('SELECT GET_LOCK(?, 10) AS ok', ["acta:{$mesaId}:{$cargoId}"]);
+
+            return (int) ($fila['ok'] ?? 0) === 1;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function soltarCandadoActa(int $mesaId, int $cargoId): void
+    {
+        try {
+            Database::connection()->selectOne('SELECT RELEASE_LOCK(?) AS ok', ["acta:{$mesaId}:{$cargoId}"]);
+        } catch (\Throwable) {
+            // El candado se libera solo al cerrar la conexion.
+        }
+    }
+
+    /** True si la excepcion es un interbloqueo de InnoDB (error 1213): la transaccion se puede repetir. */
+    private static function esInterbloqueo(\PDOException $e): bool
+    {
+        return (int) ($e->errorInfo[1] ?? 0) === 1213 || str_contains($e->getMessage(), 'Deadlock found');
     }
 
     /**
@@ -641,6 +715,37 @@ final class PrecountController extends Controller
         ], 'Acta ' . ($validar ? 'validada' : 'marcada como observada'));
     }
 
+    /**
+     * Lectura de IA a demanda de un acta (supervisor): ignora la politica de lectura
+     * (todas | alertas | muestra), pero respeta el interruptor y el presupuesto de IA.
+     * El trabajo corre en segundo plano; el resultado aparece en la revision del acta.
+     */
+    public function leerConIa(Request $request, string $id): Response
+    {
+        $record = PrecountRecord::find((int) $id);
+
+        if ($record === null) {
+            return $this->notFound('Acta no encontrada');
+        }
+
+        try {
+            $encoladas = $this->lecturas->forzar($record);
+        } catch (\RuntimeException $e) {
+            return $this->error($e->getMessage(), 409);
+        }
+
+        Auditoria::registrar('acta.leer_ia', 'precount_record', (int) $record->getKey(), [
+            'mesa_id' => (int) $record->getAttribute('polling_table_id'),
+            'cargo_id' => (int) $record->getAttribute('election_position_id'),
+            'fotos_encoladas' => $encoladas,
+        ]);
+
+        return $this->success([
+            'record_id' => (int) $record->getKey(),
+            'fotos_encoladas' => $encoladas,
+        ], $encoladas > 0 ? 'Lectura con IA encolada.' : 'No hay fotos pendientes de leer con IA.');
+    }
+
     public function listarActas(Request $request): Response
     {
         $datos = $this->validate($request, [
@@ -656,6 +761,16 @@ final class PrecountController extends Controller
             'pollingTable.puestoVotacion.municipio'
         );
 
+        // Quien no valida solo ve las actas que el mismo reporto: ni GPS, ni
+        // dispositivo, ni usuario de otros testigos.
+        if (!$this->puedeVerIa($request)) {
+            $query->whereRaw(
+                'EXISTS (SELECT 1 FROM `precount_metadata` pm WHERE pm.`precount_record_id` = `precount_records`.`id`'
+                . ' AND pm.`reportado_por_usuario_id` = ?)',
+                [(int) $this->user($request)->getKey()]
+            );
+        }
+
         if (isset($datos['estado'])) {
             PrecountRecord::scopeByEstado($query, (string) $datos['estado']);
         }
@@ -665,13 +780,9 @@ final class PrecountController extends Controller
         }
 
         if (isset($datos['municipality_id'])) {
-            $mesaIds = $this->agregados->mesasDelAmbito('MUNICIPIO', (int) $datos['municipality_id']);
-
-            if ($mesaIds === []) {
-                return $this->success(['data' => [], 'total' => 0, 'per_page' => 50, 'current_page' => 1, 'last_page' => 1]);
-            }
-
-            $query->whereIn('precount_records.polling_table_id', $mesaIds);
+            // Subconsulta, no lista de ids: un municipio grande tiene miles de mesas.
+            [$sub, $subBind] = $this->agregados->subconsultaMesas('MUNICIPIO', (int) $datos['municipality_id']);
+            $query->whereRaw('precount_records.polling_table_id IN (' . $sub . ')', $subBind);
         }
 
         [$perPage, $page] = $this->paginationParams($request, 50);
@@ -808,20 +919,20 @@ final class PrecountController extends Controller
     }
 
     /**
-     * Mesas que acotan la consulta segun municipio o departamento.
-     * Devuelve null si no hay filtro territorial.
+     * Subconsulta de ids de mesa que acota la consulta segun municipio o departamento,
+     * o null si no hay filtro territorial.
      *
      * @param array<string, mixed> $datos
-     * @return list<int>|null
+     * @return array{0: string, 1: list<int>}|null
      */
-    private function mesasDelFiltro(array $datos): ?array
+    private function subconsultaDelFiltro(array $datos): ?array
     {
         if (isset($datos['municipality_id'])) {
-            return $this->agregados->mesasDelAmbito('MUNICIPIO', (int) $datos['municipality_id']);
+            return $this->agregados->subconsultaMesas('MUNICIPIO', (int) $datos['municipality_id']);
         }
 
         if (isset($datos['departamento_id'])) {
-            return $this->agregados->mesasDelAmbito('DEPARTAMENTO', (int) $datos['departamento_id']);
+            return $this->agregados->subconsultaMesas('DEPARTAMENTO', (int) $datos['departamento_id']);
         }
 
         return null;

@@ -8,8 +8,12 @@ use App\Core\Controller;
 use App\Core\Request;
 use App\Core\Response;
 use App\Services\Auditoria;
+use App\Services\CortacircuitosIa;
+use App\Services\E14\PoliticaLecturaIa;
+use App\Services\PreciosIaService;
 use App\Services\ProveedorIaException;
 use App\Services\ProveedorIaService;
+use App\Services\SaludIaService;
 use RuntimeException;
 
 /**
@@ -22,8 +26,13 @@ use RuntimeException;
  */
 final class AjustesIaController extends Controller
 {
-    public function __construct(private readonly ProveedorIaService $proveedores = new ProveedorIaService())
-    {
+    public function __construct(
+        private readonly ProveedorIaService $proveedores = new ProveedorIaService(),
+        private readonly PreciosIaService $precios = new PreciosIaService(),
+        private readonly CortacircuitosIa $circuito = new CortacircuitosIa(),
+        private readonly SaludIaService $salud = new SaludIaService(),
+        private readonly PoliticaLecturaIa $politica = new PoliticaLecturaIa()
+    ) {
     }
 
     public function index(Request $request): Response
@@ -132,6 +141,8 @@ final class AjustesIaController extends Controller
         $datos = $this->validate($request, [
             'e14_habilitada' => 'sometimes|boolean',
             'tope_diario_usd' => 'sometimes|nullable|numeric|min:0|max:100000',
+            'politica_lectura' => 'sometimes|in:' . implode(',', PoliticaLecturaIa::POLITICAS),
+            'muestra_porcentaje' => 'sometimes|integer|min:1|max:100',
         ]);
 
         $antes = $this->proveedores->generales();
@@ -146,13 +157,103 @@ final class AjustesIaController extends Controller
             'tope_diario_usd' => ['antes' => $antes['tope_diario_usd'], 'despues' => $tope],
         ]);
 
+        // Politica de lectura (todas | alertas | muestra): cambio auditado con el valor anterior.
+        if (array_key_exists('politica_lectura', $datos) || array_key_exists('muestra_porcentaje', $datos)) {
+            $antesPolitica = $this->politica->configuracion();
+            $nuevaPolitica = array_key_exists('politica_lectura', $datos) ? (string) $datos['politica_lectura'] : null;
+            $nuevoPorcentaje = array_key_exists('muestra_porcentaje', $datos) ? (int) $datos['muestra_porcentaje'] : null;
+
+            $this->politica->guardar($nuevaPolitica, $nuevoPorcentaje, $usuario === null ? null : (int) $usuario->getKey());
+
+            Auditoria::registrar('ia.politica_lectura.actualizar', 'ajustes', null, [
+                'politica' => ['antes' => $antesPolitica['politica'], 'despues' => $this->politica->configuracion()['politica']],
+                'muestra_porcentaje' => ['antes' => $antesPolitica['muestra_porcentaje'], 'despues' => $this->politica->configuracion()['muestra_porcentaje']],
+            ]);
+        }
+
         return $this->success($this->estado(), 'Ajustes guardados.');
     }
 
-    /** @return array{proveedores: list<array<string, mixed>>, generales: array<string, mixed>} */
+    /**
+     * Cadena de respaldo (D4): $orden son ids de proveedores en el orden en que se usan
+     * cuando falla el activo. Una lista vacia deja la cadena sin respaldos.
+     */
+    public function respaldo(Request $request): Response
+    {
+        $datos = $this->validate($request, ['orden' => 'sometimes|array']);
+        $orden = array_values(array_map('intval', (array) ($datos['orden'] ?? [])));
+        $antes = $this->proveedores->respaldoIds();
+
+        try {
+            $this->proveedores->guardarRespaldo($orden);
+        } catch (ProveedorIaException $e) {
+            return $this->falla($e);
+        }
+
+        Auditoria::registrar('ia.respaldo.actualizar', 'ia_proveedor', null, ['antes' => $antes, 'despues' => $this->proveedores->respaldoIds()]);
+
+        return $this->success($this->estado(), 'Cadena de respaldo guardada.');
+    }
+
+    /** Precio por proveedor + modelo (D4). Sin precios (los dos vacios) borra la sobrescritura. */
+    public function precio(Request $request): Response
+    {
+        $datos = $this->validate($request, [
+            'proveedor_id' => 'required|integer|min:1',
+            'modelo' => 'required|string|max:150',
+            'precio_entrada_millon' => 'sometimes|nullable|numeric|min:0',
+            'precio_salida_millon' => 'sometimes|nullable|numeric|min:0',
+        ]);
+
+        $entrada = ($datos['precio_entrada_millon'] ?? null) === null || $datos['precio_entrada_millon'] === '' ? null : (float) $datos['precio_entrada_millon'];
+        $salida = ($datos['precio_salida_millon'] ?? null) === null || $datos['precio_salida_millon'] === '' ? null : (float) $datos['precio_salida_millon'];
+
+        try {
+            $this->precios->guardar((int) $datos['proveedor_id'], (string) $datos['modelo'], $entrada, $salida);
+        } catch (ProveedorIaException $e) {
+            return $this->falla($e);
+        }
+
+        Auditoria::registrar('ia.precio.actualizar', 'ia_proveedor', (int) $datos['proveedor_id'], [
+            'modelo' => (string) $datos['modelo'],
+            'entrada' => $entrada,
+            'salida' => $salida,
+        ]);
+
+        return $this->success($this->estado(), 'Precio guardado.');
+    }
+
+    /** Cierra a mano el cortacircuitos de un proveedor (el administrador sabe que ya volvio). */
+    public function restablecerCircuito(Request $request, string $id): Response
+    {
+        $this->circuito->restablecer((int) $id);
+        Auditoria::registrar('ia.circuito.restablecer', 'ia_proveedor', (int) $id > 0 ? (int) $id : null);
+
+        return $this->success($this->estado(), 'Cortacircuitos restablecido.');
+    }
+
+    /** @return array<string, mixed> */
     private function estado(): array
     {
-        return ['proveedores' => $this->proveedores->listar(), 'generales' => $this->proveedores->generales()];
+        $proveedores = $this->proveedores->listar();
+        $ids = array_map(static fn (array $p): int => (int) $p['id'], $proveedores);
+
+        return [
+            'proveedores' => $proveedores,
+            'generales' => $this->proveedores->generales(),
+            // Politica de lectura (que actas se leen con IA) y su estimacion con datos reales.
+            'politica_lectura' => $this->politica->configuracion() + ['estimacion' => $this->politica->estimacion()],
+            // D4: orden del respaldo, estado de cada cortacircuitos y precios por modelo.
+            'respaldo' => $this->proveedores->respaldoIds(),
+            'circuitos' => $this->salud->circuitos(array_merge([0], $ids)),
+            'precios' => [
+                'sobrescritos' => $this->precios->listar(),
+                'defecto' => $this->precios->defectos(),
+                'modelos_conocidos' => $this->precios->modelosConocidos(),
+                'conservador' => $this->precios->conservador(),
+            ],
+            'salud' => $this->salud->resumen(),
+        ];
     }
 
     /** @return array<string, string> */

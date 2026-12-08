@@ -199,18 +199,33 @@ $this->section('content');
         </header>
         <div class="p-4">
             <?php if ($ia === null): ?>
-                <?php $estados = array_column($datos['lecturas'], 'estado'); ?>
+                <?php
+                $estados = array_column($datos['lecturas'], 'estado');
+                $omitidas = array_values(array_filter($datos['lecturas'], static fn (array $l): bool => $l['estado'] === 'omitida_politica'));
+                ?>
                 <p class="py-6 text-center text-sm text-gray-500">
                     <?php if (in_array('rechazada', $estados, true)): ?>
                         La IA rechazo leer esta foto. Decide con la foto a la vista.
                     <?php elseif (in_array('fallida', $estados, true)): ?>
                         La lectura automatica fallo. Decide con la foto a la vista.
+                    <?php elseif ($omitidas !== []): ?>
+                        No leida por IA (politica: <?= $this->e((string) ($omitidas[0]['politica'] ?? 'desconocida')) ?>).
+                        <?php if (!empty($omitidas[0]['razon_omision'])): ?>
+                            <span class="mt-1 block text-xs text-gray-400"><?= $this->e((string) $omitidas[0]['razon_omision']) ?></span>
+                        <?php endif; ?>
+                        Decide con la foto a la vista o pide la lectura.
                     <?php elseif ($evidencias === []): ?>
                         No hay foto que leer.
                     <?php else: ?>
                         Todavia no hay lectura de la IA para esta acta.
                     <?php endif; ?>
                 </p>
+                <?php if ($omitidas !== [] || in_array('fallida', $estados, true)): ?>
+                    <form method="post" action="/dia-d/acta/<?= (int) $acta['id'] ?>/leer-ia" class="text-center">
+                        <input type="hidden" name="_token" value="<?= $this->e($csrf) ?>">
+                        <button type="submit" class="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50">Leer con IA ahora</button>
+                    </form>
+                <?php endif; ?>
             <?php else: ?>
                 <table class="w-full text-sm">
                     <tbody class="divide-y divide-gray-100">

@@ -75,11 +75,11 @@ $boton = 'rounded-lg px-4 py-2 text-sm font-medium shadow-sm disabled:opacity-50
             </div>
 
             <div>
-                <label for="precio_entrada_millon" class="block text-sm font-medium text-gray-700">Precio de entrada (USD por millon de tokens)</label>
+                <label for="precio_entrada_millon" class="block text-sm font-medium text-gray-700">Precio de entrada del proveedor (obsoleto: el costo usa Precios por modelo)</label>
                 <input id="precio_entrada_millon" name="precio_entrada_millon" type="number" min="0" step="0.0001" class="<?= $entrada ?>">
             </div>
             <div>
-                <label for="precio_salida_millon" class="block text-sm font-medium text-gray-700">Precio de salida (USD por millon de tokens)</label>
+                <label for="precio_salida_millon" class="block text-sm font-medium text-gray-700">Precio de salida del proveedor (obsoleto: el costo usa Precios por modelo)</label>
                 <input id="precio_salida_millon" name="precio_salida_millon" type="number" min="0" step="0.0001" class="<?= $entrada ?>">
             </div>
 
@@ -104,6 +104,48 @@ $boton = 'rounded-lg px-4 py-2 text-sm font-medium shadow-sm disabled:opacity-50
     </section>
 
     <section class="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
+        <h2 class="text-lg font-medium text-gray-900">Continuidad: cadena de respaldo y cortacircuitos</h2>
+        <p class="mt-1 text-sm text-gray-500">
+            Si el proveedor activo falla (red, tiempo de espera, 429, 5xx) se reintenta una vez y la lectura pasa al siguiente
+            de esta lista. Si falla la clave (401/403) tambien se pasa al respaldo y queda una alerta en la auditoria.
+            Tras varios fallos seguidos el proveedor se "abre" unos minutos y se salta directo al respaldo.
+        </p>
+        <p data-salud class="mt-3 text-sm text-gray-600"></p>
+        <div data-respaldo class="mt-4"></div>
+        <h3 class="mt-6 text-sm font-medium text-gray-900">Estado del cortacircuitos por proveedor</h3>
+        <div data-circuitos class="mt-2 space-y-2"></div>
+    </section>
+
+    <section class="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
+        <h2 class="text-lg font-medium text-gray-900">Precios por modelo</h2>
+        <p data-aviso-precios class="mt-1 text-sm text-gray-500"></p>
+        <form data-form-precio class="mt-4 grid gap-4 md:grid-cols-4" autocomplete="off">
+            <div>
+                <label for="precio_proveedor" class="block text-sm font-medium text-gray-700">Proveedor</label>
+                <select id="precio_proveedor" name="proveedor_id" class="<?= $entrada ?>"></select>
+            </div>
+            <div>
+                <label for="precio_modelo" class="block text-sm font-medium text-gray-700">Modelo</label>
+                <input id="precio_modelo" name="modelo" type="text" maxlength="150" required list="modelos-conocidos" class="<?= $entrada ?>">
+                <datalist id="modelos-conocidos" data-modelos-conocidos></datalist>
+            </div>
+            <div>
+                <label for="precio_p_entrada" class="block text-sm font-medium text-gray-700">Entrada (USD por millon)</label>
+                <input id="precio_p_entrada" name="precio_entrada_millon" type="number" min="0" step="0.0001" class="<?= $entrada ?>">
+            </div>
+            <div>
+                <label for="precio_p_salida" class="block text-sm font-medium text-gray-700">Salida (USD por millon)</label>
+                <input id="precio_p_salida" name="precio_salida_millon" type="number" min="0" step="0.0001" class="<?= $entrada ?>">
+            </div>
+            <div class="md:col-span-4">
+                <button type="submit" class="<?= $boton ?> bg-primary-600 text-white hover:bg-primary-700">Guardar precio</button>
+                <span class="ml-2 text-xs text-gray-500">Con los dos precios vacios se borra la sobrescritura.</span>
+            </div>
+        </form>
+        <div data-lista-precios class="mt-4 space-y-2"></div>
+    </section>
+
+    <section class="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
         <h2 class="text-lg font-medium text-gray-900">Lectura del E-14</h2>
 
         <form data-general class="mt-4 grid gap-4 md:grid-cols-2">
@@ -118,6 +160,40 @@ $boton = 'rounded-lg px-4 py-2 text-sm font-medium shadow-sm disabled:opacity-50
             <p data-estado-e14 class="text-sm text-gray-600 md:col-span-2"></p>
             <div class="md:col-span-2">
                 <button type="submit" class="<?= $boton ?> bg-primary-600 text-white hover:bg-primary-700">Guardar</button>
+            </div>
+        </form>
+    </section>
+
+    <section class="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
+        <h2 class="text-lg font-medium text-gray-900">Politica de lectura</h2>
+        <p class="mt-1 text-sm text-gray-600">
+            La IA cuesta por acta. Elija cuales se leen: la lectura del testigo no cambia en ningun caso,
+            y un supervisor siempre puede pedir la lectura de un acta desde su pantalla de revision.
+        </p>
+
+        <form data-politica class="mt-4 grid gap-4 md:grid-cols-2">
+            <fieldset class="space-y-2 md:col-span-2">
+                <legend class="sr-only">Politica de lectura</legend>
+                <label class="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="radio" name="politica_lectura" value="todas" class="mt-1 border-gray-300">
+                    <span><strong>Todas las actas.</strong> Se lee cada foto con IA (mayor costo, maxima cobertura).</span>
+                </label>
+                <label class="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="radio" name="politica_lectura" value="alertas" class="mt-1 border-gray-300">
+                    <span><strong>Solo con alertas.</strong> Se lee si el acta no cuadra, sus versiones difieren, tiene alerta de autenticidad o anomalia, o fue reclamada. Las demas quedan &quot;No leidas por IA&quot;.</span>
+                </label>
+                <label class="flex items-start gap-2 text-sm text-gray-700">
+                    <input type="radio" name="politica_lectura" value="muestra" class="mt-1 border-gray-300">
+                    <span><strong>Alertas y una muestra.</strong> Como la anterior, mas un porcentaje fijo de las actas limpias elegido de forma estable (la misma mesa siempre cae igual) y no predecible desde fuera.</span>
+                </label>
+            </fieldset>
+            <div>
+                <label for="muestra_porcentaje" class="block text-sm font-medium text-gray-700">Porcentaje de la muestra (1 a 100)</label>
+                <input id="muestra_porcentaje" name="muestra_porcentaje" type="number" min="1" max="100" step="1" class="<?= $entrada ?>">
+            </div>
+            <p data-estimacion-politica class="text-sm text-gray-600 md:col-span-2"></p>
+            <div class="md:col-span-2">
+                <button type="submit" class="<?= $boton ?> bg-primary-600 text-white hover:bg-primary-700">Guardar politica</button>
             </div>
         </form>
     </section>

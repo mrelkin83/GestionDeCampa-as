@@ -19,11 +19,17 @@ final class PrecountLecturaIa extends Model
     public const COMPLETADA = 'completada';
     public const FALLIDA = 'fallida';
     public const RECHAZADA = 'rechazada';
+    /** La politica de lectura decidio no leerla con IA (no es un fallo ni queda pendiente). */
+    public const OMITIDA_POLITICA = 'omitida_politica';
 
     protected static array $fillable = [
         'precount_evidence_id',
         'precount_record_id',
         'modelo',
+        'proveedor_id',
+        'proveedor_nombre',
+        'modelo_usado',
+        'conmutada',
         'estado',
         'resultado',
         'coincide',
@@ -32,8 +38,11 @@ final class PrecountLecturaIa extends Model
         'tokens_entrada',
         'tokens_salida',
         'costo_usd',
+        'costo_desconocido',
         'duracion_ms',
         'error',
+        'razon_omision',
+        'trazabilidad',
     ];
 
     protected static array $casts = [
@@ -43,6 +52,9 @@ final class PrecountLecturaIa extends Model
         'tokens_entrada' => 'int',
         'tokens_salida' => 'int',
         'costo_usd' => 'float',
+        'costo_desconocido' => 'boolean',
+        'conmutada' => 'boolean',
+        'trazabilidad' => 'array',
         'duracion_ms' => 'int',
     ];
 

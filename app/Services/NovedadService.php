@@ -10,6 +10,7 @@ use App\Core\HttpException;
 use App\Core\Model;
 use App\Core\ValidationException;
 use App\Models\TestigoAsignacion;
+use App\Services\E14\LecturaActaService;
 use App\Models\User;
 
 /**
@@ -179,6 +180,10 @@ final class NovedadService
             'fotos' => count($imagenes) - $rechazadas, 'uuid_cliente' => $uuid,
         ], $usuario);
 
+        if ($tipo === 'irregularidad_conteo' && $mesaId !== null) {
+            LecturaActaService::reevaluarSeguro($mesaId, null, 'incidencia');
+        }
+
         return ['registro' => $this->incidencia($id), 'creada' => true, 'imagenes_rechazadas' => $rechazadas];
     }
 
@@ -306,6 +311,8 @@ final class NovedadService
             'mesa_id' => $mesaId, 'causal' => $causal, 'acta_id' => $actaId, 'cargo_id' => $cargoId,
             'respuesta_jurado' => $respuesta, 'fotos' => count($imagenes) - $rechazadas, 'uuid_cliente' => $uuid,
         ], $usuario);
+
+        LecturaActaService::reevaluarSeguro($mesaId, $cargoId, 'reclamacion');
 
         return ['registro' => $this->reclamacion($id), 'creada' => true, 'imagenes_rechazadas' => $rechazadas];
     }

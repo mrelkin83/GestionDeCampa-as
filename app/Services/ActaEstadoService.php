@@ -8,6 +8,8 @@ use App\Core\Database;
 use App\Core\Dates;
 use App\Models\MesaCargoStatus;
 use App\Models\PrecountRecord;
+use App\Services\E14\LecturaActaService;
+use App\Services\Anomalias\AnomaliasService;
 
 /**
  * Cambios de estado de un acta y de su mesa.
@@ -131,6 +133,14 @@ final class ActaEstadoService
         $mesaId = (int) $record->getAttribute('polling_table_id');
         $cargoId = (int) $record->getAttribute('election_position_id');
 
+        // Anomalias y conciliacion (Fase K): en segundo plano, con antirrebote y sin poder
+        // fallar. Se encola dentro de la transaccion de quien llama: si se deshace, el
+        // trabajo tambien; si se confirma, el trabajo ya ve el acta.
+        (new AnomaliasService())->encolarActa($mesaId, $cargoId);
+
+        // Otra version de la misma mesa y cargo puede discrepar de una acta que la politica de lectura omitio.
+        LecturaActaService::reevaluarSeguro($mesaId, $cargoId, 'version_nueva');
+
         if ($this->tieneValidada($mesaId, $cargoId, (int) $record->getKey())) {
             return;
         }
@@ -165,6 +175,10 @@ final class ActaEstadoService
 
         $reemplazadas = [];
 
+        // Serializa las validaciones del mismo cargo y departamento (ver AgregadosService::bloquear).
+        $candado = $this->agregados->bloquear($record);
+
+        try {
         Database::connection()->transaction(function () use ($record, $comentario, $estado, $validar, &$reemplazadas): void {
             $mesaId = (int) $record->getAttribute('polling_table_id');
             $cargoId = (int) $record->getAttribute('election_position_id');
@@ -207,6 +221,15 @@ final class ActaEstadoService
                 $this->agregados->recalcular($record);
             }
         });
+        } finally {
+            $this->agregados->liberar($candado);
+        }
+
+        // Validar u observar cambia el acta vigente: se reevaluan sus anomalias (Fase K).
+        (new AnomaliasService())->encolarActa(
+            (int) $record->getAttribute('polling_table_id'),
+            (int) $record->getAttribute('election_position_id')
+        );
 
         Auditoria::registrar(
             $validar ? 'acta.validar' : 'acta.observar',

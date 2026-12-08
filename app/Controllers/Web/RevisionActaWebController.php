@@ -9,6 +9,8 @@ use App\Core\Response;
 use App\Models\PrecountRecord;
 use App\Services\ActaEstadoService;
 use App\Services\ActaVersionObsoletaException;
+use App\Services\Auditoria;
+use App\Services\E14\LecturaActaService;
 use App\Services\EvidenciaImagenService;
 use App\Services\RevisionActaService;
 
@@ -27,7 +29,8 @@ final class RevisionActaWebController extends WebController
     public function __construct(
         private readonly RevisionActaService $revision = new RevisionActaService(),
         private readonly EvidenciaImagenService $imagenes = new EvidenciaImagenService(),
-        private readonly ActaEstadoService $estados = new ActaEstadoService()
+        private readonly ActaEstadoService $estados = new ActaEstadoService(),
+        private readonly LecturaActaService $lecturas = new LecturaActaService()
     ) {
     }
 
@@ -88,6 +91,33 @@ final class RevisionActaWebController extends WebController
         return $this->conExito(
             '/dia-d/acta/' . $id,
             $estado === PrecountRecord::ESTADO_VALIDADA ? 'Acta validada.' : 'Acta marcada como observada.'
+        );
+    }
+
+    /** Lee el acta con IA a demanda (misma accion que POST /api/internal/preconteo/acta/{id}/leer-ia). */
+    public function leerConIa(Request $request, string $id): Response
+    {
+        $record = PrecountRecord::find((int) $id);
+
+        if ($record === null) {
+            return $this->conError('/dia-d', 'Esa acta no existe.');
+        }
+
+        try {
+            $encoladas = $this->lecturas->forzar($record);
+        } catch (\RuntimeException $e) {
+            return $this->conError('/dia-d/acta/' . $id, $e->getMessage());
+        }
+
+        Auditoria::registrar('acta.leer_ia', 'precount_record', (int) $record->getKey(), [
+            'mesa_id' => (int) $record->getAttribute('polling_table_id'),
+            'cargo_id' => (int) $record->getAttribute('election_position_id'),
+            'fotos_encoladas' => $encoladas,
+        ]);
+
+        return $this->conExito(
+            '/dia-d/acta/' . $id,
+            $encoladas > 0 ? 'Lectura con IA encolada: aparecera en unos segundos.' : 'No hay fotos pendientes de leer con IA.'
         );
     }
 }

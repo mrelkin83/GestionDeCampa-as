@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace App\Core;
 
 use App\Models\Mensaje;
+use App\Models\PrecountEvidence;
+use App\Models\PrecountLecturaIa;
 use App\Models\PrecountRecord;
 use App\Services\AgregadosService;
+use App\Services\Anomalias\AnomaliasService;
 use App\Services\Autenticidad\AutenticidadService;
 use App\Services\Autenticidad\CotejoOficialService;
 use App\Services\DivipolImportService;
@@ -49,7 +52,8 @@ final class Worker
         private readonly LecturaActaService $lecturaActas = new LecturaActaService(),
         private readonly DivipolImportService $divipol = new DivipolImportService(),
         private readonly TestigoImportService $testigosImport = new TestigoImportService(),
-        private readonly AutenticidadService $autenticidad = new AutenticidadService()
+        private readonly AutenticidadService $autenticidad = new AutenticidadService(),
+        private readonly AnomaliasService $anomalias = new AnomaliasService()
     ) {
     }
 
@@ -86,28 +90,38 @@ final class Worker
     private function reclamar(string $cola): ?array
     {
         $db = Database::connection();
-        $ahora = Dates::now()->getTimestamp();
 
-        $fila = $db->selectOne(
-            'SELECT `id`, `payload`, `attempts` FROM `jobs`'
-            . ' WHERE `queue` = ? AND `reserved_at` IS NULL AND `available_at` <= ?'
-            . ' ORDER BY `id` LIMIT 1',
-            [$cola, $ahora]
-        );
+        // Con varios procesos en la misma cola, otro puede ganar la carrera por el trabajo que
+        // acabamos de ver. Eso NO significa "cola vacia": se mira el siguiente. Antes devolvia
+        // null y la pasada terminaba con trabajos pendientes (medido con 4 procesos).
+        for ($i = 0; $i < 20; ++$i) {
+            $ahora = Dates::now()->getTimestamp();
 
-        if ($fila === null) {
-            return null;
+            $fila = $db->selectOne(
+                'SELECT `id`, `payload`, `attempts` FROM `jobs`'
+                . ' WHERE `queue` = ? AND `reserved_at` IS NULL AND `available_at` <= ?'
+                . ' ORDER BY `id` LIMIT 1',
+                [$cola, $ahora]
+            );
+
+            if ($fila === null) {
+                return null;
+            }
+
+            // La condicion reserved_at IS NULL dentro del UPDATE es la que
+            // impide que dos trabajadores tomen el mismo trabajo.
+            $tomado = $db->affectingStatement(
+                'UPDATE `jobs` SET `reserved_at` = ?, `attempts` = `attempts` + 1'
+                . ' WHERE `id` = ? AND `reserved_at` IS NULL',
+                [$ahora, $fila['id']]
+            );
+
+            if ($tomado === 1) {
+                return $fila;
+            }
         }
 
-        // La condicion reserved_at IS NULL dentro del UPDATE es la que
-        // impide que dos trabajadores tomen el mismo trabajo.
-        $tomado = $db->affectingStatement(
-            'UPDATE `jobs` SET `reserved_at` = ?, `attempts` = `attempts` + 1'
-            . ' WHERE `id` = ? AND `reserved_at` IS NULL',
-            [$ahora, $fila['id']]
-        );
-
-        return $tomado === 1 ? $fila : null;
+        return null;
     }
 
     /** @param array<string, mixed> $trabajo */
@@ -155,6 +169,8 @@ final class Worker
             'testigos:importar' => $this->importarTestigos($datos, $intento),
             AutenticidadService::TRABAJO => $this->autenticidad->procesar((int) ($datos['evidence_id'] ?? 0)),
             AutenticidadService::TRABAJO_COTEJO => $this->cotejarActa($datos),
+            AnomaliasService::TRABAJO_MESA => $this->anomalias->procesarMesa((int) ($datos['mesa_id'] ?? 0), (int) ($datos['cargo_id'] ?? 0)),
+            AnomaliasService::TRABAJO_PUESTO => $this->anomalias->procesarPuesto((int) ($datos['puesto_id'] ?? 0), (int) ($datos['cargo_id'] ?? 0)),
             default => throw new \RuntimeException("Tipo de trabajo desconocido: {$tipo}"),
         };
     }
@@ -189,6 +205,9 @@ final class Worker
 
         (new CotejoOficialService())->cotejarActa($record);
         $this->autenticidad->evaluarActa($record);
+
+        // El E-14 oficial es una fuente mas de la conciliacion (Fase K).
+        $this->anomalias->encolarActa((int) $record->getAttribute('polling_table_id'), (int) $record->getAttribute('election_position_id'));
     }
 
     /** @param array<string, mixed> $datos */
@@ -213,7 +232,21 @@ final class Worker
      */
     private function leerActa(array $datos, int $intento): void
     {
-        $this->lecturaActas->procesar((int) ($datos['evidence_id'] ?? 0), $intento >= self::INTENTOS);
+        $lectura = $this->lecturaActas->procesar((int) ($datos['evidence_id'] ?? 0), $intento >= self::INTENTOS, !empty($datos['forzar']));
+
+        // Una lectura aplazada (espera de senales, caida de proveedores) vuelve a pasar por aqui:
+        // la conciliacion solo se encola cuando la pasada termina, no en cada espera.
+        if ($lectura !== null && $lectura->getAttribute('estado') === PrecountLecturaIa::PENDIENTE) {
+            return;
+        }
+
+        // La lectura de IA es una fuente mas de la conciliacion (Fase K).
+        $evidencia = PrecountEvidence::find((int) ($datos['evidence_id'] ?? 0));
+        $record = $evidencia === null ? null : PrecountRecord::find((int) $evidencia->getAttribute('precount_record_id'));
+
+        if ($record !== null) {
+            $this->anomalias->encolarActa((int) $record->getAttribute('polling_table_id'), (int) $record->getAttribute('election_position_id'));
+        }
     }
 
     /**

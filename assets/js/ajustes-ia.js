@@ -25,6 +25,8 @@
     var modelosEstado = raiz.querySelector('[data-modelos-estado]');
     var resultado = raiz.querySelector('[data-resultado]');
     var general = raiz.querySelector('[data-general]');
+    var politica = raiz.querySelector('[data-politica]');
+    var estimacionPolitica = raiz.querySelector('[data-estimacion-politica]');
     var estadoE14 = raiz.querySelector('[data-estado-e14]');
     var botonCargar = raiz.querySelector('[data-cargar-modelos]');
     var botonProbar = raiz.querySelector('[data-probar]');
@@ -36,6 +38,17 @@
     var modelosCargados = [];
     var modelosDesdeCache = false;
     var ocupado = false;
+
+    // Fase D4: resiliencia (cadena de respaldo, cortacircuitos) y precios por modelo.
+    var contenedorRespaldo = raiz.querySelector('[data-respaldo]');
+    var contenedorCircuitos = raiz.querySelector('[data-circuitos]');
+    var estadoSalud = raiz.querySelector('[data-salud]');
+    var formPrecio = raiz.querySelector('[data-form-precio]');
+    var listaPrecios = raiz.querySelector('[data-lista-precios]');
+    var listaModelos = raiz.querySelector('[data-modelos-conocidos]');
+    var avisoPrecios = raiz.querySelector('[data-aviso-precios]');
+    var respaldoOrden = []; // ids de proveedores de respaldo, en orden de uso
+    var estadoCompleto = {};
 
     var ESTILOS = {
         exito: 'border-green-200 bg-green-50 text-green-800',
@@ -244,6 +257,332 @@
         estadoE14.textContent = texto;
     }
 
+    // Politica de lectura (todas | alertas | muestra) y estimacion de actas/costo con datos reales.
+    function textoEstimacion(p) {
+        var e = p.estimacion || {};
+        var texto;
+
+        if (p.politica === 'alertas') {
+            texto = 'Se leeran solo las actas con alguna senal de riesgo; cuantas son depende de la jornada.';
+        } else if (e.fraccion === null || e.fraccion === undefined) {
+            texto = '';
+        } else if (e.actas === null || e.actas === undefined) {
+            texto = 'Fraccion de actas a leer: ' + Math.round(e.fraccion * 100) + ' % (no hay mesas de una eleccion activa para estimar cuantas).';
+        } else {
+            texto = 'De unas ' + e.actas + ' actas de la eleccion activa se leeran al menos ' + e.actas_a_leer
+                + ' (' + Math.round(e.fraccion * 100) + ' %)'
+                + (p.politica === 'muestra' ? ', mas las que tengan senales de riesgo' : '') + '.';
+        }
+
+        if (e.costo_estimado_usd !== null && e.costo_estimado_usd !== undefined && e.costo_promedio_usd !== null) {
+            texto += ' Costo estimado: USD ' + Number(e.costo_estimado_usd).toFixed(2)
+                + ' (promedio de las lecturas ya hechas: USD ' + Number(e.costo_promedio_usd).toFixed(4) + ' por acta).';
+        } else if (texto !== '') {
+            texto += ' Sin lecturas previas no hay costo por acta para estimar.';
+        }
+
+        return texto;
+    }
+
+    function pintarPolitica(p) {
+        if (!politica || !p) {
+            return;
+        }
+
+        politica.querySelectorAll('input[name="politica_lectura"]').forEach(function (radio) {
+            radio.checked = radio.value === p.politica;
+        });
+        politica.elements.muestra_porcentaje.value = p.muestra_porcentaje;
+        politica.elements.muestra_porcentaje.disabled = p.politica !== 'muestra';
+        estimacionPolitica.textContent = textoEstimacion(p);
+    }
+
+    function guardarPolitica(evento) {
+        evento.preventDefault();
+
+        var elegida = politica.querySelector('input[name="politica_lectura"]:checked');
+        var carga = { politica_lectura: elegida ? elegida.value : 'todas' };
+
+        if (carga.politica_lectura === 'muestra') {
+            carga.muestra_porcentaje = Number(politica.elements.muestra_porcentaje.value);
+        }
+
+        return conBloqueo(function () {
+            return pedir(url + '/general', 'PUT', carga).then(function (r) {
+                if (r.estado !== 200) {
+                    throw new Error(textoDeError(r.cuerpo));
+                }
+
+                aplicarEstado(r.cuerpo.data);
+                avisar('exito', 'Politica de lectura guardada.');
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------
+    // Resiliencia: cadena de respaldo, cortacircuitos y precios por modelo
+    // ---------------------------------------------------------------
+
+    function nombreDe(id) {
+        var p = proveedores.filter(function (x) { return x.id === id; })[0];
+
+        return p ? p.nombre : (id === 0 ? 'Configuracion del .env' : 'Proveedor ' + id);
+    }
+
+    function boton(texto, clase, accion) {
+        var b = document.createElement('button');
+
+        b.type = 'button';
+        b.textContent = texto;
+        b.className = clase || 'rounded border border-gray-300 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 disabled:opacity-50';
+        b.addEventListener('click', accion);
+
+        return b;
+    }
+
+    function fechaCorta(epoch) {
+        return epoch ? new Date(epoch * 1000).toLocaleString() : '-';
+    }
+
+    function pintarRespaldo() {
+        vaciar(contenedorRespaldo);
+
+        var activo = proveedores.filter(function (p) { return p.seleccionado; })[0];
+        var lista = document.createElement('ol');
+
+        lista.className = 'space-y-2 text-sm text-gray-800';
+
+        var primero = document.createElement('li');
+
+        primero.className = 'rounded-lg border border-gray-200 bg-gray-50 px-3 py-2';
+        primero.textContent = '1. ' + (activo ? activo.nombre : 'Configuracion del .env') + ' (principal: es el proveedor activo)';
+        lista.appendChild(primero);
+
+        respaldoOrden.forEach(function (id, i) {
+            var li = document.createElement('li');
+            var etiqueta = document.createElement('span');
+
+            li.className = 'flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 px-3 py-2';
+            etiqueta.className = 'flex-1';
+            etiqueta.textContent = (i + 2) + '. ' + nombreDe(id) + ' (respaldo)';
+            li.appendChild(etiqueta);
+            li.appendChild(boton('Subir', null, function () { moverRespaldo(i, -1); }));
+            li.appendChild(boton('Bajar', null, function () { moverRespaldo(i, 1); }));
+            li.appendChild(boton('Quitar', null, function () { respaldoOrden.splice(i, 1); pintarRespaldo(); }));
+            lista.appendChild(li);
+        });
+
+        contenedorRespaldo.appendChild(lista);
+
+        var elegibles = proveedores.filter(function (p) {
+            return p.activo && p.formato === 'anthropic' && !p.seleccionado && respaldoOrden.indexOf(p.id) === -1;
+        });
+        var fila = document.createElement('div');
+        var sel = document.createElement('select');
+
+        fila.className = 'mt-3 flex flex-wrap items-center gap-2';
+        sel.className = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm';
+        elegibles.forEach(function (p) {
+            sel.appendChild(opcion(String(p.id), p.nombre + (p.tiene_clave ? '' : ' (sin clave: se omitira)')));
+        });
+
+        if (elegibles.length > 0) {
+            fila.appendChild(sel);
+            fila.appendChild(boton('Agregar al respaldo', null, function () {
+                respaldoOrden.push(Number(sel.value));
+                pintarRespaldo();
+            }));
+        }
+
+        fila.appendChild(boton('Guardar cadena de respaldo', 'rounded-lg bg-primary-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-primary-700 disabled:opacity-50', guardarRespaldo));
+        contenedorRespaldo.appendChild(fila);
+    }
+
+    function moverRespaldo(i, delta) {
+        var j = i + delta;
+
+        if (j < 0 || j >= respaldoOrden.length) {
+            return;
+        }
+
+        var tmp = respaldoOrden[i];
+
+        respaldoOrden[i] = respaldoOrden[j];
+        respaldoOrden[j] = tmp;
+        pintarRespaldo();
+    }
+
+    function pintarCircuitos(circuitos) {
+        vaciar(contenedorCircuitos);
+
+        var colores = {
+            cerrado: 'bg-green-100 text-green-800',
+            abierto: 'bg-red-100 text-red-800',
+            semiabierto: 'bg-amber-100 text-amber-800'
+        };
+        var ids = [0].concat(proveedores.map(function (p) { return p.id; }));
+
+        ids.forEach(function (id) {
+            var c = (circuitos || {})[id];
+
+            // El del .env solo interesa si ya tiene historial.
+            if (!c || (id === 0 && !c.cambiado_at && !c.ultimo_error && !c.ultimo_exito_at)) {
+                return;
+            }
+
+            var fila = document.createElement('div');
+            var cabecera = document.createElement('div');
+            var nombre = document.createElement('span');
+            var insignia = document.createElement('span');
+            var detalle = document.createElement('p');
+
+            fila.className = 'rounded-lg border border-gray-200 px-3 py-2 text-sm';
+            cabecera.className = 'flex flex-wrap items-center gap-2';
+            nombre.className = 'font-medium text-gray-900';
+            nombre.textContent = nombreDe(id);
+            insignia.className = 'rounded-full px-2 py-0.5 text-xs font-medium ' + (colores[c.estado] || colores.cerrado);
+            insignia.textContent = c.estado;
+            cabecera.appendChild(nombre);
+            cabecera.appendChild(insignia);
+
+            if (c.estado !== 'cerrado') {
+                cabecera.appendChild(boton('Restablecer', null, function () { restablecer(id); }));
+            }
+
+            detalle.className = 'mt-1 text-xs text-gray-500';
+            detalle.textContent = 'Fallos recientes: ' + c.fallos_recientes
+                + (c.estado === 'abierto' && c.reabre_en_segundos !== null ? ' | reabre en ' + c.reabre_en_segundos + ' s' : '')
+                + ' | ultimo exito: ' + fechaCorta(c.ultimo_exito_at)
+                + (c.ultimo_error ? ' | ultimo error (' + fechaCorta(c.ultimo_error_at) + '): ' + c.ultimo_error : '');
+            fila.appendChild(cabecera);
+            fila.appendChild(detalle);
+            contenedorCircuitos.appendChild(fila);
+        });
+
+        if (!contenedorCircuitos.firstChild) {
+            contenedorCircuitos.textContent = 'Sin incidentes registrados: todos los proveedores estan cerrados (funcionando).';
+        }
+    }
+
+    function pintarSalud(salud) {
+        if (!salud) {
+            return;
+        }
+
+        estadoSalud.textContent = 'Estado de la IA: ' + salud.estado + ' | principal: ' + salud.primario
+            + ' | respaldos disponibles: ' + salud.respaldos_disponibles
+            + ' | lecturas en la cola: ' + salud.cola_pendiente + ' (alerta desde ' + salud.cola_umbral + ')';
+        estadoSalud.className = 'text-sm ' + (salud.alerta ? 'font-medium text-red-700' : 'text-gray-600');
+    }
+
+    function pintarPrecios(precios) {
+        precios = precios || { sobrescritos: [], defecto: {}, modelos_conocidos: [], conservador: {} };
+        vaciar(listaPrecios);
+        vaciar(listaModelos);
+
+        (precios.modelos_conocidos || []).forEach(function (m) { listaModelos.appendChild(opcion(m, m)); });
+        proveedores.forEach(function (p) {
+            if (p.modelo) {
+                listaModelos.appendChild(opcion(p.modelo, p.modelo));
+            }
+        });
+
+        var selProv = formPrecio.elements.proveedor_id;
+        var actual = selProv.value;
+
+        vaciar(selProv);
+        proveedores.forEach(function (p) { selProv.appendChild(opcion(String(p.id), p.nombre)); });
+
+        if (actual) {
+            selProv.value = actual;
+        }
+
+        var sinPrecio = Object.keys(precios.defecto || {}).length === 0;
+
+        avisoPrecios.textContent = (sinPrecio ? 'Ningun modelo tiene precio por defecto: configure el de cada modelo y proveedor. ' : '')
+            + 'Un modelo sin precio se cuenta contra el tope diario con el precio conservador (USD '
+            + (precios.conservador.entrada || 0) + ' / ' + (precios.conservador.salida || 0) + ' por millon) y su costo se marca desconocido.';
+
+        (precios.sobrescritos || []).forEach(function (f) {
+            var fila = document.createElement('div');
+            var texto = document.createElement('span');
+
+            fila.className = 'flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm';
+            texto.className = 'flex-1';
+            texto.textContent = nombreDe(f.proveedor_id) + ' - ' + f.modelo + ': entrada USD ' + f.precio_entrada_millon + ', salida USD ' + f.precio_salida_millon + ' por millon';
+            fila.appendChild(texto);
+            fila.appendChild(boton('Editar', null, function () {
+                formPrecio.elements.proveedor_id.value = String(f.proveedor_id);
+                formPrecio.elements.modelo.value = f.modelo;
+                formPrecio.elements.precio_entrada_millon.value = f.precio_entrada_millon;
+                formPrecio.elements.precio_salida_millon.value = f.precio_salida_millon;
+            }));
+            fila.appendChild(boton('Quitar', null, function () { guardarPrecio(f.proveedor_id, f.modelo, null, null); }));
+            listaPrecios.appendChild(fila);
+        });
+
+        Object.keys(precios.defecto || {}).forEach(function (m) {
+            var fila = document.createElement('p');
+
+            fila.className = 'text-xs text-gray-500';
+            fila.textContent = 'Por defecto (config/ia_precios.php) ' + m + ': entrada USD ' + precios.defecto[m].entrada + ', salida USD ' + precios.defecto[m].salida;
+            listaPrecios.appendChild(fila);
+        });
+    }
+
+    function pintarResiliencia(datos) {
+        estadoCompleto = datos;
+        respaldoOrden = (datos.respaldo || []).slice();
+        pintarRespaldo();
+        pintarCircuitos(datos.circuitos);
+        pintarSalud(datos.salud);
+        pintarPrecios(datos.precios);
+    }
+
+    function guardarRespaldo() {
+        return conBloqueo(function () {
+            return pedir(url + '/respaldo', 'PUT', { orden: respaldoOrden }).then(function (r) {
+                if (r.estado !== 200) {
+                    throw new Error(textoDeError(r.cuerpo));
+                }
+
+                aplicarEstado(r.cuerpo.data);
+                avisar('exito', 'Cadena de respaldo guardada.');
+            });
+        });
+    }
+
+    function restablecer(id) {
+        return conBloqueo(function () {
+            return pedir(url + '/circuitos/' + id + '/restablecer', 'POST').then(function (r) {
+                if (r.estado !== 200) {
+                    throw new Error(textoDeError(r.cuerpo));
+                }
+
+                aplicarEstado(r.cuerpo.data);
+                avisar('exito', 'Cortacircuitos restablecido.');
+            });
+        });
+    }
+
+    function guardarPrecio(proveedorId, modelo, entrada, salida) {
+        return conBloqueo(function () {
+            return pedir(url + '/precios', 'PUT', {
+                proveedor_id: Number(proveedorId),
+                modelo: modelo,
+                precio_entrada_millon: entrada,
+                precio_salida_millon: salida
+            }).then(function (r) {
+                if (r.estado !== 200) {
+                    throw new Error(textoDeError(r.cuerpo));
+                }
+
+                aplicarEstado(r.cuerpo.data);
+                avisar('exito', 'Precio guardado.');
+            });
+        });
+    }
+
     function aplicarEstado(datos, conservarId) {
         proveedores = datos.proveedores || [];
 
@@ -253,6 +592,8 @@
         pintarSelector();
         llenarFormulario();
         pintarGeneral(datos.generales);
+        pintarPolitica(datos.politica_lectura);
+        pintarResiliencia(datos);
     }
 
     // ---------------------------------------------------------------
@@ -434,8 +775,26 @@
         llenarFormulario();
     });
 
+    formPrecio.addEventListener('submit', function (evento) {
+        evento.preventDefault();
+
+        var f = formPrecio.elements;
+        var numero = function (campo) { return campo.value === '' ? null : Number(campo.value); };
+
+        guardarPrecio(f.proveedor_id.value, f.modelo.value.trim(), numero(f.precio_entrada_millon), numero(f.precio_salida_millon));
+    });
+
     formulario.addEventListener('submit', guardar);
     general.addEventListener('submit', guardarGeneral);
+
+    if (politica) {
+        politica.addEventListener('submit', guardarPolitica);
+        politica.addEventListener('change', function () {
+            var elegida = politica.querySelector('input[name="politica_lectura"]:checked');
+
+            politica.elements.muestra_porcentaje.disabled = !elegida || elegida.value !== 'muestra';
+        });
+    }
     botonCargar.addEventListener('click', cargarModelos);
     botonProbar.addEventListener('click', probar);
     botonActivar.addEventListener('click', activar);

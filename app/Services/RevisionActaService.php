@@ -91,6 +91,8 @@ final class RevisionActaService
                 'costo_usd' => $lectura->getAttribute('costo_usd'),
                 'diferencias' => $diferencias,
                 'error' => $lectura->getAttribute('error'),
+                'razon_omision' => $lectura->getAttribute('razon_omision'),
+                'politica' => ((array) $lectura->getAttribute('trazabilidad'))['politica'] ?? null,
                 'comparacion' => $completada ? $this->comparar($record, $ia, $diferencias) : null,
             ];
         }
@@ -145,6 +147,8 @@ final class RevisionActaService
                 'modelo' => $l['modelo'],
                 'coincide' => $l['coincide'],
                 'error' => $l['error'],
+                'razon_omision' => $l['razon_omision'],
+                'politica' => $l['politica'],
             ], $porFoto),
             'comparacion' => $sinComparar,
             'autenticidad' => (new AutenticidadConsultaService())->deActa($recordId),

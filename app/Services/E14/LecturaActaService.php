@@ -32,6 +32,9 @@ final class LecturaActaService
     public const TRABAJO = 'preconteo:leer-acta';
     public const COLA = 'ia';
 
+    /** Maximo de espera (desde que se subio la foto) a las senales calculadas en otras colas. */
+    private const PLAZO_ESPERA_S = 600;
+
     /** Marca en la fila para contar los JSON invalidos (se reintenta una sola vez). */
     private const MARCA_JSON_INVALIDO = 'JSON_INVALIDO:';
 
@@ -41,7 +44,8 @@ final class LecturaActaService
         private ?LectorE14 $lector = null,
         ComparadorE14 $comparador = new ComparadorE14(),
         private readonly ActaEstadoService $estados = new ActaEstadoService(),
-        private ?ProveedorIaService $proveedores = null
+        private ?ProveedorIaService $proveedores = null,
+        private ?PoliticaLecturaIa $politica = null
     ) {
         $this->pipeline = new PipelineLecturaE14($comparador);
     }
@@ -65,6 +69,12 @@ final class LecturaActaService
         return is_string($motivo) ? $motivo : null;
     }
 
+    /** Politica de lectura (todas | alertas | muestra). */
+    public function politica(): PoliticaLecturaIa
+    {
+        return $this->politica ??= new PoliticaLecturaIa($this->proveedores);
+    }
+
     // -----------------------------------------------------------------
     // Encolado: interruptor y presupuesto
     // -----------------------------------------------------------------
@@ -83,6 +93,21 @@ final class LecturaActaService
         );
 
         return (float) ($fila['total'] ?? 0);
+    }
+
+    /**
+     * Lecturas de hoy cuyo precio no estaba configurado. Su costo_usd es una estimacion
+     * conservadora (config/ia_precios.php, 'conservador'): el tope diario se cuenta con
+     * ella, asi que la falta de precio nunca deja pasar mas gasto del permitido.
+     */
+    public function lecturasSinPrecioHoy(): int
+    {
+        $fila = Database::connection()->selectOne(
+            'SELECT COUNT(*) AS n FROM `precount_lecturas_ia` WHERE `costo_desconocido` = 1 AND DATE(`created_at`) = ?',
+            [Dates::today()]
+        );
+
+        return (int) ($fila['n'] ?? 0);
     }
 
     /** True si hay tope diario y ya se alcanzo. 0 o vacio = sin tope. */
@@ -114,11 +139,155 @@ final class LecturaActaService
             return 0;
         }
 
+        // La politica de lectura se decide al procesar (el worker), no aqui: asi ve tambien
+        // las alertas de autenticidad y anomalias que se calculan en segundo plano.
         foreach ($evidenciaIds as $id) {
             Queue::push(self::TRABAJO, ['evidence_id' => $id], self::COLA);
         }
 
         return count($evidenciaIds);
+    }
+
+    /**
+     * Lectura a demanda de un acta (supervisor): IGNORA la politica de lectura, pero
+     * respeta el interruptor y el presupuesto diario. Encola las fotos que no tengan
+     * ya una lectura completada o rechazada. Devuelve cuantas encolo.
+     *
+     * @return int
+     * @throws \RuntimeException si la lectura esta deshabilitada o el presupuesto agotado
+     */
+    public function forzar(PrecountRecord $record): int
+    {
+        if (!$this->habilitada()) {
+            throw new \RuntimeException('La lectura del E-14 con IA esta deshabilitada en Ajustes.');
+        }
+
+        if ($this->presupuestoSuperado()) {
+            throw new \RuntimeException('El presupuesto diario de IA esta agotado.');
+        }
+
+        $modelo = $this->lector()->modelo();
+        $encoladas = 0;
+
+        foreach (PrecountEvidence::where('precount_evidence.precount_record_id', '=', $record->getKey())->orderBy('precount_evidence.id')->get() as $evidencia) {
+            if ($evidencia->getAttribute('imagen_url') === 'pendiente') {
+                continue;
+            }
+
+            $lectura = PrecountLecturaIa::where('precount_lecturas_ia.precount_evidence_id', '=', $evidencia->getKey())
+                ->where('precount_lecturas_ia.modelo', '=', $modelo)
+                ->first();
+
+            if ($lectura instanceof PrecountLecturaIa && in_array($lectura->getAttribute('estado'), [PrecountLecturaIa::COMPLETADA, PrecountLecturaIa::RECHAZADA], true)) {
+                continue;
+            }
+
+            // Un doble clic no debe duplicar el trabajo (ni el costo): si ya hay uno, no se encola otro.
+            if ($this->encolarUnico((int) $evidencia->getKey(), true)) {
+                ++$encoladas;
+            }
+        }
+
+        return $encoladas;
+    }
+
+    /**
+     * Encola la lectura de una foto salvo que ya haya un trabajo para ella en la cola
+     * (pendiente, o en curso si $incluirEnCurso). 'forzar' va primero en el JSON:
+     * reencolarPerdidas y esta comprobacion buscan '"evidence_id":N}'.
+     *
+     * @return bool true si encolo
+     */
+    private function encolarUnico(int $evidenciaId, bool $forzar = false, bool $incluirEnCurso = true): bool
+    {
+        $existe = Database::connection()->selectOne(
+            'SELECT 1 AS ok FROM `jobs` WHERE `queue` = ? AND `payload` LIKE ?' . ($incluirEnCurso ? '' : ' AND `reserved_at` IS NULL') . ' LIMIT 1',
+            [self::COLA, '%"evidence_id":' . $evidenciaId . '}%']
+        );
+
+        if ($existe !== null) {
+            return false;
+        }
+
+        Queue::push(self::TRABAJO, $forzar ? ['forzar' => true, 'evidence_id' => $evidenciaId] : ['evidence_id' => $evidenciaId], self::COLA);
+
+        return true;
+    }
+
+    /**
+     * Reevalua las lecturas omitidas por politica de una mesa (y cargo, si se indica) cuando
+     * aparece una senal tardia (anomalia, reclamacion o incidencia, otra version discrepante,
+     * alerta de autenticidad). Si la politica ahora manda leer, la lectura vuelve a 'pendiente'
+     * (con rastro en trazabilidad) y se encola el trabajo de IA, una sola vez.
+     * Una sola consulta si no hay omitidas.
+     *
+     * @return int lecturas que volvieron a pendiente
+     */
+    public function reevaluarOmitidas(int $mesaId, ?int $cargoId, string $motivo): int
+    {
+        $sql = 'SELECT l.`id`, l.`precount_evidence_id`, l.`precount_record_id` FROM `precount_lecturas_ia` l'
+            . ' INNER JOIN `precount_records` r ON r.`id` = l.`precount_record_id`'
+            . " WHERE l.`estado` = 'omitida_politica' AND r.`polling_table_id` = ?";
+        $bind = [$mesaId];
+
+        if ($cargoId !== null && $cargoId > 0) {
+            $sql .= ' AND r.`election_position_id` = ?';
+            $bind[] = $cargoId;
+        }
+
+        $omitidas = Database::connection()->select($sql, $bind);
+
+        if ($omitidas === [] || !$this->habilitada()) {
+            return 0;
+        }
+
+        $reactivadas = 0;
+
+        foreach ($omitidas as $fila) {
+            $lectura = PrecountLecturaIa::find((int) $fila['id']);
+            $record = PrecountRecord::find((int) $fila['precount_record_id']);
+
+            if (!$lectura instanceof PrecountLecturaIa || $record === null || $lectura->getAttribute('estado') !== PrecountLecturaIa::OMITIDA_POLITICA) {
+                continue;
+            }
+
+            $decision = $this->politica()->decidir($record);
+
+            if (!$decision['leer']) {
+                continue;
+            }
+
+            $traza = (array) ($lectura->getAttribute('trazabilidad') ?? []);
+            $traza['reevaluada'] = [
+                'motivo' => $motivo,
+                'senales' => $decision['senales'],
+                'decision' => $decision['motivo'],
+                'at' => Dates::nowString(),
+            ];
+            $lectura->update(['estado' => PrecountLecturaIa::PENDIENTE, 'razon_omision' => null, 'trazabilidad' => $traza]);
+
+            $evidencia = PrecountEvidence::find((int) $fila['precount_evidence_id']);
+
+            if ($evidencia !== null) {
+                $evidencia->update(['procesado' => false, 'procesado_at' => null]);
+            }
+
+            // Un trabajo en curso ya paso por la decision de omitir: se encola uno nuevo solo si no hay pendiente.
+            $this->encolarUnico((int) $fila['precount_evidence_id'], false, false);
+            ++$reactivadas;
+        }
+
+        return $reactivadas;
+    }
+
+    /** Version que nunca lanza: para enganchar en flujos que no deben romperse por esto. */
+    public static function reevaluarSeguro(int $mesaId, ?int $cargoId, string $motivo): void
+    {
+        try {
+            (new self())->reevaluarOmitidas($mesaId, $cargoId, $motivo);
+        } catch (Throwable $e) {
+            Logger::error('No se pudo reevaluar las lecturas IA omitidas', ['mesa_id' => $mesaId, 'motivo' => $motivo, 'error' => $e->getMessage()]);
+        }
     }
 
     // -----------------------------------------------------------------
@@ -133,8 +302,12 @@ final class LecturaActaService
      * Worker reintente; con $ultimoIntento, o si el error es definitivo, la
      * lectura queda 'fallida' y se avisa a coordinacion. Si el presupuesto
      * diario ya se supero, la lectura queda pendiente sin llamar al lector.
+     *
+     * Politica de lectura: salvo con $forzar (lectura a demanda de un supervisor), si la
+     * politica ('alertas' o 'muestra') decide no leer el acta, la lectura queda
+     * 'omitida_politica' con su razon: no es un fallo, no genera alerta y no bloquea nada.
      */
-    public function procesar(int $evidenciaId, bool $ultimoIntento = false): ?PrecountLecturaIa
+    public function procesar(int $evidenciaId, bool $ultimoIntento = false, bool $forzar = false): ?PrecountLecturaIa
     {
         $evidencia = PrecountEvidence::find($evidenciaId);
 
@@ -159,6 +332,15 @@ final class LecturaActaService
             if (in_array($lectura->getAttribute('estado'), [PrecountLecturaIa::COMPLETADA, PrecountLecturaIa::RECHAZADA], true)) {
                 return $lectura;
             }
+
+            if ($lectura->getAttribute('estado') === PrecountLecturaIa::OMITIDA_POLITICA) {
+                if (!$forzar) {
+                    return $lectura;
+                }
+
+                // Un supervisor la pidio a demanda: vuelve a ser una lectura normal.
+                $lectura->update(['estado' => PrecountLecturaIa::PENDIENTE, 'razon_omision' => null]);
+            }
         } else {
             try {
                 $lectura = PrecountLecturaIa::create([
@@ -172,6 +354,26 @@ final class LecturaActaService
                 Logger::warning('Lectura de E-14 ya en curso', ['evidence_id' => $evidenciaId]);
 
                 return null;
+            }
+        }
+
+        if (!$forzar) {
+            $decision = $this->politica()->decidir($record);
+
+            if (!$decision['leer']) {
+                $espera = $this->esperarSenales($lectura, $evidencia, $record);
+
+                if ($espera === 'aplazada') {
+                    return $lectura;
+                }
+
+                if ($espera === 'vencida') {
+                    // Fail-open: con senales aun sin calcular pasado el plazo, se lee en vez de omitir.
+                    $this->registrarEvento($lectura, ['evento' => 'plazo_espera_vencido', 'at' => Dates::nowString(), 'plazo_s' => self::PLAZO_ESPERA_S]);
+                    Logger::warning('Plazo de espera de senales vencido: se lee el acta', ['evidence_id' => $evidenciaId]);
+                } else {
+                    return $this->omitirPorPolitica($lectura, $evidencia, $decision);
+                }
             }
         }
 
@@ -197,7 +399,12 @@ final class LecturaActaService
         } catch (LectorE14Exception $e) {
             // La llamada pudo haberse cobrado aunque la lectura falle (max_tokens, JSON invalido).
             if ($e->uso !== null) {
-                $this->acumularUso($lectura, $e->uso['tokens_entrada'], $e->uso['tokens_salida'], $e->uso['costo_usd'], $e->uso['duracion_ms']);
+                $this->acumularUso($lectura, $e->uso['tokens_entrada'], $e->uso['tokens_salida'], $e->uso['costo_usd'], $e->uso['duracion_ms'], (bool) ($e->uso['costo_desconocido'] ?? false));
+            }
+
+            // Todos los proveedores de IA caidos: la lectura sigue pendiente y se reencola.
+            if ($e->caidaProveedores) {
+                return $this->aplazarPorCaida($lectura, $evidencia, $record, $e);
             }
 
             // JSON invalido: un solo reintento como maximo.
@@ -223,7 +430,8 @@ final class LecturaActaService
         // Si guardar el resultado falla, en el ultimo intento la lectura no
         // puede quedar pendiente para siempre.
         try {
-            $this->acumularUso($lectura, $resultado->tokensEntrada, $resultado->tokensSalida, $resultado->costoUsd, $resultado->duracionMs);
+            $this->acumularUso($lectura, $resultado->tokensEntrada, $resultado->tokensSalida, $resultado->costoUsd, $resultado->duracionMs, $resultado->costoDesconocido);
+            $this->registrarOrigen($lectura, $resultado);
 
             if ($resultado->rechazada) {
                 return $this->registrarRechazo($lectura, $evidencia, $record, $resultado);
@@ -260,7 +468,7 @@ final class LecturaActaService
             'SELECT e.`id` FROM `precount_evidence` e'
             . " WHERE e.`imagen_url` <> 'pendiente' AND e.`created_at` <= ?"
             . ' AND NOT EXISTS (SELECT 1 FROM `precount_lecturas_ia` l WHERE l.`precount_evidence_id` = e.`id`'
-            . "   AND l.`modelo` = ? AND l.`estado` IN ('completada', 'rechazada', 'fallida'))"
+            . "   AND l.`modelo` = ? AND l.`estado` IN ('completada', 'rechazada', 'fallida', 'omitida_politica'))"
             . ' ORDER BY e.`id` LIMIT ' . max(1, $limite),
             [$corte, $this->lector()->modelo()]
         );
@@ -291,6 +499,75 @@ final class LecturaActaService
         return $encoladas;
     }
 
+    /**
+     * Antes de omitir un acta por politica hay que dejar que terminen sus senales que se calculan
+     * en otras colas (autenticidad: QR, huellas, foto; anomalias): pueden ser de riesgo. Si aun hay
+     * trabajos suyos pendientes, la lectura se reencola con una espera. El plazo (10 minutos) se
+     * mide desde que se subio la foto; vencido y con trabajos aun pendientes, no se omite.
+     *
+     * @return 'listo'|'aplazada'|'vencida' listo = nada pendiente (se puede decidir); aplazada = reencolada; vencida = plazo agotado con pendientes (leer)
+     */
+    private function esperarSenales(PrecountLecturaIa $lectura, PrecountEvidence $evidencia, PrecountRecord $record): string
+    {
+        $db = Database::connection();
+        $pendiente = $db->selectOne(
+            'SELECT 1 AS ok FROM `jobs` WHERE `queue` = ? AND (`payload` LIKE ? OR `payload` LIKE ?) LIMIT 1',
+            ['autenticidad', '%"evidence_id":' . (int) $evidencia->getKey() . '}%', '%"record_id":' . (int) $record->getKey() . '}%']
+        ) ?? $db->selectOne(
+            'SELECT 1 AS ok FROM `jobs` WHERE `queue` = ? AND `payload` LIKE ? LIMIT 1',
+            ['anomalias', '%"mesa_id":' . (int) $record->getAttribute('polling_table_id') . ',"cargo_id":' . (int) $record->getAttribute('election_position_id') . '}%']
+        );
+
+        if ($pendiente === null) {
+            return 'listo';
+        }
+
+        $desdeAttr = $evidencia->getAttribute('created_at') ?? $lectura->getAttribute('created_at');
+        $desde = $desdeAttr instanceof \DateTimeInterface ? $desdeAttr : (Dates::parse((string) $desdeAttr) ?? Dates::now());
+
+        if (Dates::now()->getTimestamp() - $desde->getTimestamp() > self::PLAZO_ESPERA_S) {
+            return 'vencida';
+        }
+
+        Queue::push(self::TRABAJO, ['evidence_id' => (int) $evidencia->getKey()], self::COLA, 15);
+
+        return 'aplazada';
+    }
+
+    /** Anade un evento al rastro (trazabilidad) de la lectura; registrarOrigen lo conserva. */
+    private function registrarEvento(PrecountLecturaIa $lectura, array $evento): void
+    {
+        $traza = (array) ($lectura->getAttribute('trazabilidad') ?? []);
+        $traza['eventos'][] = $evento;
+        $lectura->update(['trazabilidad' => $traza]);
+    }
+
+    /**
+     * La politica decidio no leer el acta: queda constancia (estado, razon y la decision completa
+     * en trazabilidad) y la foto se da por atendida. No crea alerta ni toca el estado del acta.
+     *
+     * @param array<string, mixed> $decision
+     */
+    private function omitirPorPolitica(PrecountLecturaIa $lectura, PrecountEvidence $evidencia, array $decision): PrecountLecturaIa
+    {
+        $lectura->update([
+            'estado' => PrecountLecturaIa::OMITIDA_POLITICA,
+            'razon_omision' => mb_substr((string) $decision['motivo'], 0, 255),
+            'error' => null,
+            'trazabilidad' => [
+                'politica' => $decision['politica'],
+                'porcentaje' => $decision['porcentaje'],
+                'senales' => $decision['senales'],
+                'en_muestra' => $decision['en_muestra'],
+                'bucket' => $decision['bucket'],
+            ],
+        ]);
+
+        $evidencia->update(['procesado' => true, 'procesado_at' => Dates::nowString(), 'error_procesamiento' => null]);
+
+        return $lectura;
+    }
+
     /** La lectura queda pendiente, con su error y una alerta de coordinacion. */
     private function omitirPorPresupuesto(PrecountLecturaIa $lectura, PrecountRecord $record): PrecountLecturaIa
     {
@@ -319,15 +596,83 @@ final class LecturaActaService
         return $lectura;
     }
 
-    /** Suma el uso de una llamada al de las anteriores de la misma foto (cada llamada se cobra). */
-    private function acumularUso(PrecountLecturaIa $lectura, int $entrada, int $salida, float $costo, int $duracionMs): void
+    /**
+     * Suma el uso de una llamada al de las anteriores de la misma foto (cada llamada se cobra).
+     * Con $costoDesconocido la fila queda marcada: su costo_usd incluye una estimacion conservadora.
+     */
+    private function acumularUso(PrecountLecturaIa $lectura, int $entrada, int $salida, float $costo, int $duracionMs, bool $costoDesconocido = false): void
     {
-        $lectura->update([
+        $cambios = [
             'tokens_entrada' => (int) $lectura->getAttribute('tokens_entrada') + $entrada,
             'tokens_salida' => (int) $lectura->getAttribute('tokens_salida') + $salida,
             'costo_usd' => round((float) $lectura->getAttribute('costo_usd') + $costo, 5),
             'duracion_ms' => (int) $lectura->getAttribute('duracion_ms') + $duracionMs,
+        ];
+
+        if ($costoDesconocido) {
+            $cambios['costo_desconocido'] = true;
+        }
+
+        $lectura->update($cambios);
+    }
+
+    /** Guarda que proveedor y modelo produjeron la lectura y si hubo conmutacion al respaldo (D4). */
+    private function registrarOrigen(PrecountLecturaIa $lectura, LecturaE14 $resultado): void
+    {
+        $origen = $resultado->origen;
+
+        if ($origen === null) {
+            return;
+        }
+
+        $previa = (array) ($lectura->getAttribute('trazabilidad') ?? []);
+        $trazabilidad = (array) ($origen['intentos'] ?? []);
+
+        if (isset($previa['eventos'])) {
+            $trazabilidad['eventos'] = $previa['eventos'];
+        }
+
+        if (isset($previa['reevaluada'])) {
+            $trazabilidad['reevaluada'] = $previa['reevaluada'];
+        }
+
+        $lectura->update([
+            'proveedor_id' => $origen['proveedor_id'] ?? null,
+            'proveedor_nombre' => isset($origen['proveedor']) ? mb_substr((string) $origen['proveedor'], 0, 100) : null,
+            'modelo_usado' => mb_substr((string) ($resultado->modeloRespuesta ?? $origen['modelo'] ?? ''), 0, 150) ?: null,
+            'conmutada' => (bool) ($origen['conmutada'] ?? false),
+            'trazabilidad' => $trazabilidad,
         ]);
+    }
+
+    /**
+     * Todos los proveedores de IA fallaron: la lectura queda pendiente (el acta del testigo
+     * no se toca ni se rechaza) y se reencola con una espera, SIN gastar los intentos del
+     * Worker. Pasadas N horas desde que se creo la lectura (ia_resiliencia.caida_total) se
+     * da por fallida y queda para revision humana.
+     */
+    private function aplazarPorCaida(PrecountLecturaIa $lectura, PrecountEvidence $evidencia, PrecountRecord $record, LectorE14Exception $e): PrecountLecturaIa
+    {
+        $cfg = (array) Config::get('ia_resiliencia.caida_total', []);
+        $maxHoras = max(1, (int) ($cfg['max_horas'] ?? 6));
+        $espera = max(10, (int) ($cfg['reencolar_segundos'] ?? 120));
+        $creadaAttr = $lectura->getAttribute('created_at');
+        $creada = $creadaAttr instanceof \DateTimeInterface ? $creadaAttr : (Dates::parse((string) $creadaAttr) ?? Dates::now());
+
+        if (Dates::now()->getTimestamp() - $creada->getTimestamp() > $maxHoras * 3600) {
+            return $this->fallar($lectura, $evidencia, $record, 'Los proveedores de IA estuvieron caidos mas de ' . $maxHoras . ' h: ' . $e->getMessage());
+        }
+
+        $lectura->update(['error' => 'Proveedores de IA no disponibles; se reintenta. ' . $e->getMessage()]);
+
+        Queue::push(self::TRABAJO, ['evidence_id' => (int) $evidencia->getKey()], self::COLA, $espera);
+
+        Logger::warning('Lectura de E-14 aplazada: ningun proveedor de IA disponible', [
+            'evidence_id' => (int) $evidencia->getKey(),
+            'reintento_en_s' => $espera,
+        ]);
+
+        return $lectura;
     }
 
     // -----------------------------------------------------------------
@@ -479,7 +824,7 @@ final class LecturaActaService
             $segunda = $this->lector()->leer($binario, $mime, $contextoRelectura);
         } catch (LectorE14Exception $e) {
             if ($e->uso !== null) {
-                $this->acumularUso($lectura, $e->uso['tokens_entrada'], $e->uso['tokens_salida'], $e->uso['costo_usd'], $e->uso['duracion_ms']);
+                $this->acumularUso($lectura, $e->uso['tokens_entrada'], $e->uso['tokens_salida'], $e->uso['costo_usd'], $e->uso['duracion_ms'], (bool) ($e->uso['costo_desconocido'] ?? false));
             }
 
             Logger::warning('Relectura de E-14 fallida; se conserva la primera lectura', [
@@ -497,7 +842,7 @@ final class LecturaActaService
             return null;
         }
 
-        $this->acumularUso($lectura, $segunda->tokensEntrada, $segunda->tokensSalida, $segunda->costoUsd, $segunda->duracionMs);
+        $this->acumularUso($lectura, $segunda->tokensEntrada, $segunda->tokensSalida, $segunda->costoUsd, $segunda->duracionMs, $segunda->costoDesconocido);
 
         return $segunda;
     }
@@ -631,7 +976,8 @@ final class LecturaActaService
 
         return $this->lector = match ($tipo) {
             'fake' => new FakeLectorE14(),
-            default => new ClaudeLectorE14(),
+            // Fase D4: cadena de respaldo + cortacircuitos sobre los proveedores configurados.
+            default => new CadenaLectorE14($this->proveedores ??= new ProveedorIaService()),
         };
     }
 }
