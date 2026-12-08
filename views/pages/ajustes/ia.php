@@ -48,20 +48,72 @@ $boton = 'rounded-lg px-4 py-2 text-sm font-medium shadow-sm disabled:opacity-50
                 <select id="formato" name="formato" class="<?= $entrada ?>">
                     <option value="anthropic">Anthropic (mensajes nativos)</option>
                     <option value="openai">OpenAI (compatible)</option>
+                    <option value="bedrock">Claude en Amazon Bedrock (respaldo)</option>
+                    <option value="vertex">Claude en Google Vertex AI (respaldo)</option>
                 </select>
             </div>
-            <div class="md:col-span-2">
+            <div class="md:col-span-2" data-solo="anthropic openai">
                 <label for="base_url" class="block text-sm font-medium text-gray-700">URL base</label>
                 <input id="base_url" name="base_url" type="url" maxlength="255" required placeholder="https://api.anthropic.com" class="<?= $entrada ?>">
                 <p class="mt-1 text-xs text-gray-500">Solo https. Con el formato Anthropic no debe terminar en /v1; con OpenAI si (por ejemplo https://api.oneprovider.dev/v1).</p>
             </div>
-            <div class="md:col-span-2">
+            <div class="md:col-span-2" data-solo="anthropic openai">
                 <label for="api_key" class="block text-sm font-medium text-gray-700">Clave de API</label>
                 <input id="api_key" name="api_key" type="password" maxlength="300" autocomplete="new-password" class="<?= $entrada ?>">
                 <p class="mt-1 text-xs text-gray-500">Se guarda cifrada y no vuelve a mostrarse. Deje el campo vacio para conservar la actual.</p>
                 <label class="mt-2 inline-flex items-center gap-2 text-sm text-gray-700">
                     <input type="checkbox" name="borrar_clave" class="rounded border-gray-300">
                     Borrar la clave guardada
+                </label>
+            </div>
+
+            <!-- Claude en Amazon Bedrock: sin URL base (el host sale de la region); credenciales de un usuario IAM. -->
+            <div data-solo="bedrock">
+                <label for="region_bedrock" class="block text-sm font-medium text-gray-700">Region de AWS</label>
+                <input id="region_bedrock" name="region_bedrock" type="text" maxlength="40" placeholder="us-east-1" class="<?= $entrada ?>">
+            </div>
+            <div data-solo="bedrock">
+                <label for="variante" class="block text-sm font-medium text-gray-700">Endpoint de Bedrock</label>
+                <select id="variante" name="variante" class="<?= $entrada ?>">
+                    <option value="mantle">Mantle (Messages API nativa)</option>
+                    <option value="runtime">Runtime (InvokeModel)</option>
+                </select>
+            </div>
+            <div data-solo="bedrock">
+                <label for="aws_access_key_id" class="block text-sm font-medium text-gray-700">Access Key ID</label>
+                <input id="aws_access_key_id" name="aws_access_key_id" type="password" maxlength="128" autocomplete="new-password" class="<?= $entrada ?>">
+            </div>
+            <div data-solo="bedrock">
+                <label for="aws_secret_access_key" class="block text-sm font-medium text-gray-700">Secret Access Key</label>
+                <input id="aws_secret_access_key" name="aws_secret_access_key" type="password" maxlength="128" autocomplete="new-password" class="<?= $entrada ?>">
+            </div>
+            <div class="md:col-span-2" data-solo="bedrock">
+                <label for="aws_session_token" class="block text-sm font-medium text-gray-700">Session Token (solo si las credenciales son temporales)</label>
+                <input id="aws_session_token" name="aws_session_token" type="password" maxlength="4096" autocomplete="new-password" class="<?= $entrada ?>">
+            </div>
+
+            <!-- Claude en Google Vertex AI: cuenta de servicio (JSON), proyecto y region. -->
+            <div data-solo="vertex">
+                <label for="proyecto" class="block text-sm font-medium text-gray-700">Id del proyecto de Google Cloud</label>
+                <input id="proyecto" name="proyecto" type="text" maxlength="120" placeholder="mi-proyecto" class="<?= $entrada ?>">
+            </div>
+            <div data-solo="vertex">
+                <label for="region_vertex" class="block text-sm font-medium text-gray-700">Region de Google Cloud</label>
+                <input id="region_vertex" name="region_vertex" type="text" maxlength="40" placeholder="global" class="<?= $entrada ?>">
+            </div>
+            <div class="md:col-span-2" data-solo="vertex">
+                <label for="cuenta_servicio_json" class="block text-sm font-medium text-gray-700">JSON de la cuenta de servicio</label>
+                <textarea id="cuenta_servicio_json" name="cuenta_servicio_json" rows="4" maxlength="20000" autocomplete="off" spellcheck="false" class="<?= $entrada ?> font-mono"></textarea>
+            </div>
+            <div class="md:col-span-2" data-solo="bedrock vertex">
+                <p class="text-xs text-gray-500">
+                    Las credenciales se guardan cifradas y no vuelven a mostrarse: se deja el campo vacio para conservar las actuales.
+                    Bedrock y Vertex no tienen URL base, consulta de saldo ni respaldo del servidor; la lista de modelos es fija.
+                    Guia paso a paso: docs/PROVEEDORES-IA-DIA-D.md.
+                </p>
+                <label class="mt-2 inline-flex items-center gap-2 text-sm text-gray-700">
+                    <input type="checkbox" name="borrar_clave_nube" class="rounded border-gray-300">
+                    Borrar las credenciales guardadas
                 </label>
             </div>
 
@@ -86,9 +138,9 @@ $boton = 'rounded-lg px-4 py-2 text-sm font-medium shadow-sm disabled:opacity-50
             <fieldset class="md:col-span-2">
                 <legend class="text-sm font-medium text-gray-700">Capacidades del proveedor</legend>
                 <div class="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm text-gray-700">
-                    <label class="inline-flex items-center gap-2"><input type="checkbox" name="soporta_fallback" class="rounded border-gray-300"> Respaldo del servidor (beta)</label>
+                    <label class="inline-flex items-center gap-2" data-solo="anthropic openai"><input type="checkbox" name="soporta_fallback" class="rounded border-gray-300"> Respaldo del servidor (beta)</label>
                     <label class="inline-flex items-center gap-2"><input type="checkbox" name="soporta_output_config" class="rounded border-gray-300"> Salida estructurada (output_config)</label>
-                    <label class="inline-flex items-center gap-2"><input type="checkbox" name="soporta_saldo" class="rounded border-gray-300"> Consulta de saldo</label>
+                    <label class="inline-flex items-center gap-2" data-solo="anthropic openai"><input type="checkbox" name="soporta_saldo" class="rounded border-gray-300"> Consulta de saldo</label>
                     <label class="inline-flex items-center gap-2"><input type="checkbox" name="activo" class="rounded border-gray-300"> Proveedor habilitado</label>
                 </div>
             </fieldset>
@@ -96,6 +148,7 @@ $boton = 'rounded-lg px-4 py-2 text-sm font-medium shadow-sm disabled:opacity-50
             <div class="flex flex-wrap gap-2 md:col-span-2">
                 <button type="submit" data-guardar class="<?= $boton ?> bg-primary-600 text-white hover:bg-primary-700">Guardar proveedor</button>
                 <button type="button" data-probar class="<?= $boton ?> border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">Probar conexion</button>
+                <p data-probar-nota class="hidden self-center text-xs text-gray-500">En Bedrock y Vertex la prueba envia un mensaje de unos pocos tokens a la nube (una fraccion de centavo).</p>
                 <button type="button" data-activar class="<?= $boton ?> border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">Activar este proveedor</button>
             </div>
         </form>

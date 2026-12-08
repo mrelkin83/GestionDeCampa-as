@@ -10,6 +10,8 @@ use App\Core\Config;
 use App\Core\Database;
 use App\Core\Dates;
 use App\Core\Logger;
+use App\Services\E14\ClaudeLectorE14;
+use App\Services\E14\LectorE14Exception;
 use Closure;
 use GuzzleHttp\Client as GuzzleClient;
 use Psr\Http\Message\StreamInterface;
@@ -49,7 +51,9 @@ final class ProveedorIaService
 
     public const AVISO_URL_CAMBIO = 'La URL cambió: vuelva a escribir la clave.';
 
-    private const FORMATOS = ['anthropic', 'openai'];
+    private const FORMATOS = ['anthropic', 'openai', 'bedrock', 'vertex'];
+    /** Formatos que hablan la Messages API de Claude y sirven para leer el E-14 (principal o respaldo). */
+    private const FORMATOS_E14 = ['anthropic', 'bedrock', 'vertex'];
     private const MAX_PAGINAS = 5;
     private const MAX_MODELOS = 500;
     private const MAX_CUERPO = 2_000_000;
@@ -124,7 +128,7 @@ final class ProveedorIaService
             if ($fila !== null) {
                 $cfg = $this->aplicarFila($cfg, $fila);
 
-                if ($cfg['formato'] !== 'anthropic') {
+                if (!in_array($cfg['formato'], self::FORMATOS_E14, true)) {
                     $cfg['e14_habilitada'] = false;
                     $cfg['motivo_bloqueo'] = 'El proveedor activo usa el formato OpenAI y la lectura del E-14 solo funciona con el formato Anthropic.';
                 }
@@ -151,6 +155,12 @@ final class ProveedorIaService
         ];
         $cfg['base_url'] = null;
         $cfg['formato'] = 'anthropic';
+        // Solo bedrock y vertex: region, proyecto (Vertex), endpoint de Bedrock y credenciales DESCIFRADAS
+        // (viajan en memoria hasta el lector; nunca salen en una respuesta de la API).
+        $cfg['region'] = null;
+        $cfg['proyecto'] = null;
+        $cfg['variante'] = null;
+        $cfg['credenciales'] = null;
         $cfg['soporta_fallback'] = true;
         $cfg['soporta_output_config'] = true;
         $cfg['proveedor_id'] = null;
@@ -172,8 +182,22 @@ final class ProveedorIaService
         $cfg['proveedor_id'] = (int) $fila['id'];
         $cfg['proveedor'] = (string) $fila['nombre'];
         $cfg['formato'] = (string) $fila['formato'];
-        $cfg['base_url'] = (string) $fila['base_url'];
-        $cfg['api_key'] = $this->claveDe($fila, (string) ($cfg['api_key'] ?? ''));
+        $nube = ProveedorNube::esNube($cfg['formato']);
+
+        if ($nube) {
+            // Sin URL base libre: el host sale de la region validada (ver ProveedorNube).
+            $cfg['base_url'] = null;
+            $cfg['api_key'] = '';
+            $cfg['region'] = $this->textoONulo($fila['region'] ?? null);
+            $cfg['proyecto'] = $this->textoONulo($fila['proyecto'] ?? null);
+            $cfg['variante'] = $this->textoONulo($fila['variante'] ?? null);
+            $cfg['credenciales'] = $this->credencialesDe($fila);
+            // El modelo del .env (claude-sonnet-5-5) no es el id de Bedrock (anthropic.claude-sonnet-5-5).
+            $cfg['modelo_e14'] = ProveedorNube::modeloDefecto($cfg['formato']);
+        } else {
+            $cfg['base_url'] = (string) $fila['base_url'];
+            $cfg['api_key'] = $this->claveDe($fila, (string) ($cfg['api_key'] ?? ''));
+        }
 
         if (trim((string) ($fila['modelo'] ?? '')) !== '') {
             $cfg['modelo_e14'] = (string) $fila['modelo'];
@@ -191,6 +215,11 @@ final class ProveedorIaService
 
         $cfg['soporta_fallback'] = (bool) $fila['soporta_fallback'];
         $cfg['soporta_output_config'] = (bool) $fila['soporta_output_config'];
+
+        if ($nube) {
+            // Bedrock y Vertex no tienen el respaldo beta del servidor, aunque la fila diga otra cosa.
+            $cfg['soporta_fallback'] = ProveedorNube::capacidades($cfg['formato'])['soporta_fallback'];
+        }
 
         return $cfg;
     }
@@ -211,7 +240,7 @@ final class ProveedorIaService
         try {
             $filas = Database::connection()->select(
                 'SELECT * FROM `ia_proveedores` WHERE `prioridad_respaldo` IS NOT NULL AND `activo` = 1'
-                . " AND `formato` = 'anthropic' ORDER BY `prioridad_respaldo`, `id`"
+                . " AND `formato` IN ('anthropic', 'bedrock', 'vertex') ORDER BY `prioridad_respaldo`, `id`"
             );
         } catch (Throwable) {
             return $cadena;
@@ -228,7 +257,7 @@ final class ProveedorIaService
 
             $cfg = $this->aplicarFila($base, $fila);
 
-            if ((string) $cfg['api_key'] === '') {
+            if (!self::tieneCredenciales($cfg)) {
                 continue;
             }
 
@@ -257,8 +286,8 @@ final class ProveedorIaService
                 throw new ProveedorIaException('Proveedor de respaldo no encontrado (id ' . $id . ').', 404);
             }
 
-            if (!(bool) $fila['activo'] || (string) $fila['formato'] !== 'anthropic') {
-                throw new ProveedorIaException('"' . $fila['nombre'] . '" no puede ser respaldo: debe estar habilitado y usar el formato Anthropic.', 422);
+            if (!(bool) $fila['activo'] || !in_array((string) $fila['formato'], self::FORMATOS_E14, true)) {
+                throw new ProveedorIaException('"' . $fila['nombre'] . '" no puede ser respaldo: debe estar habilitado y usar el formato Anthropic, Amazon Bedrock o Google Vertex AI.', 422);
             }
         }
 
@@ -310,6 +339,11 @@ final class ProveedorIaService
     public function crear(array $datos): int
     {
         $formato = $this->formatoValido((string) ($datos['formato'] ?? 'anthropic'));
+
+        if (ProveedorNube::esNube($formato)) {
+            return $this->crearNube($datos, $formato);
+        }
+
         $url = $this->validarBaseUrl((string) ($datos['base_url'] ?? ''), $formato)['url'];
         $clave = $this->claveNueva($datos['api_key'] ?? null);
         $ahora = Dates::nowString();
@@ -355,6 +389,10 @@ final class ProveedorIaService
 
         if ($fila === null) {
             throw new ProveedorIaException('Proveedor no encontrado.', 404);
+        }
+
+        if (ProveedorNube::esNube((string) $fila['formato']) || (array_key_exists('formato', $datos) && ProveedorNube::esNube((string) $datos['formato']))) {
+            return $this->actualizarNube($id, $fila, $datos);
         }
 
         $sets = [];
@@ -511,6 +549,12 @@ final class ProveedorIaService
     public function listarModelos(int $id, bool $refrescar = false): array
     {
         $fila = $this->filaOFalla($id);
+
+        if (ProveedorNube::esNube((string) $fila['formato'])) {
+            // Ni Bedrock ni Vertex tienen API de modelos: lista fija, sin red.
+            return $this->resultadoModelos($fila, ProveedorNube::modelosConocidos((string) $fila['formato']), false);
+        }
+
         $clave = $this->claveRequerida($fila);
         $archivo = $this->archivoCache($fila, $clave);
 
@@ -526,13 +570,18 @@ final class ProveedorIaService
 
     /**
      * Prueba la conexion: lista los modelos (sin cache) y, si el proveedor
-     * lo soporta, consulta el saldo.
+     * lo soporta, consulta el saldo. En bedrock/vertex NO hay API de modelos: por omision solo valida la
+     * configuracion (sin tocar la nube) y con $conLlamada hace una llamada minima de unos pocos tokens.
      *
      * @return array{ok: bool, modelos: int|null, saldo: float|null, saldo_expira: string|null, mensaje: string}
      */
-    public function probar(int $id): array
+    public function probar(int $id, bool $conLlamada = false): array
     {
         $fila = $this->filaOFalla($id);
+
+        if (ProveedorNube::esNube((string) $fila['formato'])) {
+            return $this->probarNube($fila, $conLlamada);
+        }
 
         try {
             $modelos = $this->listarModelos($id, true)['modelos'];
@@ -880,7 +929,7 @@ final class ProveedorIaService
     private function formatoValido(string $formato): string
     {
         if (!in_array($formato, self::FORMATOS, true)) {
-            throw new ProveedorIaException('El formato debe ser anthropic u openai.');
+            throw new ProveedorIaException('El formato debe ser anthropic, openai, bedrock o vertex.');
         }
 
         return $formato;
@@ -922,7 +971,10 @@ final class ProveedorIaService
     private function publico(array $fila, ?int $activoId): array
     {
         $ultimos = (string) ($fila['api_key_ultimos4'] ?? '');
-        $tiene = ($fila['api_key_cifrada'] ?? null) !== null && $fila['api_key_cifrada'] !== '';
+        $nube = ProveedorNube::esNube((string) $fila['formato']);
+        $tiene = $nube
+            ? ($fila['credenciales_cifradas'] ?? null) !== null && $fila['credenciales_cifradas'] !== ''
+            : ($fila['api_key_cifrada'] ?? null) !== null && $fila['api_key_cifrada'] !== '';
 
         return [
             'id' => (int) $fila['id'],
@@ -930,7 +982,12 @@ final class ProveedorIaService
             'formato' => (string) $fila['formato'],
             'base_url' => (string) $fila['base_url'],
             'tiene_clave' => $tiene,
-            'api_key_mascara' => $tiene ? 'sk-…' . $ultimos : null,
+            // Nunca el secreto: en la nube solo el ultimo tramo del access key id o el client_email.
+            'api_key_mascara' => !$tiene ? null : ($nube ? (string) ($fila['credenciales_etiqueta'] ?? '') : 'sk-…' . $ultimos),
+            'es_nube' => $nube,
+            'region' => $this->textoONulo($fila['region'] ?? null),
+            'proyecto' => $this->textoONulo($fila['proyecto'] ?? null),
+            'variante' => $this->textoONulo($fila['variante'] ?? null),
             'modelo' => $fila['modelo'] === null ? null : (string) $fila['modelo'],
             'precio_entrada_millon' => $fila['precio_entrada_millon'] === null ? null : (float) $fila['precio_entrada_millon'],
             'precio_salida_millon' => $fila['precio_salida_millon'] === null ? null : (float) $fila['precio_salida_millon'],
@@ -940,7 +997,7 @@ final class ProveedorIaService
             'activo' => (bool) $fila['activo'],
             'prioridad_respaldo' => ($fila['prioridad_respaldo'] ?? null) === null ? null : (int) $fila['prioridad_respaldo'],
             'seleccionado' => $activoId !== null && (int) $fila['id'] === $activoId,
-            'disponible_para_e14' => (string) $fila['formato'] === 'anthropic',
+            'disponible_para_e14' => in_array((string) $fila['formato'], self::FORMATOS_E14, true),
         ];
     }
 
@@ -955,8 +1012,327 @@ final class ProveedorIaService
             'modelos' => $modelos,
             'desde_cache' => $cache,
             'formato' => (string) $fila['formato'],
-            'disponible_para_e14' => (string) $fila['formato'] === 'anthropic',
+            'disponible_para_e14' => in_array((string) $fila['formato'], self::FORMATOS_E14, true),
         ];
+    }
+
+    // --- Proveedores en la nube (bedrock, vertex) -----------------------------
+
+    /**
+     * True si la configuracion efectiva trae lo necesario para llamar (clave de API, o credenciales de la nube).
+     *
+     * @param array<string, mixed> $cfg
+     */
+    public static function tieneCredenciales(array $cfg): bool
+    {
+        if (ProveedorNube::esNube((string) ($cfg['formato'] ?? ''))) {
+            return is_array($cfg['credenciales'] ?? null) && $cfg['credenciales'] !== [];
+        }
+
+        return (string) ($cfg['api_key'] ?? '') !== '';
+    }
+
+    /**
+     * Configuracion efectiva de UN proveedor (con sus credenciales descifradas: solo para uso interno).
+     *
+     * @return array<string, mixed>
+     * @throws ProveedorIaException
+     */
+    public function configuracionDe(int $id): array
+    {
+        return $this->aplicarFila($this->configuracionBase(), $this->filaOFalla($id));
+    }
+
+    /**
+     * Credenciales descifradas de una fila bedrock/vertex, o null si no hay o no se pueden descifrar.
+     *
+     * @param array<string, mixed> $fila
+     * @return array<string, mixed>|null
+     */
+    private function credencialesDe(array $fila): ?array
+    {
+        $cifradas = (string) ($fila['credenciales_cifradas'] ?? '');
+
+        if ($cifradas === '') {
+            return null;
+        }
+
+        try {
+            $datos = json_decode(Cifrado::descifrar($cifradas), true);
+        } catch (RuntimeException $e) {
+            Logger::error('No se pudieron descifrar las credenciales del proveedor de IA', ['proveedor_id' => $fila['id'] ?? null, 'error' => $e->getMessage()]);
+
+            return null;
+        }
+
+        return is_array($datos) && $datos !== [] ? $datos : null;
+    }
+
+    /**
+     * Credenciales nuevas que llegan en $datos (o null si no llega ninguna). Bedrock: aws_access_key_id y
+     * aws_secret_access_key juntos (y aws_session_token opcional; solo el token conserva el par guardado).
+     * Vertex: cuenta_servicio_json.
+     *
+     * @param array<string, mixed> $datos
+     * @param array<string, mixed>|null $existentes credenciales descifradas actuales
+     * @return array{cred: array<string, mixed>, etiqueta: string, project_id: string|null}|null
+     * @throws ProveedorIaException
+     */
+    private function credencialesNuevas(string $formato, array $datos, ?array $existentes): ?array
+    {
+        $texto = static fn (string $k): string => is_string($datos[$k] ?? null) ? trim((string) $datos[$k]) : '';
+
+        if ($formato === ProveedorNube::VERTEX) {
+            $json = $texto('cuenta_servicio_json');
+
+            if ($json === '') {
+                return null;
+            }
+
+            $this->exigirCifrado();
+            $r = ProveedorNube::cuentaServicio($json);
+
+            return ['cred' => ['cuenta_servicio' => $r['cuenta']], 'etiqueta' => $r['client_email'], 'project_id' => $r['project_id']];
+        }
+
+        $id = $texto('aws_access_key_id');
+        $secreto = $texto('aws_secret_access_key');
+        $token = $texto('aws_session_token');
+
+        if ($id === '' && $secreto === '' && $token === '') {
+            return null;
+        }
+
+        if ($id !== '' || $secreto !== '') {
+            if ($id === '' || $secreto === '') {
+                throw new ProveedorIaException('Escriba juntos el Access Key ID y el Secret Access Key de AWS.', 422);
+            }
+        } else {
+            if (($existentes['access_key_id'] ?? '') === '') {
+                throw new ProveedorIaException('Escriba el Access Key ID y el Secret Access Key de AWS.', 422);
+            }
+
+            $id = (string) $existentes['access_key_id'];
+            $secreto = (string) $existentes['secret_access_key'];
+        }
+
+        $this->exigirCifrado();
+        $cred = ProveedorNube::credencialesBedrock($id, $secreto, $token === '' ? null : $token);
+
+        return ['cred' => $cred, 'etiqueta' => ProveedorNube::etiquetaBedrock($cred['access_key_id']), 'project_id' => null];
+    }
+
+    private function exigirCifrado(): void
+    {
+        if (!Cifrado::disponible()) {
+            throw new ProveedorIaException('Falta APP_KEY en el .env: es necesaria para guardar credenciales cifradas.', 422);
+        }
+    }
+
+    /**
+     * Region, proyecto y endpoint (todo validado) de un proveedor de nube.
+     *
+     * @param array<string, mixed> $datos
+     * @param array<string, mixed>|null $fila
+     * @return array{region: string, proyecto: string|null, variante: string|null, base_url: string}
+     * @throws ProveedorIaException
+     */
+    private function ubicacionNube(string $formato, array $datos, ?array $fila, ?string $proyectoDelJson): array
+    {
+        $region = ProveedorNube::validarRegion(
+            $formato,
+            array_key_exists('region', $datos) ? (string) $datos['region'] : (string) ($fila['region'] ?? '')
+        );
+        $variante = $formato === ProveedorNube::BEDROCK
+            ? ProveedorNube::validarVariante(array_key_exists('variante', $datos) ? (string) $datos['variante'] : (string) ($fila['variante'] ?? ''))
+            : null;
+        $proyecto = null;
+
+        if ($formato === ProveedorNube::VERTEX) {
+            $candidato = array_key_exists('proyecto', $datos) ? (string) $datos['proyecto'] : (string) ($fila['proyecto'] ?? '');
+            $proyecto = ProveedorNube::validarProyecto(trim($candidato) !== '' ? $candidato : (string) $proyectoDelJson);
+        }
+
+        return ['region' => $region, 'proyecto' => $proyecto, 'variante' => $variante, 'base_url' => ProveedorNube::endpoint($formato, $region, $variante)];
+    }
+
+    /**
+     * @param array<string, mixed> $datos
+     * @throws ProveedorIaException
+     */
+    private function crearNube(array $datos, string $formato): int
+    {
+        $nuevas = $this->credencialesNuevas($formato, $datos, null);
+
+        if ($nuevas === null) {
+            throw new ProveedorIaException(
+                $formato === ProveedorNube::BEDROCK
+                    ? 'Faltan las credenciales de AWS (Access Key ID y Secret Access Key).'
+                    : 'Falta el JSON de la cuenta de servicio de Google Cloud.',
+                422
+            );
+        }
+
+        $ubic = $this->ubicacionNube($formato, $datos, null, $nuevas['project_id']);
+        $caps = ProveedorNube::capacidades($formato);
+        $ahora = Dates::nowString();
+
+        try {
+            return Database::connection()->insert(
+                'INSERT INTO `ia_proveedores` (`nombre`, `formato`, `base_url`, `credenciales_cifradas`, `credenciales_etiqueta`, `region`, `proyecto`, `variante`,'
+                . ' `modelo`, `precio_entrada_millon`, `precio_salida_millon`, `soporta_fallback`, `soporta_output_config`, `soporta_saldo`,'
+                . ' `activo`, `created_at`, `updated_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    trim((string) ($datos['nombre'] ?? '')),
+                    $formato,
+                    $ubic['base_url'],
+                    Cifrado::cifrar((string) json_encode($nuevas['cred'], JSON_UNESCAPED_SLASHES)),
+                    $nuevas['etiqueta'],
+                    $ubic['region'],
+                    $ubic['proyecto'],
+                    $ubic['variante'],
+                    $this->textoONulo($datos['modelo'] ?? null) ?? ProveedorNube::modeloDefecto($formato),
+                    $this->numeroONulo($datos['precio_entrada_millon'] ?? null),
+                    $this->numeroONulo($datos['precio_salida_millon'] ?? null),
+                    (int) $caps['soporta_fallback'],
+                    array_key_exists('soporta_output_config', $datos) ? (int) !empty($datos['soporta_output_config']) : (int) $caps['soporta_output_config'],
+                    (int) $caps['soporta_saldo'],
+                    (int) ($datos['activo'] ?? true),
+                    $ahora,
+                    $ahora,
+                ]
+            );
+        } catch (PDOException $e) {
+            throw $this->errorDeEscritura($e);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $fila
+     * @param array<string, mixed> $datos
+     * @return list<string> campos modificados (sin valores)
+     * @throws ProveedorIaException
+     */
+    private function actualizarNube(int $id, array $fila, array $datos): array
+    {
+        $formato = (string) $fila['formato'];
+
+        if (array_key_exists('formato', $datos) && (string) $datos['formato'] !== $formato) {
+            throw new ProveedorIaException('No se puede cambiar el formato de un proveedor desde o hacia Bedrock/Vertex: cree otro proveedor.', 422);
+        }
+
+        $sets = [];
+        $bindings = [];
+        $cambios = [];
+
+        if (array_key_exists('nombre', $datos)) {
+            $sets[] = '`nombre` = ?';
+            $bindings[] = trim((string) $datos['nombre']);
+            $cambios[] = 'nombre';
+        }
+
+        if (array_key_exists('modelo', $datos)) {
+            $sets[] = '`modelo` = ?';
+            $bindings[] = $this->textoONulo($datos['modelo']);
+            $cambios[] = 'modelo';
+        }
+
+        foreach (['precio_entrada_millon', 'precio_salida_millon'] as $campo) {
+            if (array_key_exists($campo, $datos)) {
+                $sets[] = "`{$campo}` = ?";
+                $bindings[] = $this->numeroONulo($datos[$campo]);
+                $cambios[] = $campo;
+            }
+        }
+
+        // El respaldo del servidor y el saldo no existen en la nube: no se pueden activar.
+        foreach (['soporta_output_config', 'activo'] as $campo) {
+            if (array_key_exists($campo, $datos)) {
+                $sets[] = "`{$campo}` = ?";
+                $bindings[] = (int) !empty($datos[$campo]);
+                $cambios[] = $campo;
+            }
+        }
+
+        $existentes = $this->credencialesDe($fila);
+        $nuevas = empty($datos['borrar_clave']) ? $this->credencialesNuevas($formato, $datos, $existentes) : null;
+
+        if (!empty($datos['borrar_clave'])) {
+            $sets[] = '`credenciales_cifradas` = NULL';
+            $sets[] = '`credenciales_etiqueta` = NULL';
+            $cambios[] = 'clave_borrada';
+        } elseif ($nuevas !== null) {
+            $sets[] = '`credenciales_cifradas` = ?';
+            $sets[] = '`credenciales_etiqueta` = ?';
+            $bindings[] = Cifrado::cifrar((string) json_encode($nuevas['cred'], JSON_UNESCAPED_SLASHES));
+            $bindings[] = $nuevas['etiqueta'];
+            $cambios[] = 'clave_reemplazada';
+        }
+
+        if (array_key_exists('region', $datos) || array_key_exists('proyecto', $datos) || array_key_exists('variante', $datos)) {
+            $ubic = $this->ubicacionNube($formato, $datos, $fila, $nuevas['project_id'] ?? null);
+
+            foreach (['region', 'proyecto', 'variante', 'base_url'] as $campo) {
+                if ($ubic[$campo] !== ($fila[$campo] ?? null)) {
+                    $sets[] = "`{$campo}` = ?";
+                    $bindings[] = $ubic[$campo];
+                    $cambios[] = $campo;
+                }
+            }
+        }
+
+        if ($sets === []) {
+            return [];
+        }
+
+        $sets[] = '`updated_at` = ?';
+        $bindings[] = Dates::nowString();
+        $bindings[] = $id;
+
+        try {
+            Database::connection()->affectingStatement('UPDATE `ia_proveedores` SET ' . implode(', ', $sets) . ' WHERE `id` = ?', $bindings);
+        } catch (PDOException $e) {
+            throw $this->errorDeEscritura($e);
+        }
+
+        return $cambios;
+    }
+
+    /**
+     * @param array<string, mixed> $fila
+     * @return array{ok: bool, modelos: int|null, saldo: float|null, saldo_expira: string|null, mensaje: string}
+     */
+    private function probarNube(array $fila, bool $conLlamada): array
+    {
+        $cfg = $this->aplicarFila($this->configuracionBase(), $fila);
+        $etiqueta = ProveedorNube::etiquetaFormato((string) $cfg['formato']);
+        $problemas = ProveedorNube::problemas($cfg);
+        $base = ['modelos' => null, 'saldo' => null, 'saldo_expira' => null];
+
+        if ($problemas !== []) {
+            return ['ok' => false, 'mensaje' => 'Configuracion incompleta: ' . implode(' ', $problemas)] + $base;
+        }
+
+        $donde = 'region ' . $cfg['region'] . ', modelo ' . $cfg['modelo_e14'];
+
+        if (!$conLlamada) {
+            return [
+                'ok' => true,
+                'mensaje' => "Configuracion valida para {$etiqueta} ({$donde}). No se hizo ninguna llamada a la nube: "
+                    . 'pulse "Probar con una llamada" para comprobar las credenciales con un mensaje minimo (una fraccion de centavo).',
+            ] + $base;
+        }
+
+        try {
+            $r = (new ClaudeLectorE14(['timeout' => 30.0] + $cfg, null, $this))->sondear();
+        } catch (LectorE14Exception $e) {
+            return ['ok' => false, 'mensaje' => 'La llamada de prueba fallo: ' . $e->getMessage()] + $base;
+        }
+
+        return [
+            'ok' => true,
+            'mensaje' => "Conexion correcta con {$etiqueta} ({$donde}): el modelo respondio ({$r['tokens_entrada']} tokens de entrada, {$r['tokens_salida']} de salida).",
+        ] + $base;
     }
 
     // --- Cache de modelos -------------------------------------------------

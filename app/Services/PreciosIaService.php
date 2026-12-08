@@ -215,18 +215,19 @@ final class PreciosIaService
     }
 
     /**
-     * Clave que casa con el modelo: igual (sin importar mayusculas) o prefijo mas largo.
+     * Clave que casa con el modelo: igual (sin importar mayusculas ni los adornos de Bedrock/Vertex) o prefijo mas largo.
      *
      * @param list<string|int> $claves
      */
     public static function coincidir(array $claves, string $modelo): ?string
     {
-        $modelo = strtolower($modelo);
+        // Bedrock y Vertex adornan el id (anthropic., us., global., ARN, @version): mismo precio de lista.
+        $modelo = ProveedorNube::normalizarModelo($modelo);
         $mejor = null;
 
         foreach ($claves as $clave) {
             $clave = (string) $clave;
-            $minus = strtolower($clave);
+            $minus = ProveedorNube::normalizarModelo($clave);
 
             if ($minus !== '' && str_starts_with($modelo, $minus) && ($mejor === null || strlen($clave) > strlen($mejor))) {
                 $mejor = $clave;

@@ -32,6 +32,8 @@
     var botonProbar = raiz.querySelector('[data-probar]');
     var botonActivar = raiz.querySelector('[data-activar]');
     var campoClave = formulario.elements.api_key;
+    var notaProbar = raiz.querySelector('[data-probar-nota]');
+    var FORMATOS_NUBE = ['bedrock', 'vertex'];
 
     var proveedores = [];
     var seleccionado = null; // proveedor en edicion; null = uno nuevo
@@ -184,7 +186,9 @@
         var vistos = {};
 
         vaciar(selectorModelo);
-        selectorModelo.appendChild(opcion('', '(modelo por omision del .env)'));
+        selectorModelo.appendChild(opcion('', esNube(formulario.elements.formato.value)
+            ? '(modelo por omision: Claude Sonnet 5.5)'
+            : '(modelo por omision del .env)'));
 
         function agregar(id, nombre) {
             if (vistos[id]) {
@@ -201,6 +205,33 @@
 
         modelosCargados.forEach(function (m) { agregar(m.id, m.nombre); });
         selectorModelo.value = actual;
+    }
+
+    function esNube(formato) {
+        return FORMATOS_NUBE.indexOf(formato) !== -1;
+    }
+
+    /**
+     * Muestra solo los campos del formato elegido (data-solo="anthropic openai", "bedrock", "vertex") y
+     * deshabilita los demas: un campo oculto y obligatorio (la URL base) no debe bloquear el envio.
+     */
+    function aplicarFormato() {
+        var formato = formulario.elements.formato.value;
+
+        formulario.querySelectorAll('[data-solo]').forEach(function (bloque) {
+            var visible = bloque.getAttribute('data-solo').split(' ').indexOf(formato) !== -1;
+
+            bloque.classList.toggle('hidden', !visible);
+            bloque.querySelectorAll('input, select, textarea').forEach(function (campo) {
+                campo.disabled = !visible;
+            });
+        });
+
+        formulario.elements.base_url.required = !esNube(formato);
+
+        if (notaProbar) {
+            notaProbar.classList.toggle('hidden', !esNube(formato) || !seleccionado);
+        }
     }
 
     /** El proveedor que ya esta activo no necesita el boton Activar. */
@@ -224,6 +255,24 @@
         f.soporta_output_config.checked = p ? p.soporta_output_config : true;
         f.soporta_saldo.checked = p ? p.soporta_saldo : false;
         f.activo.checked = p ? p.activo : true;
+
+        // Bedrock / Vertex: datos no secretos. Las credenciales nunca vuelven del servidor: solo su etiqueta.
+        f.region_bedrock.value = p && p.formato === 'bedrock' ? (p.region || '') : '';
+        f.region_vertex.value = p && p.formato === 'vertex' ? (p.region || '') : '';
+        f.variante.value = p && p.variante ? p.variante : 'mantle';
+        f.proyecto.value = p && p.proyecto ? p.proyecto : '';
+        f.aws_access_key_id.value = '';
+        f.aws_secret_access_key.value = '';
+        f.aws_session_token.value = '';
+        f.cuenta_servicio_json.value = '';
+        f.borrar_clave_nube.checked = false;
+
+        var etiquetaNube = p && esNube(p.formato) ? (p.tiene_clave ? 'Guardadas (' + p.api_key_mascara + '): vacio = conservar' : 'Sin credenciales guardadas') : '';
+
+        f.aws_access_key_id.placeholder = etiquetaNube;
+        f.aws_secret_access_key.placeholder = etiquetaNube !== '' && p.tiene_clave ? 'Guardado: vacio = conservar' : '';
+        f.cuenta_servicio_json.placeholder = etiquetaNube;
+        aplicarFormato();
 
         vaciar(selectorModelo);
         modelosCargados = [];
@@ -375,7 +424,7 @@
         contenedorRespaldo.appendChild(lista);
 
         var elegibles = proveedores.filter(function (p) {
-            return p.activo && p.formato === 'anthropic' && !p.seleccionado && respaldoOrden.indexOf(p.id) === -1;
+            return p.activo && p.disponible_para_e14 && !p.seleccionado && respaldoOrden.indexOf(p.id) === -1;
         });
         var fila = document.createElement('div');
         var sel = document.createElement('select');
@@ -619,18 +668,49 @@
     function cuerpoDelFormulario() {
         var f = formulario.elements;
         var numero = function (campo) { return campo.value === '' ? null : Number(campo.value); };
+        var formato = f.formato.value;
+        var nube = esNube(formato);
         var cuerpo = {
             nombre: f.nombre.value.trim(),
-            formato: f.formato.value,
-            base_url: f.base_url.value.trim(),
+            formato: formato,
             modelo: f.modelo.value === '' ? null : f.modelo.value,
             precio_entrada_millon: numero(f.precio_entrada_millon),
             precio_salida_millon: numero(f.precio_salida_millon),
-            soporta_fallback: f.soporta_fallback.checked,
             soporta_output_config: f.soporta_output_config.checked,
-            soporta_saldo: f.soporta_saldo.checked,
             activo: f.activo.checked
         };
+
+        if (nube) {
+            // Sin URL base ni respaldo del servidor ni saldo: no existen en Bedrock ni en Vertex.
+            var region = (formato === 'bedrock' ? f.region_bedrock : f.region_vertex).value.trim();
+
+            cuerpo.region = region === '' ? null : region;
+
+            if (formato === 'bedrock') {
+                cuerpo.variante = f.variante.value;
+                ['aws_access_key_id', 'aws_secret_access_key', 'aws_session_token'].forEach(function (campo) {
+                    if (f[campo].value.trim() !== '') {
+                        cuerpo[campo] = f[campo].value.trim();
+                    }
+                });
+            } else {
+                cuerpo.proyecto = f.proyecto.value.trim() === '' ? null : f.proyecto.value.trim();
+
+                if (f.cuenta_servicio_json.value.trim() !== '') {
+                    cuerpo.cuenta_servicio_json = f.cuenta_servicio_json.value.trim();
+                }
+            }
+
+            if (f.borrar_clave_nube.checked) {
+                cuerpo.borrar_clave = true;
+            }
+
+            return cuerpo;
+        }
+
+        cuerpo.base_url = f.base_url.value.trim();
+        cuerpo.soporta_fallback = f.soporta_fallback.checked;
+        cuerpo.soporta_saldo = f.soporta_saldo.checked;
 
         // Una clave vacia significa "conservar la actual"; borrarla es una accion explicita.
         if (f.api_key.value.trim() !== '') {
@@ -712,7 +792,8 @@
                 pintarModelos();
                 modelosEstado.textContent = modelosCargados.length + ' modelos'
                     + (datos.desde_cache ? ' (de la cache de 10 minutos; pulse de nuevo para actualizar)' : ' (recien consultados)')
-                    + (datos.disponible_para_e14 ? '.' : '. Este proveedor usa el formato OpenAI y no sirve para leer el E-14.');
+                    + (datos.disponible_para_e14 ? '.' : '. Este proveedor usa el formato OpenAI y no sirve para leer el E-14.')
+                    + (esNube(datos.formato) ? ' Lista fija: Bedrock y Vertex no tienen API de modelos.' : '');
             });
         });
     }
@@ -723,7 +804,10 @@
         }
 
         return conBloqueo(function () {
-            return pedir(url + '/proveedores/' + seleccionado.id + '/probar', 'POST').then(function (r) {
+            // Bedrock/Vertex no tienen API de modelos: el boton hace una llamada minima de verdad.
+            var carga = esNube(seleccionado.formato) ? { llamada: true } : undefined;
+
+            return pedir(url + '/proveedores/' + seleccionado.id + '/probar', 'POST', carga).then(function (r) {
                 if (r.estado !== 200) {
                     throw new Error(textoDeError(r.cuerpo));
                 }
@@ -759,6 +843,8 @@
             });
         });
     }
+
+    formulario.elements.formato.addEventListener('change', aplicarFormato);
 
     selector.addEventListener('change', function () {
         var id = selector.value === 'nuevo' ? null : Number(selector.value);

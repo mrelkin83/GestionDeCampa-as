@@ -35,6 +35,7 @@ $suites = [
     'Ajustes de IA: proveedores, clave y modelos' => __DIR__ . '/AjustesIaTest.php',
     'IA D4: respaldo, cortacircuitos, precios y salud' => __DIR__ . '/ProveedorIaFailoverTest.php',
     'IA J: resiliencia de la cola ante un proveedor caido (503)' => __DIR__ . '/ResilienciaIaColaTest.php',
+    'IA: Claude en Amazon Bedrock y Google Vertex AI como respaldo' => __DIR__ . '/ProveedoresNubeTest.php',
     'Analitica y reportes' => __DIR__ . '/AnalyticsReportesTest.php',
     'Cola y proceso trabajador' => __DIR__ . '/ColaWorkerTest.php',
     'Importador de DIVIPOL' => __DIR__ . '/DivipolImportTest.php',
@@ -50,6 +51,7 @@ $suites = [
     'Calidad de fotos de celular del E-14 (F1)' => __DIR__ . '/CalidadFotoActaTest.php',
     'Calidad de fotos de novedades (incidencias y reclamaciones)' => __DIR__ . '/NovedadCalidadFotoTest.php',
     'Tablero del Dia D: corporaciones, listas, reparto, sala y territorio (Fase T)' => __DIR__ . '/TableroTest.php',
+    'Curules reales de Arauca: configurar-curules.php' => __DIR__ . '/ConfigurarCurulesTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 

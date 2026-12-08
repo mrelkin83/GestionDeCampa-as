@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\E14;
 
+use Anthropic\Bedrock\MantleClient;
 use Anthropic\Client;
 use Anthropic\Core\Exceptions\APIConnectionException;
 use Anthropic\Core\Exceptions\APIException;
@@ -12,6 +13,7 @@ use App\Core\Config;
 use App\Core\Worker;
 use App\Services\PreciosIaService;
 use App\Services\ProveedorIaException;
+use App\Services\ProveedorNube;
 use App\Services\ProveedorIaService;
 use GuzzleHttp\Client as GuzzleClient;
 use Throwable;
@@ -59,7 +61,8 @@ final class ClaudeLectorE14 implements LectorE14
     /** Modelo por omision (una sola definicion, en ProveedorIaService). */
     public const MODELO_DEFECTO = ProveedorIaService::MODELO_DEFECTO;
 
-    private ?Client $cliente;
+    /** Cliente del SDK: Anthropic (y Bedrock runtime / Vertex, que lo extienden) o MantleClient (Bedrock Mantle). */
+    private Client|MantleClient|null $cliente;
 
     /** Huella (URL base + clave + timeout) con la que se construyo el cliente. */
     private ?string $huellaCliente = null;
@@ -69,16 +72,37 @@ final class ClaudeLectorE14 implements LectorE14
 
     private ?PreciosIaService $precios = null;
 
+    /** @var array<string, mixed> */
+    private readonly array $config;
+
+    /** @var array<string, mixed>|null */
+    private static ?array $configForzada = null;
+
     /**
      * @param array<string, mixed> $config sobreescribe la configuracion efectiva (pruebas, scripts).
-     *        Claves extra: 'base_url' y 'transporter' (cliente PSR-18, para pruebas sin red).
+     *        Claves extra: 'base_url' y 'transporter' (cliente PSR-18, para pruebas sin red) y, solo
+     *        para Vertex, 'google_credentials' (FetchAuthTokenInterface que reemplaza a la cuenta de servicio).
+     *        Formatos 'bedrock' y 'vertex': 'region', 'proyecto', 'variante' y 'credenciales' (ver ProveedorNube).
      */
     public function __construct(
-        private readonly array $config = [],
+        array $config = [],
         ?Client $cliente = null,
         private readonly ?ProveedorIaService $proveedores = null
     ) {
+        $this->config = $config + (self::$configForzada ?? []);
         $this->cliente = $cliente;
+    }
+
+    /**
+     * Solo pruebas: valores que se suman a la configuracion de TODOS los lectores nuevos (por ejemplo
+     * 'transporter' y 'google_credentials'), para probar rutas que crean el lector por dentro (probar la
+     * conexion de un proveedor) sin red. null los quita.
+     *
+     * @param array<string, mixed>|null $extra
+     */
+    public static function forzarConfiguracion(?array $extra): void
+    {
+        self::$configForzada = $extra;
     }
 
     public function modelo(): string
@@ -103,9 +127,13 @@ final class ClaudeLectorE14 implements LectorE14
         // Fuera del try: una clave que falta es un error definitivo, no de red.
         $cliente = $this->cliente();
 
+        $formato = (string) $this->opcion('formato', 'anthropic');
+
         try {
-            // El respaldo beta solo si esta activo Y el proveedor lo soporta.
-            $usarFallback = (bool) $this->opcion('e14_fallback', true) && (bool) $this->opcion('soporta_fallback', true);
+            // El respaldo beta solo si esta activo, el proveedor lo soporta y es la API de Anthropic:
+            // Bedrock y Vertex no tienen el beta de respaldo (y MantleClient ni siquiera expone $beta).
+            $usarFallback = $formato === 'anthropic'
+                && (bool) $this->opcion('e14_fallback', true) && (bool) $this->opcion('soporta_fallback', true);
 
             // El respaldo ante rechazos solo existe en la API beta.
             $mensaje = $usarFallback
@@ -121,7 +149,7 @@ final class ClaudeLectorE14 implements LectorE14
             throw new LectorE14Exception(
                 $redireccion
                     ? 'El proveedor respondio con una redireccion; no se sigue. Revisa la URL base en Ajustes > IA.'
-                    : 'Error de la API de Anthropic: ' . $e->getMessage(),
+                    : $this->prefijoError($formato) . $this->limpiarMensaje($e->getMessage(), $formato),
                 self::esTransitorio($e),
                 $e,
                 null,
@@ -130,7 +158,13 @@ final class ClaudeLectorE14 implements LectorE14
                 $redireccion
             );
         } catch (Throwable $e) {
-            throw new LectorE14Exception('Error al llamar a Anthropic: ' . $e->getMessage(), true, $e);
+            throw new LectorE14Exception(
+                ProveedorNube::esNube($formato)
+                    ? $this->prefijoError($formato) . $this->limpiarMensaje($e->getMessage(), $formato)
+                    : 'Error al llamar a Anthropic: ' . $e->getMessage(),
+                true,
+                $e
+            );
         }
 
         $duracionMs = (int) round((hrtime(true) - $inicio) / 1_000_000);
@@ -657,11 +691,145 @@ final class ClaudeLectorE14 implements LectorE14
         return ['costo' => $r['costo'], 'desconocido' => $r['desconocido']];
     }
 
-    private function cliente(): Client
+    /**
+     * Llamada minima para comprobar de verdad las credenciales y el modelo (boton "Probar conexion"
+     * de Ajustes > IA): un mensaje de unos pocos tokens, sin imagen. Cuesta una fraccion de centavo.
+     *
+     * @return array{modelo: string, tokens_entrada: int, tokens_salida: int}
+     * @throws LectorE14Exception con el mensaje ya saneado
+     */
+    public function sondear(): array
+    {
+        $this->efectiva = null;
+        $cliente = $this->cliente();
+        $formato = (string) $this->opcion('formato', 'anthropic');
+
+        try {
+            $mensaje = $cliente->messages->create(
+                model: (string) $this->opcion('modelo_e14', self::MODELO_DEFECTO),
+                maxTokens: 16,
+                messages: [['role' => 'user', 'content' => 'Responde solo: ok']]
+            );
+        } catch (APIException $e) {
+            throw new LectorE14Exception(
+                $this->prefijoError($formato) . $this->limpiarMensaje($e->getMessage(), $formato),
+                self::esTransitorio($e),
+                $e,
+                null,
+                false,
+                $e instanceof APIStatusException ? (int) $e->status : null
+            );
+        } catch (Throwable $e) {
+            throw new LectorE14Exception($this->prefijoError($formato) . $this->limpiarMensaje($e->getMessage(), $formato), true, $e);
+        }
+
+        return [
+            'modelo' => (string) $mensaje->model,
+            'tokens_entrada' => (int) $mensaje->usage->inputTokens,
+            'tokens_salida' => (int) $mensaje->usage->outputTokens,
+        ];
+    }
+
+    private function prefijoError(string $formato): string
+    {
+        return match ($formato) {
+            'bedrock' => 'Error de Claude en Amazon Bedrock: ',
+            'vertex' => 'Error de Claude en Google Vertex AI: ',
+            default => 'Error de la API de Anthropic: ',
+        };
+    }
+
+    /** Mensaje del SDK sin firmas, tokens ni claves (solo en los formatos de nube; el de Anthropic queda igual). */
+    private function limpiarMensaje(string $mensaje, string $formato): string
+    {
+        if (!ProveedorNube::esNube($formato)) {
+            return $mensaje;
+        }
+
+        return ProveedorNube::sanearError($mensaje, ProveedorNube::secretosDe($this->opcion('credenciales', null)));
+    }
+
+    /** Cliente de Amazon Bedrock o Google Vertex AI (la region valida fija el host; no hay URL libre). */
+    private function clienteNube(string $formato): Client|MantleClient
+    {
+        $region = (string) $this->opcion('region', '');
+        $proyecto = $this->opcion('proyecto', null);
+        $variante = $this->opcion('variante', null);
+        $cred = $this->opcion('credenciales', null);
+        $google = $this->config['google_credentials'] ?? null;
+
+        $problemas = ProveedorNube::problemas([
+            'formato' => $formato, 'region' => $region, 'proyecto' => $proyecto, 'credenciales' => $cred, 'modelo_e14' => $this->opcion('modelo_e14', self::MODELO_DEFECTO),
+        ]);
+
+        // Con credenciales de pruebas inyectadas (Vertex) no hace falta la cuenta de servicio.
+        if (is_object($google)) {
+            $problemas = array_values(array_filter($problemas, static fn (string $p): bool => !str_contains($p, 'cuenta de servicio')));
+        }
+
+        if ($problemas !== []) {
+            throw new LectorE14Exception(
+                'Configuracion de ' . ProveedorNube::etiquetaFormato($formato) . ' incompleta: ' . implode(' ', $problemas),
+                false,
+                null,
+                null,
+                false,
+                null,
+                true
+            );
+        }
+
+        $timeout = min((float) $this->opcion('timeout', 240), (float) (Worker::RESERVA_CADUCA - 60));
+        $huella = hash('sha256', json_encode([$formato, $region, $proyecto, $variante, $cred, $timeout], JSON_UNESCAPED_SLASHES) ?: '');
+
+        if ($this->cliente !== null && $this->huellaCliente === $huella) {
+            return $this->cliente;
+        }
+
+        $transporte = $this->config['transporter'] ?? $this->transporteGuzzle(null, [], $timeout);
+
+        try {
+            $cliente = ProveedorNube::crearCliente(
+                $formato,
+                $region,
+                is_string($proyecto) ? $proyecto : null,
+                is_string($variante) ? $variante : null,
+                is_array($cred) ? $cred : [],
+                [
+                    'timeout' => $timeout,
+                    'maxRetries' => 0,
+                    'transporter' => new TransporteSinRedirecciones($transporte),
+                ],
+                is_object($google) ? $google : null
+            );
+        } catch (Throwable $e) {
+            throw new LectorE14Exception(
+                ProveedorNube::sanearError($e->getMessage(), ProveedorNube::secretosDe($cred)),
+                false,
+                null,
+                null,
+                false,
+                null,
+                true
+            );
+        }
+
+        $this->huellaCliente = $huella;
+
+        return $this->cliente = $cliente;
+    }
+
+    private function cliente(): Client|MantleClient
     {
         // Un cliente inyectado (pruebas) no se reconstruye.
         if ($this->cliente !== null && $this->huellaCliente === null) {
             return $this->cliente;
+        }
+
+        $formato = (string) $this->opcion('formato', 'anthropic');
+
+        if (ProveedorNube::esNube($formato)) {
+            return $this->clienteNube($formato);
         }
 
         $clave = (string) $this->opcion('api_key', '');

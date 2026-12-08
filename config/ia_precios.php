@@ -26,6 +26,13 @@ declare(strict_types=1);
  * lo que dan estos precios. Para ese proveedor fije su precio real en Ajustes > IA (proveedor +
  * modelo); la sobrescritura de la BD tiene prioridad sobre esta tabla.
  *
+ * Claude en Amazon Bedrock y en Google Vertex AI: el id se normaliza antes de buscar el precio
+ * (ProveedorNube::normalizarModelo), asi 'anthropic.claude-sonnet-5-5', 'us.anthropic.claude-sonnet-5-5',
+ * 'global.anthropic.claude-sonnet-5-5' y 'claude-sonnet-5-5@version' cuestan lo mismo que 'claude-sonnet-5-5'.
+ * ASUNCION SIN VERIFICAR: el precio de lista en Bedrock/Vertex coincide con el de la API de Anthropic
+ * (el perfil regional/geo puede llevar un recargo: confirmelo en la consola del proveedor y, si difiere,
+ * fije el precio real en Ajustes > IA para ese proveedor + modelo; la sobrescritura de la BD gana).
+ *
  * Las claves son prefijos del id del modelo: 'claude-opus-5-5' tambien casa con
  * 'claude-opus-5-5-20261101' (gana el prefijo mas largo).
  */

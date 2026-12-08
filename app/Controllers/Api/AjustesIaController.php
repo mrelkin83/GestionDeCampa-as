@@ -13,6 +13,7 @@ use App\Services\E14\PoliticaLecturaIa;
 use App\Services\PreciosIaService;
 use App\Services\ProveedorIaException;
 use App\Services\ProveedorIaService;
+use App\Services\ProveedorNube;
 use App\Services\SaludIaService;
 use RuntimeException;
 
@@ -42,7 +43,7 @@ final class AjustesIaController extends Controller
 
     public function crearProveedor(Request $request): Response
     {
-        $datos = $this->validate($request, $this->reglas(true));
+        $datos = $this->validate($request, $this->reglas(true, (string) $request->input('formato', 'anthropic')));
 
         try {
             $id = $this->proveedores->crear($this->normalizar($datos));
@@ -53,6 +54,7 @@ final class AjustesIaController extends Controller
         Auditoria::registrar('ia.proveedor.crear', 'ia_proveedor', $id, [
             'nombre' => (string) $datos['nombre'],
             'formato' => (string) $datos['formato'],
+            'region' => $datos['region'] ?? null,
             'clave_guardada' => $this->hayClave($datos),
         ]);
 
@@ -67,7 +69,7 @@ final class AjustesIaController extends Controller
             return $this->notFound('Proveedor no encontrado.');
         }
 
-        $datos = $this->validate($request, $this->reglas(false));
+        $datos = $this->validate($request, $this->reglas(false, (string) $request->input('formato', '')));
 
         try {
             $cambios = $this->proveedores->actualizar($id, $this->normalizar($datos));
@@ -125,13 +127,16 @@ final class AjustesIaController extends Controller
 
     public function probar(Request $request, string $id): Response
     {
+        // En bedrock/vertex la llamada real (de unos pocos tokens) solo se hace si el usuario la pide.
+        $conLlamada = filter_var($request->input('llamada', false), FILTER_VALIDATE_BOOLEAN);
+
         try {
-            $resultado = $this->proveedores->probar((int) $id);
+            $resultado = $this->proveedores->probar((int) $id, $conLlamada);
         } catch (ProveedorIaException $e) {
             return $this->falla($e);
         }
 
-        Auditoria::registrar('ia.proveedor.probar', 'ia_proveedor', (int) $id, ['ok' => $resultado['ok'], 'modelos' => $resultado['modelos']]);
+        Auditoria::registrar('ia.proveedor.probar', 'ia_proveedor', (int) $id, ['ok' => $resultado['ok'], 'modelos' => $resultado['modelos'], 'llamada' => $conLlamada]);
 
         return $this->success($resultado);
     }
@@ -257,14 +262,23 @@ final class AjustesIaController extends Controller
     }
 
     /** @return array<string, string> */
-    private function reglas(bool $creando): array
+    private function reglas(bool $creando, string $formato = ''): array
     {
         $obligatorio = $creando ? 'required' : 'sometimes|required';
+        // Bedrock y Vertex no tienen URL base: el host sale de la region validada.
+        $urlBase = ProveedorNube::esNube($formato) ? 'sometimes|nullable' : $obligatorio;
 
         return [
             'nombre' => $obligatorio . '|string|max:100',
-            'formato' => $obligatorio . '|in:anthropic,openai',
-            'base_url' => $obligatorio . '|string|max:255',
+            'formato' => $obligatorio . '|in:anthropic,openai,bedrock,vertex',
+            'base_url' => $urlBase . '|string|max:255',
+            'region' => 'sometimes|nullable|string|max:40',
+            'proyecto' => 'sometimes|nullable|string|max:120',
+            'variante' => 'sometimes|nullable|in:mantle,runtime',
+            'aws_access_key_id' => 'sometimes|nullable|string|max:128',
+            'aws_secret_access_key' => 'sometimes|nullable|string|max:128',
+            'aws_session_token' => 'sometimes|nullable|string|max:4096',
+            'cuenta_servicio_json' => 'sometimes|nullable|string|max:20000',
             'api_key' => 'sometimes|nullable|string|max:300',
             'borrar_clave' => 'sometimes|boolean',
             'modelo' => 'sometimes|nullable|string|max:150',
@@ -296,13 +310,26 @@ final class AjustesIaController extends Controller
             unset($datos['api_key']);
         }
 
+        // Una credencial vacia significa "no tocar", nunca "borrar".
+        foreach (['aws_access_key_id', 'aws_secret_access_key', 'aws_session_token', 'cuenta_servicio_json'] as $campo) {
+            if (array_key_exists($campo, $datos) && (!is_string($datos[$campo]) || trim($datos[$campo]) === '')) {
+                unset($datos[$campo]);
+            }
+        }
+
         return $datos;
     }
 
     /** @param array<string, mixed> $datos */
     private function hayClave(array $datos): bool
     {
-        return is_string($datos['api_key'] ?? null) && trim((string) $datos['api_key']) !== '';
+        foreach (['api_key', 'aws_access_key_id', 'aws_secret_access_key', 'aws_session_token', 'cuenta_servicio_json'] as $campo) {
+            if (is_string($datos[$campo] ?? null) && trim((string) $datos[$campo]) !== '') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function falla(RuntimeException $e): Response

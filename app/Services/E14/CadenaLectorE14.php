@@ -66,7 +66,14 @@ final class CadenaLectorE14 implements LectorE14
         $this->circuito = $circuito ?? new CortacircuitosIa();
         $this->fabrica = $fabrica !== null
             ? Closure::fromCallable($fabrica)
-            : fn (array $cfg): LectorE14 => new ClaudeLectorE14($cfg, null, $this->proveedores);
+            : function (array $cfg): LectorE14 {
+                // precio_entrada_mtok / precio_salida_mtok son los precios fijos LEGADOS del proveedor o del .env: si
+                // llegaran al lector, este los tomaria por una sobrescritura explicita y el costo ignoraria el precio
+                // del modelo realmente usado (PreciosIaService, por proveedor + modelo).
+                unset($cfg['precio_entrada_mtok'], $cfg['precio_salida_mtok']);
+
+                return new ClaudeLectorE14($cfg, null, $this->proveedores);
+            };
     }
 
     /** Modelo del proveedor primario: es la clave de idempotencia de la lectura. */

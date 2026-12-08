@@ -10,7 +10,9 @@
         "ext-mbstring": "*",
         "ext-pdo": "*",
         "anthropic-ai/sdk": "^1.17",
+        "aws/aws-sdk-php": "^3.412",
         "dompdf/dompdf": "^3.1.6",
+        "google/auth": "^1.55",
         "guzzlehttp/guzzle": "^7",
         "khanamiryan/qrcode-detector-decoder": "^2.0",
         "phpoffice/phpspreadsheet": "^5.9"
