@@ -65,6 +65,7 @@ function comprobar(string $titulo, bool $ok, string $detalle = ''): void
 
 $db->exec('SET FOREIGN_KEY_CHECKS = 0');
 foreach ([
+    'llamadas', 'campanas_llamadas', 'guiones_llamada', 'bajas_comunicacion',
     'reportes', 'precount_aggregates', 'precount_validations', 'precount_metadata',
     'precount_lecturas_ia', 'precount_evidence', 'precount_votes', 'precount_records',
     'mesa_cargo_status', 'jobs', 'mensajes', 'campanas_comunicacion', 'templates_comunicacion',
@@ -187,6 +188,8 @@ $listaBlancaPublica = [
     'GET /login' => 'pantalla de entrada',
     'POST /login' => 'entrada (csrf + throttle)',
     'GET /' => 'redirige a /dashboard',
+    'GET /baja/{token}' => 'baja del titular desde el correo (enlace firmado; confirma antes de aplicar)',
+    'POST /baja/{token}' => 'baja del titular desde el correo (enlace firmado, throttle)',
     'GET /testigos/manifest.webmanifest' => 'PWA',
     'GET /testigos/sw.js' => 'PWA',
     'GET /testigos' => 'PWA (se autentica con token contra la API)',

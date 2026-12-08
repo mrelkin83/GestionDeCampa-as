@@ -26,6 +26,18 @@ final class Router
     /** @var array<string, class-string> nombre corto => clase de middleware */
     private array $middlewareAliases = [];
 
+    /**
+     * Filtro central de rutas (modulos activables por instalacion): recibe la URI DECLARADA de la ruta y devuelve false
+     * si esa ruta no debe existir. Una ruta filtrada se trata exactamente como si no estuviera registrada (404).
+     */
+    private ?Closure $filtroRutas = null;
+
+    /** @param (Closure(string): bool)|null $filtro */
+    public function filtrarRutas(?Closure $filtro): void
+    {
+        $this->filtroRutas = $filtro;
+    }
+
     /** @param array<string, class-string> $aliases */
     public function registerMiddleware(array $aliases): void
     {
@@ -139,8 +151,18 @@ final class Router
         $path = $request->path();
         $method = $request->method();
         $pathMatched = false;
+        $moduloApagado = false;
 
         foreach ($this->routes as $route) {
+            if ($this->filtroRutas !== null && !($this->filtroRutas)($route->uri())) {
+                // La ruta existe pero su modulo esta apagado: para este cliente no existe (404, nunca 405).
+                if ($route->matchesPath($path)) {
+                    $moduloApagado = true;
+                }
+
+                continue;
+            }
+
             $params = $route->match($method, $path);
 
             if ($params === null) {
@@ -158,7 +180,7 @@ final class Router
 
         // La URI existe pero no para este metodo: 405 es mas util que 404
         // para depurar un cliente mal escrito.
-        if ($pathMatched) {
+        if ($pathMatched && !$moduloApagado) {
             return Response::error('Metodo HTTP no permitido para esta ruta.', 405);
         }
 

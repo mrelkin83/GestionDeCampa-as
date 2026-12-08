@@ -70,7 +70,7 @@ final class AuthWebController extends WebController
         $usuario->update(['last_login_at' => \App\Core\Dates::nowString()]);
 
         // Un testigo no usa el panel: su pantalla es la PWA.
-        $destino = $usuario->esSoloTestigo() ? '/testigos' : '/dashboard';
+        $destino = $usuario->esSoloTestigo() ? '/testigos' : ($usuario->esSoloBrigadista() ? '/brigadas/mi-brigada' : '/dashboard');
 
         // Clave temporal (alta o restablecimiento por la direccion): primero se cambia.
         if ((bool) $usuario->getAttribute('debe_cambiar_password') && !$usuario->esSoloTestigo()) {

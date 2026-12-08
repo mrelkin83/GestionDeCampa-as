@@ -60,6 +60,27 @@ final class ComunicacionService
         return str_replace(array_keys($variables), array_values($variables), $contenido);
     }
 
+    /**
+     * Contenido final de un mensaje masivo para un titular: variables resueltas y, en los correos, la instruccion y el
+     * enlace de baja (variable {{enlace_baja}} si la plantilla la trae; si no, un pie al final del correo).
+     */
+    public function contenidoParaEnvio(string $canal, string $contenidoBase, Votante $votante): string
+    {
+        $contenido = $this->reemplazarVariables($contenidoBase, $votante);
+
+        if ($canal !== 'email') {
+            return str_replace('{{enlace_baja}}', '', $contenido);
+        }
+
+        $url = EnlaceBajaService::generar((int) $votante->getKey(), 'email');
+
+        if (str_contains($contenido, '{{enlace_baja}}')) {
+            return str_replace('{{enlace_baja}}', $url ?? '', $contenido);
+        }
+
+        return $contenido . EnlaceBajaService::pieDeBaja($url);
+    }
+
     /** Columna de contacto que corresponde a cada canal. */
     public function columnaDestinatario(string $canal): string
     {
@@ -78,8 +99,10 @@ final class ComunicacionService
      */
     public function audiencia(CampanaComunicacion $envio): QueryBuilder
     {
+        // Regla unica de consentimiento (ConsentimientoService::sqlMotivoExclusion): autorizacion vigente, sin baja
+        // general ni del canal, y estado contactable. El mismo CASE se usa para contar y explicar las exclusiones.
         return $this->audienciaConContacto($envio)
-            ->where('votantes.acepta_comunicaciones', '=', 1);
+            ->whereRaw(ConsentimientoService::sqlMotivoExclusion('votantes', (string) $envio->getAttribute('canal')) . ' IS NULL');
     }
 
     /**
@@ -88,18 +111,39 @@ final class ComunicacionService
      */
     public function contarExcluidosPorAutorizacion(CampanaComunicacion $envio): int
     {
-        return $this->audienciaConContacto($envio)
-            ->where(static function (QueryBuilder $q): void {
-                $q->whereNull('votantes.acepta_comunicaciones')
-                    ->orWhere('votantes.acepta_comunicaciones', '!=', 1);
-            })
+        return $this->audienciaConContacto($envio, false)
+            ->whereRaw(ConsentimientoService::sqlMotivoExclusion('votantes', (string) $envio->getAttribute('canal')) . ' IS NOT NULL')
             ->count();
     }
 
-    /** Audiencia con dato de contacto, autorizada o no. */
-    private function audienciaConContacto(CampanaComunicacion $envio): QueryBuilder
+    /**
+     * Excluidos del envio con su motivo (con dato de contacto pero sin derecho a recibirlo).
+     *
+     * @return array<string, int> motivo => cantidad (solo los que tienen al menos uno)
+     */
+    public function desgloseExcluidos(CampanaComunicacion $envio): array
     {
-        $query = Votante::with('municipio.departamento');
+        $motivo = ConsentimientoService::sqlMotivoExclusion('votantes', (string) $envio->getAttribute('canal'));
+        $filas = $this->audienciaConContacto($envio, false)
+            ->whereRaw($motivo . ' IS NOT NULL')
+            ->selectRaw($motivo . ' AS motivo, COUNT(*) AS n')
+            ->groupBy('motivo')
+            ->get();
+        $r = [];
+
+        foreach ($filas as $fila) {
+            $r[(string) $fila->getAttribute('motivo')] = (int) $fila->getAttribute('n');
+        }
+
+        ksort($r);
+
+        return $r;
+    }
+
+    /** Audiencia con dato de contacto, autorizada o no. */
+    private function audienciaConContacto(CampanaComunicacion $envio, bool $relaciones = true): QueryBuilder
+    {
+        $query = $relaciones ? Votante::with('municipio.departamento') : Votante::query();
         $columna = $this->columnaDestinatario((string) $envio->getAttribute('canal'));
 
         $segmentoId = $envio->getAttribute('segmento_id');
@@ -127,6 +171,31 @@ final class ComunicacionService
     }
 
     /**
+     * Excluidos del envio por motivo, tal como los dejo materializar() (motivo => cantidad).
+     *
+     * @return array<string, int>
+     */
+    public function motivosDelEnvio(CampanaComunicacion $envio): array
+    {
+        $config = $envio->getAttribute('configuracion');
+        $motivos = is_array($config) && is_array($config['excluidos_por_motivo'] ?? null) ? $config['excluidos_por_motivo'] : [];
+
+        return array_map('intval', $motivos);
+    }
+
+    /** Texto corto con el desglose de excluidos ("Sin autorizacion para recibir comunicaciones: 3; ..."), o '' si no hubo. */
+    public function textoExcluidosPorMotivo(CampanaComunicacion $envio): string
+    {
+        $partes = [];
+
+        foreach ($this->motivosDelEnvio($envio) as $motivo => $n) {
+            $partes[] = (ConsentimientoService::MOTIVOS_EXCLUSION[$motivo] ?? $motivo) . ': ' . $n;
+        }
+
+        return $partes === [] ? '' : ' (' . implode('; ', $partes) . ')';
+    }
+
+    /**
      * Crea los mensajes del envio y encola su transporte.
      *
      * Devuelve cuantos mensajes quedaron creados. Si la audiencia esta
@@ -150,6 +219,7 @@ final class ComunicacionService
         $config = $envio->getAttribute('configuracion');
         $config = is_array($config) ? $config : [];
         $config['excluidos_sin_autorizacion'] = $excluidos;
+        $config['excluidos_por_motivo'] = $excluidos > 0 ? $this->desgloseExcluidos($envio) : [];
         $envio->update(['configuracion' => $config]);
 
         /** @var list<Votante> $votantes */
@@ -170,7 +240,7 @@ final class ComunicacionService
                 'asunto' => is_string($asuntoBase) && $asuntoBase !== ''
                     ? $this->reemplazarVariables($asuntoBase, $votante)
                     : null,
-                'contenido' => $this->reemplazarVariables($contenidoBase, $votante),
+                'contenido' => $this->contenidoParaEnvio($canal, $contenidoBase, $votante),
                 'estado' => 'pendiente',
                 'created_at' => $ahora,
                 'updated_at' => $ahora,

@@ -57,14 +57,17 @@ final class MensajeriaService
             return false;
         }
 
-        // Ley 1581: la autorizacion se revisa tambien al salir, no solo al
-        // crear el mensaje. Si el titular se dio de baja mientras el
-        // mensaje esperaba en la cola, no se envia.
+        // Ley 1581: la autorizacion se revisa tambien al salir (guarda final, defensa en profundidad), no solo al
+        // crear el mensaje: aplica a TODO camino (envio masivo, individual, reintento, reenvio, cola, trabajador).
+        // Si el titular se dio de baja (general o de este canal) mientras el mensaje esperaba, no se envia. Un
+        // mensaje sin titular o con un titular que ya no existe tampoco sale.
         $votanteId = $mensaje->getAttribute('votante_id');
-        $votante = $votanteId === null ? null : Votante::find((int) $votanteId);
+        $motivo = $votanteId === null
+            ? 'votante_inexistente'
+            : ConsentimientoService::motivoDeExclusion((int) $votanteId, $canal);
 
-        if ($votante !== null && !ConsentimientoService::puedeRecibir($votante)) {
-            $this->marcarFallido($mensaje, 'No enviado: el titular no tiene autorizacion vigente para recibir comunicaciones (Ley 1581).');
+        if ($motivo !== null) {
+            $this->marcarFallido($mensaje, 'No enviado: ' . (ConsentimientoService::MOTIVOS_EXCLUSION[$motivo] ?? $motivo) . ' (Ley 1581).', ['motivo_exclusion' => $motivo]);
 
             return false;
         }

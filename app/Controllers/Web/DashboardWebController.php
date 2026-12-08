@@ -116,7 +116,7 @@ final class DashboardWebController extends WebController
                 // Sin permiso de validar no se ve nada derivado de la IA.
                 . ($puedeRevisar ? '' : ' AND ' . PrecountValidation::sqlSinIa())
                 . " ORDER BY CASE v.`severidad` WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END,"
-                . ' v.`created_at` DESC LIMIT 10',
+                . ' v.`created_at` DESC, v.`id` DESC LIMIT 10',
                 [$cargoId]
             );
         }

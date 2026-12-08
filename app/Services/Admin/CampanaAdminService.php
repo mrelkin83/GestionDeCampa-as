@@ -6,6 +6,7 @@ namespace App\Services\Admin;
 
 use App\Core\Database;
 use App\Models\Campana;
+use App\Models\CargoElectoral;
 use App\Models\Municipio;
 
 /**
@@ -46,6 +47,40 @@ final class CampanaAdminService
         ];
     }
 
+    public const MENSAJE_SEGUNDA_VUELTA = 'La segunda vuelta solo aplica a la Alcaldía Mayor de Bogotá.';
+
+    /**
+     * La segunda vuelta solo existe para la Alcaldía Mayor de Bogotá (C.P. art. 323, AL 03/2019): cargo de
+     * alcaldía y municipio con código DIVIPOLA 11001. Excepción documentada: la Presidencia también tiene
+     * segunda vuelta (art. 190), así que un cargo de tipo presidencial se admite.
+     */
+    public static function admiteSegundaVuelta(?int $cargoElectoralId, ?int $municipioId): bool
+    {
+        if ($cargoElectoralId === null) {
+            return false;
+        }
+
+        $cargo = CargoElectoral::find($cargoElectoralId);
+
+        if ($cargo === null) {
+            return false;
+        }
+
+        if ((string) $cargo->getAttribute('tipo_eleccion') === 'presidencial') {
+            return true;
+        }
+
+        $nombre = strtr(mb_strtolower((string) $cargo->getAttribute('nombre')), ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u']);
+
+        if (!str_contains($nombre, 'alcald') || $municipioId === null) {
+            return false;
+        }
+
+        $municipio = Municipio::find($municipioId);
+
+        return $municipio !== null && (string) $municipio->getAttribute('codigo') === '11001';
+    }
+
     /**
      * Reglas que dependen de varios campos: municipio dentro del departamento y fin >= inicio.
      *
@@ -66,6 +101,11 @@ final class CampanaAdminService
             } elseif ($depto === null) {
                 $errores['departamento_id'][] = 'Elige el departamento del municipio.';
             }
+        }
+
+        if (($datos['tipo_eleccion'] ?? null) === 'segunda_vuelta'
+            && !self::admiteSegundaVuelta($this->entero($datos['cargo_electoral_id'] ?? null), $mpio)) {
+            $errores['tipo_eleccion'][] = self::MENSAJE_SEGUNDA_VUELTA;
         }
 
         $inicio = (string) ($datos['fecha_inicio'] ?? '');

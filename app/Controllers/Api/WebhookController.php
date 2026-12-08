@@ -70,8 +70,10 @@ final class WebhookController extends Controller
 
     /**
      * SMS entrante de Twilio. Si el texto es una peticion de baja (STOP,
-     * BAJA, NO...), se revoca la autorizacion del titular (Ley 1581).
-     * Responde TwiML vacio: la confirmacion al usuario la manda Twilio.
+     * BAJA, NO MAS...; lista en config/comunicacion.php), se revoca la
+     * autorizacion del titular (Ley 1581), se registra la baja del canal sms
+     * y queda en auditoria. Responde TwiML vacio: la confirmacion al usuario
+     * (Twilio responde a STOP por su cuenta) no la manda la plataforma.
      */
     public function twilioEntrante(Request $request): Response
     {
@@ -85,7 +87,7 @@ final class WebhookController extends Controller
         $texto = $request->input('Body');
 
         if (is_string($de) && is_string($texto) && $this->consentimiento->esPeticionDeBaja($texto)) {
-            $cambiados = $this->consentimiento->revocarPorTelefono($de, 'sms');
+            $cambiados = $this->consentimiento->revocarPorTelefono($de, 'sms', ConsentimientoService::normalizarTexto($texto));
             Logger::info('Baja por SMS', ['votantes' => $cambiados]);
         }
 
@@ -261,7 +263,7 @@ final class WebhookController extends Controller
                     $de = $entrante['from'] ?? null;
 
                     if (is_string($texto) && is_string($de) && $this->consentimiento->esPeticionDeBaja($texto)) {
-                        $this->consentimiento->revocarPorTelefono($de, 'whatsapp');
+                        $this->consentimiento->revocarPorTelefono($de, 'whatsapp', ConsentimientoService::normalizarTexto($texto));
                     }
                 }
             }

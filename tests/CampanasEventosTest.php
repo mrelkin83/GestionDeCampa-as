@@ -329,7 +329,7 @@ $crear = $app->handle(Request::create('POST', '/api/campanas', [], [
     'nombre' => 'Campana Nueva',
     'cargo_electoral_id' => $cargo->getKey(),
     'fecha_eleccion' => '2027-10-25',
-    'tipo_eleccion' => 'segunda_vuelta',
+    'tipo_eleccion' => 'primera_vuelta',
     'candidato_nombre' => 'Candidata Nueva',
     'tope_gastos' => 50000000,
 ], $cabSuper));
@@ -357,6 +357,35 @@ $crearInvalida = $app->handle(Request::create('POST', '/api/campanas', [], [
     'candidato_nombre' => 'X',
 ], $cabSuper));
 comprobar('crear campana valida cargo y tipo de eleccion', $crearInvalida->status() === 422, (string) $crearInvalida->status());
+
+// Segunda vuelta: solo Alcaldia Mayor de Bogota (codigo 11001) o Presidencia.
+$sv = static fn (int $cargoId, ?int $mpioId, string $nombre): \App\Core\Response => $app->handle(Request::create('POST', '/api/campanas', [], [
+    'nombre' => $nombre,
+    'cargo_electoral_id' => $cargoId,
+    'municipio_id' => $mpioId,
+    'fecha_eleccion' => '2027-10-25',
+    'tipo_eleccion' => 'segunda_vuelta',
+    'candidato_nombre' => 'Candidata SV',
+], $cabSuper));
+$deptoBogota = Departamento::create(['codigo' => '11', 'nombre' => 'Bogota D.C.', 'region' => 'Andina']);
+$mpioBogota = Municipio::create([
+    'codigo' => '11001', 'codigo_departamento' => '11', 'codigo_municipio' => '001',
+    'nombre' => 'Bogota, D.C.', 'departamento_id' => $deptoBogota->getKey(), 'tipo' => 'distrito',
+]);
+$cargoConcejal = CargoElectoral::create(['nombre' => 'Concejal', 'tipo_eleccion' => 'territorial', 'nivel' => 'municipal']);
+$cargoPresidente = CargoElectoral::create(['nombre' => 'Presidente', 'tipo_eleccion' => 'presidencial', 'nivel' => 'nacional']);
+$mensajeSv = 'La segunda vuelta solo aplica a la Alcaldía Mayor de Bogotá.';
+
+$r = $sv((int) $cargo->getKey(), (int) $mpio->getKey(), 'SV Alcaldia otro municipio');
+comprobar('segunda vuelta en alcaldia de un municipio distinto de Bogota da 422', $r->status() === 422 && ($r->decoded()['errors']['tipo_eleccion'][0] ?? '') === $mensajeSv, $r->content());
+$r = $sv((int) $cargo->getKey(), null, 'SV Alcaldia sin municipio');
+comprobar('segunda vuelta sin municipio da 422', $r->status() === 422, (string) $r->status());
+$r = $sv((int) $cargoConcejal->getKey(), (int) $mpioBogota->getKey(), 'SV Concejo Bogota');
+comprobar('segunda vuelta en un cargo que no es alcaldia (concejo de Bogota) da 422', $r->status() === 422, (string) $r->status());
+$r = $sv((int) $cargo->getKey(), (int) $mpioBogota->getKey(), 'SV Alcaldia Bogota');
+comprobar('segunda vuelta con Alcalde y municipio 11001 responde 201', $r->status() === 201, $r->content());
+$r = $sv((int) $cargoPresidente->getKey(), null, 'SV Presidencia');
+comprobar('segunda vuelta en Presidencia (art. 190) responde 201', $r->status() === 201, $r->content());
 
 $editar = $app->handle(Request::create('PUT', '/api/campanas/' . $idA, [], [
     'nombre' => 'Campana A renombrada',

@@ -30,9 +30,34 @@ final class WebPanelAccess implements Middleware
         '/dia-d/novedades/evidencia/',
     ];
 
+    /** Rutas (por prefijo) que un brigadista si puede usar. */
+    private const RUTAS_BRIGADISTA = [
+        '/brigadas/mi-brigada',
+        '/logout',
+        '/perfil',
+        '/configuracion',
+    ];
+
     public function handle(Request $request, Closure $next, string ...$parameters): Response
     {
         $usuario = $request->user();
+
+        // El brigadista solo usa Mi brigada (y su perfil): el resto del panel no es suyo.
+        if ($usuario instanceof User && $usuario->esSoloBrigadista()) {
+            $ruta = '/' . ltrim($request->path(), '/');
+
+            foreach (self::RUTAS_BRIGADISTA as $prefijo) {
+                if ($ruta === $prefijo || str_starts_with($ruta, $prefijo . '/')) {
+                    return $next($request);
+                }
+            }
+
+            if ($request->method() === 'GET') {
+                return Response::redirect('/brigadas/mi-brigada');
+            }
+
+            return Response::error('Tu usuario es de brigadista y solo puede usar la pantalla Mi brigada.', 403);
+        }
 
         if (!$usuario instanceof User || !$usuario->esSoloTestigo()) {
             return $next($request);

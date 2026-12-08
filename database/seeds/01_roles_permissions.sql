@@ -20,19 +20,19 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('admin_campana', 'Administrador de Campana',
  'Acceso completo a su campana asignada',
- '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*","usuarios.manage","finanzas.topes","finanzas.reporte_cne"]', 1, NOW(), NOW()),
+ '["campana.*","crm.*","comunicacion.*","eventos.*","donaciones.*","reportes.*","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","electoral.importar","electoral.configurar","testigos.view","testigos.manage","auditoria.view","ajustes.ia","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*","usuarios.manage","finanzas.topes","finanzas.reporte_cne","voluntarios.*","equipos.*","brigadas.*","callcenter.*"]', 1, NOW(), NOW()),
 
 ('coordinador', 'Coordinador Territorial',
  'Gestion territorial, lideres y votantes de su zona',
- '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","eventos.view","eventos.create","comunicacion.view","diad.actas.validate","diad.actas.create","diad.actas.view","diad.tablero.view","testigos.view","testigos.manage","diad.incidencias.view","diad.incidencias.manage","diad.reclamaciones.view","diad.reclamaciones.manage","logistica.*","movilizacion.*","voluntarios.*","equipos.*","brigadas.*","callcenter.*"]', 1, NOW(), NOW()),
 
 ('operador_call_center', 'Operador Call Center',
  'Registro de contactos y actualizacion de votantes',
- '["crm.view","crm.edit","comunicacion.view","movilizacion.view","movilizacion.marcar"]', 1, NOW(), NOW()),
+ '["crm.view","crm.edit","comunicacion.view","movilizacion.view","movilizacion.marcar","callcenter.operar"]', 1, NOW(), NOW()),
 
 ('analista', 'Analista',
  'Solo visualizacion de datos y reportes',
- '["*.view","reportes.*","diad.tablero.view","diad.incidencias.view","diad.reclamaciones.view","logistica.view","movilizacion.view"]', 1, NOW(), NOW()),
+ '["*.view","reportes.*","diad.tablero.view","diad.incidencias.view","diad.reclamaciones.view","logistica.view","movilizacion.view","voluntarios.view","equipos.view","brigadas.view"]', 1, NOW(), NOW()),
 
 ('testigo', 'Testigo Electoral',
  'Acceso solo a la aplicacion de Dia D para reportar actas',
@@ -40,7 +40,11 @@ INSERT INTO `roles` (`name`, `display_name`, `description`, `permissions`, `is_a
 
 ('juridico', 'Abogado / Apoderado',
  'Gestiona las reclamaciones presentadas ante los jurados de votacion',
- '["diad.reclamaciones.view","diad.reclamaciones.manage","diad.incidencias.view","diad.actas.view","diad.tablero.view"]', 1, NOW(), NOW());
+ '["diad.reclamaciones.view","diad.reclamaciones.manage","diad.incidencias.view","diad.actas.view","diad.tablero.view"]', 1, NOW(), NOW()),
+
+('brigadista', 'Brigadista',
+ 'Registra visitas puerta a puerta en los territorios de sus equipos; no ve el CRM ni datos de otras personas',
+ '["brigadas.registrar"]', 1, NOW(), NOW());
 
 INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`, `created_at`, `updated_at`) VALUES
 -- CRM
@@ -90,5 +94,16 @@ INSERT INTO `permissions` (`module`, `action`, `resource`, `name`, `description`
 ('usuarios', 'manage', 'usuarios', 'usuarios.manage', 'Crear y editar usuarios, asignar campanas, restablecer claves y cerrar sesiones; ver roles y permisos', NOW(), NOW()),
 ('finanzas', 'topes', 'finanzas', 'finanzas.topes', 'Definir los topes de gasto y los limites de donacion de la campana', NOW(), NOW()),
 ('finanzas', 'reporte_cne', 'finanzas', 'finanzas.reporte_cne', 'Generar el libro de ingresos y gastos y marcar registros como reportados', NOW(), NOW()),
+-- Voluntarios, equipos y puerta a puerta (entrega 3)
+('voluntarios', 'view', 'voluntarios', 'voluntarios.view', 'Ver voluntarios y sus fichas', NOW(), NOW()),
+('voluntarios', 'manage', 'voluntarios', 'voluntarios.manage', 'Crear, editar, importar y exportar voluntarios; convertir votantes en voluntarios y conductores', NOW(), NOW()),
+('equipos', 'view', 'equipos', 'equipos.view', 'Ver equipos de trabajo, sus miembros y su cobertura', NOW(), NOW()),
+('equipos', 'manage', 'equipos', 'equipos.manage', 'Crear y editar equipos y administrar sus miembros', NOW(), NOW()),
+('brigadas', 'view', 'brigadas', 'brigadas.view', 'Ver territorios de puerta a puerta y el tablero de avance', NOW(), NOW()),
+('brigadas', 'manage', 'brigadas', 'brigadas.manage', 'Crear y asignar territorios de puerta a puerta y registrar visitas en cualquiera', NOW(), NOW()),
+('brigadas', 'registrar', 'brigadas', 'brigadas.registrar', 'Registrar visitas en los territorios de los equipos propios (pantalla Mi brigada)', NOW(), NOW()),
+-- Call center y bajas de comunicacion (entrega 5)
+('callcenter', 'operar', 'callcenter', 'callcenter.operar', 'Operar la cola de llamadas: pedir la siguiente llamada y registrar su resultado', NOW(), NOW()),
+('callcenter', 'manage', 'callcenter', 'callcenter.manage', 'Crear campanas de llamadas y guiones, y ver la supervision del call center', NOW(), NOW()),
 -- Ajustes
 ('ajustes', 'ia', 'ia', 'ajustes.ia', 'Configurar el proveedor de IA, su clave y el modelo de lectura del E-14', NOW(), NOW());

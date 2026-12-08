@@ -60,7 +60,7 @@ Catálogo electoral (DIVIPOL), elecciones y corporaciones, testigos y asignació
 **Regla:** el subsistema A puede *consultar* la operación electoral, pero ningún rol de gestión de campaña puede modificar evidencias, lecturas, validaciones, consolidaciones ni registros de auditoría. Eso se aplica en el backend con permisos `diad.*`, no ocultando botones.
 
 ### Modularidad por instalación
-Se agrega `MODULOS_ACTIVOS` en `.env` (por ejemplo `crm,finanzas,comunicaciones,eventos,logistica,electoral`). El menú y las rutas de un módulo inactivo no se registran. El subsistema electoral siempre está activo.
+`MODULOS_ACTIVOS` en `.env` (lista de claves separadas por comas; ausente o vacía = todos los módulos). Las claves válidas están en `config/modulos.php`: `crm`, `eventos`, `comunicacion`, `finanzas`, `analytics`, `dia_d`, `testigos`, `logistica`, `voluntarios_brigadas` y `callcenter`. El menú no muestra un módulo inactivo y sus rutas web y de API responden 404 (lo aplica el `Router` en un solo punto). Las claves desconocidas se ignoran y `scripts/verificar-env-produccion.php` avisa. El núcleo (acceso, ajustes, auditoría, catálogo electoral, webhooks y la baja del titular) no se puede desactivar.
 
 ### Fuera de alcance
 Contabilidad formal, facturación, tesorería regulada, inventario contable y activos fijos, inferencia de ideología o intención de voto, microsegmentación persuasiva individual, escrutinios y la declaración oficial de resultados.
@@ -115,84 +115,83 @@ La guía operativa detallada está en `docs/DESPLIEGUE-VPS.md` (Fase F1).
 
 ---
 
-## 7. Matriz de brechas (estado real al 2026-12-07)
+## 7. Matriz de brechas (estado real al 2026-12-08)
 
-Fuente: revisión de solo lectura del código, `schema.sql`, migraciones, rutas, vistas y pruebas. Los estados son IMP (implementado y probado), PAR (parcial), AUS (ausente) y DOC (solo documentado).
+Fuente: verificación contra `routes/`, `app/Services`, `database/schema.sql`, migraciones y pruebas (`tests/run.php`). Estados: IMP (implementado y probado), PAR (parcial), AUS (ausente), DOC (solo documentado). Lo que no se pudo comprobar en el código figura como "por verificar".
 
 ### Subsistema B: Control electoral
 
 | Requisito | Estado | Evidencia o brecha | Fase |
 |---|---|---|---|
-| Catálogo e importador DIVIPOL | PAR | Hay lectura de catálogo, pero no importador ni datos | B (en curso) |
-| Elecciones y corporaciones configurables | PAR | Tablas `elections`, `election_positions` y `candidates`, pero solo con rutas de lectura | B / C |
-| Registro de testigos (perfil, cédula, estado) | PAR | Solo el rol `testigo` | C1 |
-| Asignación testigo ↔ mesa | PAR | Existen la tabla, la regla y `TestigoAsignacion::asignar()`, **pero no hay API ni interfaz** | C2 |
-| Indicadores de cobertura | AUS | | C3 |
-| Llegada del testigo el Día D | AUS | Hay columnas `llegada_*` sin endpoint | C4 |
-| PWA offline, cola y reintentos | PAR | IndexedDB y reintentos con la app abierta; **no se registra `sync.register`** | G |
-| Idempotencia del envío | AUS | `storeActa` no recibe clave de cliente | G |
-| Foto E-14 y SHA-256 | IMP / PAR | Se calcula el hash pero no se verifica; la escritura no comprueba si el archivo existe | G |
-| Estados del acta y de la lectura | PAR | Ver la sección 4 | — |
-| Lectura IA (`LectorE14`, Claude, Fake, worker) | IMP | Fase D, commit `f124a26`. **Falta confianza por campo y banco de fotos reales** | D2 |
-| Validación aritmética | IMP | SUMA_INVALIDA, VOTOS_SUPERAN_SUFRAGANTES | — |
-| Conciliación de versiones y fotos | PAR | MESA_DUPLICADA y `unique_acta_version`; sin comparación foto contra foto | G / D2 |
-| Bandeja de revisión humana | PAR | Hay vista y rutas; sin cola priorizada | G |
-| Consolidación y tablero SSE | IMP | `precount_aggregates` y `PreconteoStreamController` | — |
-| Alertas con resolución | PAR | **Nada marca `resuelta = 1`** | G |
-| Incidencias del testigo | IMP | Fase E: `incidencias_mesa` con fotos, gravedad por tipo, pantalla en la PWA, bandeja y tarjeta en el tablero | E |
-| Reclamaciones ante jurados | IMP | Fase E: `reclamaciones_mesa` (Decreto 2241 de 1986, arts. 122 y 192), rol `juridico`, Excel y ficha PDF. Los escrutinios (E-24/E-26) siguen fuera | E |
-| Auditoría de acciones | AUS | Solo hay logs de texto | G |
+| Catálogo e importador DIVIPOL | IMP | `DivipolImportService`, pantalla de importación y `DivipolImportTest` / `DivipolArauca2023Test` | B |
+| Elecciones, corporaciones y candidatos configurables | IMP | `EleccionWebController`, migración 110, `EleccionesTest` | B / C |
+| Registro de testigos y asignación testigo ↔ mesa | IMP | Rutas `/gestion/testigos` (alta, importación, `asignaciones`), `TestigosTest` | C |
+| Indicadores de cobertura | IMP | `/gestion/testigos/cobertura` y `/api/testigos/cobertura` con exportación a Excel | C |
+| Llegada del testigo el Día D | IMP | `POST /api/testigos/llegada` y panel `/api/testigos/llegadas` | C |
+| PWA offline, cola y reintentos | IMP | IndexedDB, reintentos y `sync.register('enviar-actas')` en `assets/js/testigos.js`. Por verificar: comportamiento en dispositivos reales | G |
+| Idempotencia del envío | IMP | `uuid_cliente` en `PrecountController`: un reintento no crea otra versión | G |
+| Foto E-14, SHA-256 y calidad de la foto | IMP | `ActaImagenService` (hash), `CalidadFotoActa` (banco de 50 fotos), calidad también en incidencias y reclamaciones (migraciones 100 y 120) | G |
+| Autenticidad del E-14 (QR y código de barras) | IMP | Migraciones 040 a 042, `AutenticidadE14Test` | G5 |
+| Estados del acta y de la lectura | IMP | Ver la sección 4; estado `reemplazada` (migración 007) | — |
+| Lectura IA con respaldos (Claude, Bedrock, Vertex, Fake, worker) | IMP | `LecturaE14Test`, `ProveedorIaFailoverTest`, `ProveedoresNubeTest`. Confianza por campo medida con banco ciego | D / D2 |
+| Validación aritmética, anomalías y conciliación | IMP | Reglas deterministas (fase K), `AnomaliasTest` | K |
+| Bandeja de revisión humana | IMP | `RevisionActaWebController`. Por verificar: priorización de la cola con carga alta | G |
+| Consolidación y tablero SSE | IMP | `PreconteoStreamController`, tablero por corporación, sala de situación y motor de curules (`RepartoCurulesTest`, `TableroTest`) | — |
+| Alertas con resolución | IMP | Migración 004 (`resuelta_at`, `resuelta_por`) | G |
+| Incidencias y reclamaciones ante jurados | IMP | Fase E, migración 020 | E |
+| Auditoría de acciones | IMP | Tabla `auditoria` de solo inserción (migración 005) y pantalla `AuditoriaWebController` | G |
+| Escrutinios y declaración de resultados | AUS | Fuera de alcance por decisión del 2026-12-07 | — |
 
 ### Subsistema A: Gestión de campaña
 
 | Requisito | Estado | Evidencia o brecha | Fase |
 |---|---|---|---|
-| Campañas, usuarios y RBAC | IMP | | — |
-| Equipos y voluntarios | PAR | Roles por campaña y líderes en `votantes`; no hay entidad equipo | I |
+| Campañas, usuarios y RBAC | IMP | Más administración web de usuarios y campaña (`docs/ADMINISTRACION-Y-FINANZAS.md`) | — |
+| Voluntarios, equipos y puerta a puerta | EN CURSO (entrega 3) | Migración 170, `VoluntarioWebController`, `EquipoWebController`, `BrigadasWebController`; falta cierre y documentación de esa entrega | I |
 | Territorio con barrios y veredas | PAR | Hay barrio, no vereda | B |
-| CRM con consentimiento | PAR | `acepta_comunicaciones` sin fecha ni medio | H |
-| `intencion_voto` | IMP (declarada) | Dato sensible: falta el consentimiento explícito | H |
-| Comunicaciones con opt-out | PAR | **`ComunicacionService` no filtra `acepta_comunicaciones`** | H |
+| CRM con consentimiento (fecha y medio) | IMP | Migración 012: `consentimiento_fecha`, `consentimiento_medio`, revocación, `consentimiento_sensibles` | H |
+| `intencion_voto` con consentimiento explícito | IMP | `consentimiento_sensibles` (migración 012). Por verificar: que todas las pantallas lo exijan | H |
+| Comunicaciones con opt-out | IMP | Regla única `ConsentimientoService::sqlMotivoExclusion` en la audiencia y en la guarda final de `MensajeriaService`; bajas por canal; `OptOutComunicacionTest` | H |
+| Call center (cola de llamadas, guiones, supervisión) | IMP | Migración 180, `docs/CALLCENTER-Y-COMUNICACIONES.md`, `CallCenterTest`. El sistema no marca ni graba llamadas | I |
 | Eventos | IMP | | — |
-| Finanzas y topes CNE | PAR | Presupuesto solo por evento | I |
-| Transporte y rutas | AUS | La tabla `rutas_puerta_puerta` existe sin código | I |
-| Combustible | AUS | | I |
-| Recursos y préstamo de equipos | AUS | | I |
-| Reportes y exportaciones | IMP | PDF, Excel, CSV | — |
+| Finanzas, topes CNE y libro de ingresos y gastos | IMP | Migración 160, `TopesFinanzasTest`, `ReporteCneTest` | I |
+| Transporte, rutas y movilización | IMP | Logística entrega 1 (`docs/LOGISTICA-MOVILIZACION.md`) | I |
+| Combustible, reembolsos y refrigerios | IMP | Logística entrega 2 (migración 150) | I |
+| Recursos y préstamo de equipos | IMP | Logística entrega 2 (`LogisticaRecursosTest`) | I |
+| Reportes y exportaciones | IMP | PDF, Excel, CSV con neutralización de fórmulas | — |
 
 ### Operación
 
 | Requisito | Estado | Evidencia o brecha | Fase |
 |---|---|---|---|
-| Instalador | IMP | `setup.sh` no ejecuta `migrar.php` | F1 |
-| Migraciones versionadas | IMP | `scripts/migrar.php` | — |
-| Respaldos | DOC | La documentación usa `pg_dump`; no hay script | F1 |
-| Health check | PAR | Respuesta fija, sin probar BD ni cola | F1 |
-| Pruebas de carga | AUS | | J |
-| Módulos activables | AUS | `MODULOS_ACTIVOS` | I |
+| Instalador | IMP | `scripts/setup.sh` y verificador del `.env` de producción | F1 |
+| Migraciones versionadas | IMP | `scripts/migrar.php`, migraciones idempotentes con pruebas sobre el esquema anterior | — |
+| Respaldos y restauración | IMP | `scripts/backup.sh`, `restaurar.sh`, `respaldo-dia-d.sh`. Por verificar: restauración en el VPS real | F1 |
+| Health check | IMP | `GET /api/health` con estado de la IA y la cola | F1 |
+| Pruebas de carga y simulacro | IMP | `docs/PRUEBAS-CARGA-Y-RECUPERACION.md`, `scripts/carga-http.php`, `simulacro-dia-d.php`. Por verificar: repetirlas en el VPS de destino | J |
+| Módulos activables | IMP | `MODULOS_ACTIVOS` (`config/modulos.php`, `App\Support\Modulos`, filtro central en el `Router`), `ModulosTest` | I |
 
 ---
 
 ## 8. Roadmap integrado
 
-Las fases 0, A, B, C, D, D2, E y F1 son las del plan vigente. Este diseño agrega G, H, I y J.
+Estado al 2026-12-08. Lo ya hecho se conserva en la tabla para dejar la trazabilidad de las fases.
 
 | Prioridad | Fase | Contenido | Estado |
 |---|---|---|---|
-| P0 | 0, A | Migraciones; el testigo solo reporta su mesa | ✅ `2cd0406` |
-| P0 | D | Lectura de E-14 con IA (Claude, Fake, worker, comparador, bandeja) | ✅ `f124a26` |
-| P0 | F1 | Endurecimiento del despliegue por VPS, respaldos MySQL, health check, docs | En curso |
-| P0 | B | Importador DIVIPOL | En curso |
-| P0 | C | Módulo de testigos: registro, asignación masiva, cobertura, llegada, credenciales | Pendiente. **Bloquea el despliegue**: sin asignaciones, los testigos no ven mesas |
-| P0 | **G** | **Blindaje del Día D:** clave de idempotencia en `storeActa`, `sync.register` en la PWA, verificación del hash y escritura sin sobrescribir, resolución de alertas (`resuelta`, quién, cuándo, nota), tabla `auditoria` de solo inserción, cola de revisión priorizada | Nueva |
-| P0 | D2 | Confianza por campo, banco de 50+ fotos reales de E-14, medición de precisión | Requiere fotos reales |
-| P0 | **J** | **Prueba de carga y simulacro:** script de carga (miles de envíos simultáneos), simulacro de caída del proveedor de IA, de sincronización masiva y de restauración de respaldo | Nueva, antes del piloto |
-| P1 | E | Incidencias del testigo y reclamaciones ante jurados (la sincronización avanzada quedó en G) | Implementada |
-| P1 | **H** | **Ley 1581:** aplicar el opt-out en los envíos, registrar el consentimiento (fecha y medio), exigir consentimiento explícito para `intencion_voto`, controlar las exportaciones | Nueva |
-| P1 | **I** | **Logística y módulos:** transporte (conductores, vehículos, rutas), combustible, préstamo de recursos (estados: disponible, asignado, prestado, devuelto, no devuelto, dañado, perdido), equipos, `MODULOS_ACTIVOS` | Nueva |
-| P2 | — | Segundo proveedor de IA como alternativa (fallback), detección estadística de anomalías, observabilidad de costos | Futuro |
+| P0 | 0, A | Migraciones; el testigo solo reporta su mesa | Hecha (`2cd0406`) |
+| P0 | D, D2 | Lectura de E-14 con IA (Claude, Bedrock, Vertex, Fake), comparador, bandeja, banco de fotos y medición | Hecha. Por verificar: precisión con fotos reales del Día D |
+| P0 | F1 | Endurecimiento del despliegue por VPS, respaldos MySQL, health check | Hecha. Pendiente el ensayo en el VPS de destino |
+| P0 | B, C | Importador DIVIPOL, testigos (registro, asignación, cobertura, llegada) | Hecha |
+| P0 | G | Blindaje del Día D: idempotencia, `sync.register`, auditoría, alertas con resolución | Hecha |
+| P0 | J | Prueba de carga y simulacro | Hecha en entorno sintético; repetir en el VPS antes del piloto |
+| P1 | E | Incidencias y reclamaciones | Hecha |
+| P1 | H | Ley 1581: opt-out en todos los envíos, consentimiento con fecha y medio, bajas por canal, enlace de baja | Hecha técnicamente; **pendiente revisión jurídica** |
+| P1 | I | Logística (transporte, combustible, recursos), finanzas y administración, módulos activables, call center | Hecha, salvo voluntarios y brigadas |
+| P1 | I (entrega 3) | Voluntarios, equipos y puerta a puerta | **EN CURSO (entrega 3)** |
+| P2 | — | Observabilidad de costos de IA y analítica avanzada | Futuro |
 
-**Orden recomendado:** terminar F1 y B, luego C y G, que se pueden hacer en paralelo por zonas de código, luego J con D2, y después H e I.
+**Antes del piloto en Arauca:** cerrar la entrega 3, repetir carga y simulacro en el VPS de destino, ensayar la restauración de un respaldo y obtener la revisión jurídica de los textos de consentimiento y bajas.
 
 ---
 
@@ -209,6 +208,7 @@ Las fases 0, A, B, C, D, D2, E y F1 son las del plan vigente. Este diseño agreg
 | 7 | Agentes y MCP pasan a P2, solo si aportan | Un servicio determinista y un único lector multimodal cubren el P0 | Ninguno |
 | 8 | **Excepción a la regla "Composer solo para dompdf y PhpSpreadsheet"** (`docs/MIGRACION-PHP-PLAN.md`, decisión 1): se añade `khanamiryan/qrcode-detector-decoder` (MIT, PHP puro sobre GD, sin binarios ni servicios externos) | Decisión del arquitecto (Fase G5): decodificar el QR del E-14 en el servidor sin enviar las actas a terceros. Sin la librería la aplicación sigue arrancando; solo se pierde la lectura del QR (el trabajo marca la foto sin QR) | Ninguno en BD por la librería; tablas `acta_autenticidad` y `e14_oficiales` por la fase |
 | 9 | **Fase K: anomalías y conciliación 100 % deterministas (sin IA)**: reglas aritméticas y estadísticas por mesa, conciliación de fuentes (digitado, IA, E-14 oficial) y prueba del último dígito por municipio | Regla rectora: la IA apoya, nunca inventa resultados ni sustituye validaciones matemáticas verificables; todo es explicable, auditable y solo informa | Tablas `anomalias` y `conciliacion_mesas`; tres tipos nuevos en `precount_validations.tipo`; cola `anomalias` |
+| 10 | **2026-12-08: opt-out unificado, call center y módulos activables.** Una sola regla de consentimiento por canal (audiencia, guarda final antes de enviar y cola de llamadas); bajas por canal con enlace en los correos; call center propio (sin marcar ni grabar llamadas); `MODULOS_ACTIVOS` real; las pruebas dejan de depender de git y del orden de ejecución | Cierra la brecha de la fase H y la de módulos de la fase I. Sustituye la propuesta previa de no registrar rutas de módulos inactivos por un filtro central que responde 404 | Migración 180 (tablas `bajas_comunicacion`, `guiones_llamada`, `campanas_llamadas`, `llamadas`; permisos `callcenter.*`); rutas `/callcenter`, `/votantes/bajas`, `/baja/{token}` |
 
 ---
 

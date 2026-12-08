@@ -23,6 +23,10 @@ use App\Controllers\Web\AuditoriaWebController;
 use App\Controllers\Web\AutenticidadWebController;
 use App\Controllers\Web\AuthWebController;
 use App\Controllers\Web\ComunicacionWebController;
+use App\Controllers\Web\BajaPublicaController;
+use App\Controllers\Web\BajasWebController;
+use App\Controllers\Web\CallCenterGestionWebController;
+use App\Controllers\Web\CallCenterWebController;
 use App\Controllers\Web\CuentaWebController;
 use App\Controllers\Web\DashboardWebController;
 use App\Controllers\Web\EleccionWebController;
@@ -49,6 +53,11 @@ use App\Controllers\Web\CampanaAjustesWebController;
 use App\Controllers\Web\ReporteCneWebController;
 use App\Controllers\Web\TopesWebController;
 use App\Controllers\Web\UsuarioWebController;
+use App\Controllers\Web\AvanceBrigadasWebController;
+use App\Controllers\Web\EquipoWebController;
+use App\Controllers\Web\MiBrigadaWebController;
+use App\Controllers\Web\TerritorioBrigadaWebController;
+use App\Controllers\Web\VoluntarioWebController;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\Router;
@@ -69,6 +78,13 @@ $router->post('/login', [AuthWebController::class, 'entrar'])
     ->middleware('csrf', 'throttle.login');
 
 $router->get('/', static fn (): Response => Response::redirect('/dashboard'));
+
+// Baja del titular desde el enlace firmado de un correo (publica; la firma del enlace es la autenticacion).
+// GET solo muestra la confirmacion; el POST aplica la baja. Nucleo: no depende de ningun modulo activable.
+$router->get('/baja/{token}', [BajaPublicaController::class, 'ver'])
+    ->middleware('throttle:60,1');
+$router->post('/baja/{token}', [BajaPublicaController::class, 'confirmar'])
+    ->middleware('throttle:30,1');
 
 /*
 |----------------------------------------------------------------------
@@ -308,6 +324,43 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
         ->middleware('permission:testigos.view');
     $router->post('/gestion/puestos/{id}/asignaciones', [GestionTestigosWebController::class, 'asignarEnPuesto'])
         ->middleware('permission:testigos.manage');
+    // Call center (entrega 5): el operador pide la siguiente llamada y registra el resultado (callcenter.operar);
+    // campanas de llamadas, guiones y supervision exigen callcenter.manage. Las rutas fijas van antes de las que llevan {id}.
+    $router->get('/callcenter', [CallCenterWebController::class, 'index'])
+        ->middleware('permission:callcenter.operar');
+    $router->post('/callcenter/siguiente', [CallCenterWebController::class, 'siguiente'])
+        ->middleware('permission:callcenter.operar', 'throttle:60,1');
+    $router->post('/callcenter/llamadas/{id}/resultado', [CallCenterWebController::class, 'resultado'])
+        ->middleware('permission:callcenter.operar');
+    $router->get('/callcenter/campanas', [CallCenterGestionWebController::class, 'campanas'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/campanas/nueva', [CallCenterGestionWebController::class, 'campanaNueva'])
+        ->middleware('permission:callcenter.manage');
+    $router->post('/callcenter/campanas', [CallCenterGestionWebController::class, 'campanaGuardar'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/campanas/{id}/editar', [CallCenterGestionWebController::class, 'campanaEditar'])
+        ->middleware('permission:callcenter.manage');
+    $router->post('/callcenter/campanas/{id}', [CallCenterGestionWebController::class, 'campanaActualizar'])
+        ->middleware('permission:callcenter.manage');
+    $router->post('/callcenter/campanas/{id}/estado', [CallCenterGestionWebController::class, 'campanaEstado'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/guiones', [CallCenterGestionWebController::class, 'guiones'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/guiones/nuevo', [CallCenterGestionWebController::class, 'guionNuevo'])
+        ->middleware('permission:callcenter.manage');
+    $router->post('/callcenter/guiones', [CallCenterGestionWebController::class, 'guionGuardar'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/guiones/{id}/editar', [CallCenterGestionWebController::class, 'guionEditar'])
+        ->middleware('permission:callcenter.manage');
+    $router->post('/callcenter/guiones/{id}', [CallCenterGestionWebController::class, 'guionActualizar'])
+        ->middleware('permission:callcenter.manage');
+    $router->post('/callcenter/guiones/{id}/activo', [CallCenterGestionWebController::class, 'guionActivo'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/supervision', [CallCenterGestionWebController::class, 'supervision'])
+        ->middleware('permission:callcenter.manage');
+    $router->get('/callcenter/supervision/exportar', [CallCenterGestionWebController::class, 'exportar'])
+        ->middleware('permission:callcenter.manage');
+
     // Votantes
     $router->get('/votantes', [VotanteWebController::class, 'index'])
         ->middleware('permission:crm.view');
@@ -317,6 +370,15 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
         ->middleware('permission:crm.create');
     $router->post('/votantes', [VotanteWebController::class, 'guardar'])
         ->middleware('permission:crm.create');
+    // Bajas de comunicacion (opt-out por canal): ver con crm.view, exportar con crm.export, levantar con comunicacion.send
+    // (deshacer una baja es una decision de direccion, no del operador).
+    // Van antes de '/votantes/{id}'.
+    $router->get('/votantes/bajas', [BajasWebController::class, 'index'])
+        ->middleware('permission:crm.view');
+    $router->get('/votantes/bajas/exportar', [BajasWebController::class, 'exportar'])
+        ->middleware('permission:crm.export');
+    $router->post('/votantes/bajas/{id}/levantar', [BajasWebController::class, 'levantar'])
+        ->middleware('permission:comunicacion.send');
     $router->get('/votantes/{id}', [VotanteWebController::class, 'ver'])
         ->middleware('permission:crm.view');
     $router->get('/votantes/{id}/editar', [VotanteWebController::class, 'editar'])
@@ -548,6 +610,83 @@ $router->middleware(['web.auth', 'web.panel', 'csrf'])->group(function (Router $
     // segundo parametro de panel() decide que calculo se pide.
     $router->get('/analytics/{vista}', [AnalyticsWebController::class, 'panel'])
         ->middleware('permission:analytics.view');
+
+    // Equipo y territorio (entrega 3): voluntarios, equipos y puerta a puerta. Las rutas fijas van antes de las que llevan {id}.
+    // Voluntarios: ver = voluntarios.view; escribir, exportar e importar = voluntarios.manage.
+    $router->get('/voluntarios', [VoluntarioWebController::class, 'index'])
+        ->middleware('permission:voluntarios.view');
+    $router->get('/voluntarios/nuevo', [VoluntarioWebController::class, 'crear'])
+        ->middleware('permission:voluntarios.manage');
+    $router->post('/voluntarios', [VoluntarioWebController::class, 'guardar'])
+        ->middleware('permission:voluntarios.manage');
+    $router->get('/voluntarios/exportar', [VoluntarioWebController::class, 'exportar'])
+        ->middleware('permission:voluntarios.manage');
+    $router->get('/voluntarios/plantilla', [VoluntarioWebController::class, 'plantilla'])
+        ->middleware('permission:voluntarios.manage');
+    $router->get('/voluntarios/importar', [VoluntarioWebController::class, 'importarForm'])
+        ->middleware('permission:voluntarios.manage');
+    $router->post('/voluntarios/importar', [VoluntarioWebController::class, 'importar'])
+        ->middleware('permission:voluntarios.manage');
+    $router->post('/voluntarios/desde-votante/{id}', [VoluntarioWebController::class, 'desdeVotante'])
+        ->middleware('permission:voluntarios.manage');
+    $router->get('/voluntarios/{id}', [VoluntarioWebController::class, 'ver'])
+        ->middleware('permission:voluntarios.view');
+    $router->get('/voluntarios/{id}/editar', [VoluntarioWebController::class, 'editar'])
+        ->middleware('permission:voluntarios.manage');
+    $router->post('/voluntarios/{id}', [VoluntarioWebController::class, 'actualizar'])
+        ->middleware('permission:voluntarios.manage');
+    $router->post('/voluntarios/{id}/estado', [VoluntarioWebController::class, 'estado'])
+        ->middleware('permission:voluntarios.manage');
+    $router->post('/voluntarios/{id}/conductor', [VoluntarioWebController::class, 'conductor'])
+        ->middleware('permission:voluntarios.manage', 'permission:logistica.manage');
+
+    // Equipos: ver = equipos.view; escribir y administrar miembros = equipos.manage.
+    $router->get('/equipos', [EquipoWebController::class, 'index'])
+        ->middleware('permission:equipos.view');
+    $router->get('/equipos/nuevo', [EquipoWebController::class, 'crear'])
+        ->middleware('permission:equipos.manage');
+    $router->post('/equipos', [EquipoWebController::class, 'guardar'])
+        ->middleware('permission:equipos.manage');
+    $router->get('/equipos/{id}', [EquipoWebController::class, 'ver'])
+        ->middleware('permission:equipos.view');
+    $router->get('/equipos/{id}/editar', [EquipoWebController::class, 'editar'])
+        ->middleware('permission:equipos.manage');
+    $router->post('/equipos/{id}', [EquipoWebController::class, 'actualizar'])
+        ->middleware('permission:equipos.manage');
+    $router->post('/equipos/{id}/estado', [EquipoWebController::class, 'estado'])
+        ->middleware('permission:equipos.manage');
+    $router->post('/equipos/{id}/miembros', [EquipoWebController::class, 'agregarMiembro'])
+        ->middleware('permission:equipos.manage');
+    $router->post('/equipos/{id}/miembros/{miembroId}/quitar', [EquipoWebController::class, 'quitarMiembro'])
+        ->middleware('permission:equipos.manage');
+
+    // Puerta a puerta: territorios y avance (brigadas.view / brigadas.manage); "Mi brigada" (brigadas.registrar).
+    $router->get('/brigadas/territorios', [TerritorioBrigadaWebController::class, 'index'])
+        ->middleware('permission:brigadas.view');
+    $router->get('/brigadas/territorios/nuevo', [TerritorioBrigadaWebController::class, 'crear'])
+        ->middleware('permission:brigadas.manage');
+    $router->post('/brigadas/territorios', [TerritorioBrigadaWebController::class, 'guardar'])
+        ->middleware('permission:brigadas.manage');
+    $router->get('/brigadas/territorios/{id}', [TerritorioBrigadaWebController::class, 'ver'])
+        ->middleware('permission:brigadas.view');
+    $router->get('/brigadas/territorios/{id}/editar', [TerritorioBrigadaWebController::class, 'editar'])
+        ->middleware('permission:brigadas.manage');
+    $router->post('/brigadas/territorios/{id}', [TerritorioBrigadaWebController::class, 'actualizar'])
+        ->middleware('permission:brigadas.manage');
+    $router->post('/brigadas/territorios/{id}/estado', [TerritorioBrigadaWebController::class, 'estado'])
+        ->middleware('permission:brigadas.manage');
+    $router->get('/brigadas/avance', [AvanceBrigadasWebController::class, 'tablero'])
+        ->middleware('permission:brigadas.view');
+    $router->get('/brigadas/avance/datos', [AvanceBrigadasWebController::class, 'datos'])
+        ->middleware('permission:brigadas.view');
+    $router->get('/brigadas/avance/exportar', [AvanceBrigadasWebController::class, 'csv'])
+        ->middleware('permission:brigadas.view');
+    $router->get('/brigadas/mi-brigada', [MiBrigadaWebController::class, 'index'])
+        ->middleware('permission:brigadas.registrar');
+    $router->get('/brigadas/mi-brigada/resumen', [MiBrigadaWebController::class, 'resumen'])
+        ->middleware('permission:brigadas.registrar');
+    $router->post('/brigadas/mi-brigada/territorios/{id}/visitas', [MiBrigadaWebController::class, 'registrar'])
+        ->middleware('permission:brigadas.registrar', 'throttle:120,1');
 
     // Cuenta
     $router->get('/perfil', [CuentaWebController::class, 'perfil']);

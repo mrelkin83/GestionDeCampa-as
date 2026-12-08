@@ -25,7 +25,7 @@ Permiso `usuarios.manage` (super_admin y admin_campana). Menú: Administración 
 
 ## 2. Campaña (`/ajustes/campana`)
 
-Permiso `campana.edit`. Edita nombre, candidato, partido, coalición, lema, cargo, tipo de elección, departamento/municipio (el municipio debe pertenecer al departamento), fechas (fin no anterior al inicio), estado y contacto (`configuracion.contacto`, sin pisar el resto de la configuración). Auditoría `campana.editada` sin exponer el documento del candidato. No hay carga de logo: no existe aún un servicio de subida de imágenes seguro.
+Permiso `campana.edit`. Edita nombre, candidato, partido, coalición, lema, cargo, tipo de elección, departamento/municipio (el municipio debe pertenecer al departamento), fechas (fin no anterior al inicio), estado y contacto (`configuracion.contacto`, sin pisar el resto de la configuración). La plataforma rechaza marcar la campaña como segunda vuelta salvo para la Alcaldía Mayor de Bogotá (cargo de alcaldía y municipio 11001) o la Presidencia. Auditoría `campana.editada` sin exponer el documento del candidato. No hay carga de logo: no existe aún un servicio de subida de imágenes seguro.
 
 ## 3. Topes y alertas (`/finanzas/topes`)
 

@@ -466,7 +466,8 @@ comprobar(
 );
 comprobar(
     'las variables quedan ya sustituidas en el contenido',
-    (string) $mensajes[0]->getAttribute('contenido') === 'Hola Ana, nos vemos pronto.',
+    // En un correo el sistema agrega el pie con el enlace de baja (docs/CALLCENTER-Y-COMUNICACIONES.md).
+    str_starts_with((string) $mensajes[0]->getAttribute('contenido'), 'Hola Ana, nos vemos pronto.'),
     (string) $mensajes[0]->getAttribute('contenido')
 );
 comprobar(

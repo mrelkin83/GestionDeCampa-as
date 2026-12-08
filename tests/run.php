@@ -59,6 +59,11 @@ $suites = [
     'Administracion web: usuarios, roles, campana y salida de testigos' => __DIR__ . '/UsuariosWebTest.php',
     'Finanzas: topes, umbrales, confirmacion y bloqueo duro' => __DIR__ . '/TopesFinanzasTest.php',
     'Finanzas: libro de ingresos y gastos para el CNE y migracion 160' => __DIR__ . '/ReporteCneTest.php',
+    'Opt-out: nadie sin consentimiento recibe nada, bajas por canal y enlace de baja' => __DIR__ . '/OptOutComunicacionTest.php',
+    'Call center: cola, resultados, supervision y migracion 180' => __DIR__ . '/CallCenterTest.php',
+    'Modulos activables (MODULOS_ACTIVOS)' => __DIR__ . '/ModulosTest.php',
+    'Voluntarios y equipos: consentimiento, conversion, importacion y migracion 170' => __DIR__ . '/VoluntariosTest.php',
+    'Puerta a puerta: territorios, visitas con consentimiento, tablero y rendimiento 100.000' => __DIR__ . '/BrigadasTest.php',
     'Interfaz web' => __DIR__ . '/WebTest.php',
 ];
 

@@ -339,6 +339,24 @@ php scripts/mantenimiento.php estado
 
 Crea o borra `storage/mantenimiento.flag`. Mientras exista, `index.php` responde 503 con `Retry-After`: página simple en la web y JSON en `/api/`. Las IP permitidas se leen del propio archivo (una por línea). Avisa a los testigos antes: con la PWA sin conexión los envíos se reintentan solos, pero no conviene hacer mantenimiento durante la votación.
 
+## 12.1 Módulos activables (`MODULOS_ACTIVOS`)
+
+Cada instalación puede encender solo los módulos que usa. En `.env`:
+
+```bash
+# Ausente o vacía = TODOS los módulos. Ejemplo: solo CRM, comunicación y call center.
+MODULOS_ACTIVOS=crm,comunicacion,callcenter
+```
+
+Claves válidas (`config/modulos.php`): `crm`, `eventos`, `comunicacion`, `finanzas`, `analytics`, `dia_d`, `testigos`, `logistica`, `voluntarios_brigadas`, `callcenter`.
+
+- Un módulo inactivo desaparece del menú y sus rutas web y de API responden **404**.
+- El núcleo no se puede desactivar: acceso, ajustes, auditoría, catálogo electoral, webhooks de proveedores y la baja del titular (`/baja/{token}`).
+- Las claves desconocidas se ignoran; `php scripts/verificar-env-produccion.php` las señala como AVISO. Si ninguna clave es válida se activan todos los módulos (un error de tecleo no debe apagar la plataforma).
+- Aplicar el cambio: editar `.env` y recargar PHP-FPM (`systemctl reload php8.3-fpm`) y reiniciar los trabajadores (`systemctl restart plataforma-worker@mensajes`, y los demás `plataforma-worker@...` que use).
+- Desactivar un módulo **no borra sus datos ni sus tablas**; solo oculta las pantallas y la API. Los permisos de los roles se conservan.
+- Para el Día D conviene dejar activos `testigos`, `dia_d` y, si hay movilización, `logistica`.
+
 ## 13. Checklist de seguridad
 
 - [ ] `APP_ENV=production`, `APP_DEBUG=false` en `.env` (`setup.sh` lo hace)

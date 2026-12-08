@@ -7,7 +7,7 @@ declare(strict_types=1);
  *
  * Totales exactos, pendientes de completar, archivo con hash SHA-256 registrado, marcado como reportado solo con
  * accion explicita (y reversible solo por super_admin), permisos, CSRF, y la migracion 160: idempotente y aplicable
- * sobre el esquema anterior (base temporal creada desde `git show HEAD:database/schema.sql`).
+ * sobre el esquema anterior (base temporal creada desde el database/schema.sql actual, sin git).
  */
 
 $base = dirname(__DIR__);
@@ -377,9 +377,11 @@ $correr = static function (PDO $pdo, string $archivo) use ($dividir): void {
     }
 };
 
-$anterior = shell_exec('git -C ' . escapeshellarg($base) . ' show HEAD:database/schema.sql 2>&1');
-$tieneGit = is_string($anterior) && str_contains($anterior, 'CREATE TABLE');
-comprobar('se obtuvo el esquema anterior desde git (HEAD)', $tieneGit);
+// Esquema de partida: el database/schema.sql ACTUAL (independiente de git); mas abajo se QUITA explicitamente lo que anade
+// la migracion 160 (la reversion documentada en su cabecera) para simular una instalacion anterior.
+$anterior = (string) file_get_contents($base . '/database/schema.sql');
+$tieneGit = str_contains($anterior, 'CREATE TABLE');
+comprobar('se leyo el schema.sql actual', $tieneGit);
 
 if ($tieneGit) {
     $pdo->exec("DROP DATABASE IF EXISTS `{$nombreTmp}`");
@@ -391,6 +393,38 @@ if ($tieneGit) {
         file_put_contents($tmpSchema, $anterior);
         $correr($pdo, $tmpSchema);
         unlink($tmpSchema);
+
+        // Quitar lo que anade la migracion 160 (cada sentencia se ignora si esa parte ya no existe).
+        foreach ([
+            'ALTER TABLE `gastos` DROP FOREIGN KEY `gastos_reporte_cne_id_foreign`',
+            'ALTER TABLE `gastos` DROP INDEX `gastos_reporte_cne_id_index`',
+            'ALTER TABLE `gastos` DROP COLUMN `reporte_cne_id`',
+            'ALTER TABLE `donaciones` DROP FOREIGN KEY `donaciones_reporte_cne_id_foreign`',
+            'ALTER TABLE `donaciones` DROP INDEX `donaciones_reporte_cne_id_index`',
+            'ALTER TABLE `donaciones` DROP COLUMN `reporte_cne_id`',
+            'ALTER TABLE `reportes_cne` DROP FOREIGN KEY `reportes_cne_marcado_por_foreign`',
+            'ALTER TABLE `reportes_cne` DROP FOREIGN KEY `reportes_cne_desmarcado_por_foreign`',
+            'ALTER TABLE `topes_legales` DROP FOREIGN KEY `topes_legales_actualizado_por_foreign`',
+        ] as $sentencia) {
+            try {
+                $pdo->exec($sentencia);
+            } catch (Throwable) {
+            }
+        }
+
+        foreach ([
+            'reportes_cne' => ['formato', 'archivo_hash', 'archivo_bytes', 'archivo_ruta', 'incluye_codigo_cne', 'resumen', 'ids_incluidos', 'marcado_at', 'marcado_por_id', 'marcados_gastos', 'marcados_donaciones', 'desmarcado_at', 'desmarcado_por_id', 'desmarcado_motivo'],
+            'topes_legales' => ['fuente_normativa', 'fecha_fuente', 'actualizado_por_id'],
+            'users' => ['debe_cambiar_password', 'sesion_version', 'password_changed_at'],
+        ] as $tabla => $columnas) {
+            foreach ($columnas as $columna) {
+                try {
+                    $pdo->exec("ALTER TABLE `{$tabla}` DROP COLUMN `{$columna}`");
+                } catch (Throwable) {
+                }
+            }
+        }
+
         $pdo->exec("INSERT INTO `roles` (`name`, `display_name`, `permissions`, `created_at`, `updated_at`) VALUES ('admin_campana', 'Admin', JSON_ARRAY('campana.view'), NOW(), NOW())");
 
         $existe = static fn (string $tabla, string $col): bool => (int) $pdo->query(

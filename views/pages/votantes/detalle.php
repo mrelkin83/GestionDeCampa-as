@@ -72,6 +72,26 @@ if (!empty($participacion)) {
             'icono' => 'mensaje',
         ]) ?>
 
+        <?php if (!empty($voluntario)): ?>
+            <section class="rounded-lg border border-gray-200 bg-white p-5">
+                <h2 class="mb-2 text-sm font-semibold text-gray-900">Voluntariado</h2>
+                <?php if ($voluntario['id'] !== null): ?>
+                    <p class="text-sm text-gray-700">Esta persona ya es voluntaria.</p>
+                    <a href="/voluntarios/<?= (int) $voluntario['id'] ?>" class="mt-2 inline-block text-sm font-medium text-primary-700 hover:underline">Ver su ficha de voluntario</a>
+                <?php elseif ($voluntario['puede_crear']): ?>
+                    <form method="post" action="/voluntarios/desde-votante/<?= (int) $votante->getKey() ?>">
+                        <input type="hidden" name="_token" value="<?= $this->e($csrf) ?>">
+                        <p class="mb-3 text-xs text-gray-500">Crea su ficha de voluntario con un clic. Hereda la autorización de datos que ya dio.</p>
+                        <button type="submit" class="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">
+                            <?= (int) $votante->getAttribute('es_lider') === 1 ? 'Crear ficha de voluntario desde este líder' : 'Crear ficha de voluntario' ?>
+                        </button>
+                    </form>
+                <?php else: ?>
+                    <p class="text-sm text-gray-500">Todavía no es voluntaria.</p>
+                <?php endif; ?>
+            </section>
+        <?php endif; ?>
+
         <section class="rounded-lg border border-gray-200 bg-white p-5">
             <h2 class="mb-3 text-sm font-semibold text-gray-900">Registrar contacto</h2>
             <form method="post" action="/votantes/<?= (int) $votante->getKey() ?>/contacto" class="space-y-3">

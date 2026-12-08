@@ -10,8 +10,10 @@ use App\Core\Dates;
 use App\Core\Model;
 use App\Core\Request;
 use App\Core\Response;
+use App\Core\ValidationException;
 use App\Models\Campana;
 use App\Models\Role;
+use App\Services\Admin\CampanaAdminService;
 
 /**
  * Campanas electorales.
@@ -112,6 +114,13 @@ final class CampanaController extends Controller
             'slogan' => 'nullable|string',
             'tope_gastos' => 'nullable|numeric|min:0',
         ]);
+
+        if ($datos['tipo_eleccion'] === 'segunda_vuelta' && !CampanaAdminService::admiteSegundaVuelta(
+            (int) $datos['cargo_electoral_id'],
+            isset($datos['municipio_id']) ? (int) $datos['municipio_id'] : null
+        )) {
+            throw new ValidationException(['tipo_eleccion' => [CampanaAdminService::MENSAJE_SEGUNDA_VUELTA]]);
+        }
 
         // Sin el rol de administrador de campana no hay a quien asignarle
         // la campana recien creada. Se comprueba antes de escribir nada:

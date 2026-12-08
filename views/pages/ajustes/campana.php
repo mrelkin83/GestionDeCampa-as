@@ -61,7 +61,7 @@ $this->section('content');
                     'opciones' => array_map(static fn ($c): array => ['valor' => (string) $c->getKey(), 'texto' => (string) $c->getAttribute('nombre')], $cargos),
                 ]) ?>
                 <?= $this->include('components/campo', [
-                    'nombre' => 'tipo_eleccion', 'etiqueta' => 'Tipo de eleccion', 'tipo' => 'select', 'requerido' => true, 'valor' => $v('tipo_eleccion'), 'old' => $old, 'errores' => $errores,
+                    'nombre' => 'tipo_eleccion', 'etiqueta' => 'Tipo de elección', 'ayuda' => 'La segunda vuelta solo aplica a la Alcaldía Mayor de Bogotá.', 'tipo' => 'select', 'requerido' => true, 'valor' => $v('tipo_eleccion'), 'old' => $old, 'errores' => $errores,
                     'opciones' => [['valor' => 'primera_vuelta', 'texto' => 'Primera vuelta'], ['valor' => 'segunda_vuelta', 'texto' => 'Segunda vuelta'], ['valor' => 'consulta', 'texto' => 'Consulta']],
                 ]) ?>
                 <?= $this->include('components/campo', [

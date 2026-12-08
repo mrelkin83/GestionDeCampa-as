@@ -225,7 +225,7 @@ final class ComunicacionWebController extends WebController
 
         $excluidos = $this->comunicacion->excluidosDelEnvio($envio->refresh());
         $aviso = $excluidos > 0
-            ? " {$excluidos} votante(s) quedaron fuera por no haber autorizado recibir comunicaciones (Ley 1581)."
+            ? " {$excluidos} votante(s) quedaron fuera por no poder recibir comunicaciones (Ley 1581)" . $this->comunicacion->textoExcluidosPorMotivo($envio) . '.'
             : '';
 
         return $creados === 0

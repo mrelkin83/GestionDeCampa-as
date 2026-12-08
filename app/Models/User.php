@@ -140,6 +140,23 @@ final class User extends Model
     }
 
     /**
+     * True si el usuario es solo brigadista (su unico permiso es brigadas.registrar). Trabaja en la pantalla
+     * Mi brigada y no entra al resto del panel: no ve el CRM ni datos de otras personas.
+     */
+    public function esSoloBrigadista(): bool
+    {
+        $role = $this->role;
+
+        if (!$role instanceof Role) {
+            return false;
+        }
+
+        $permisos = $role->permissionList();
+
+        return $permisos !== [] && array_diff($permisos, ['brigadas.registrar']) === [];
+    }
+
+    /**
      * Acceso a una campana concreta. Es la barrera multi-campana: solo un
      * vinculo ACTIVO en campana_user concede acceso, y super_admin pasa
      * siempre.

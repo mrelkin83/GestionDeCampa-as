@@ -117,7 +117,36 @@ final class VerificadorEnvProduccion
             ? $add('CORS_ALLOWED_ORIGINS', self::ERROR, 'contiene * (permite cualquier origen)')
             : $add('CORS_ALLOWED_ORIGINS', self::OK, $origenes === [] ? 'vacia (solo mismo origen)' : 'sin comodin');
 
+        // MODULOS_ACTIVOS (opcional): ausente o vacia = todos los modulos. Las claves desconocidas se ignoran: se avisa.
+        $add(...$this->verificarModulos($v('MODULOS_ACTIVOS')));
+
         return $r;
+    }
+
+    /**
+     * @return array{0: string, 1: string, 2: string} variable, nivel, motivo
+     */
+    private function verificarModulos(string $valor): array
+    {
+        if ($valor === '') {
+            return ['MODULOS_ACTIVOS', self::OK, 'no definida (todos los modulos activos)'];
+        }
+
+        try {
+            $config = require $this->raiz . '/config/modulos.php';
+            $validas = array_keys((array) ($config['catalogo'] ?? []));
+        } catch (Throwable) {
+            return ['MODULOS_ACTIVOS', self::AVISO, 'no se pudo leer config/modulos.php para validarla'];
+        }
+
+        $pedidas = array_values(array_unique(array_filter(array_map(static fn (string $c): string => strtolower(trim($c)), explode(',', $valor)), static fn (string $c): bool => $c !== '')));
+        $desconocidas = array_values(array_diff($pedidas, $validas));
+
+        if ($desconocidas !== []) {
+            return ['MODULOS_ACTIVOS', self::AVISO, 'claves desconocidas (se ignoran): ' . implode(', ', $desconocidas) . '. Validas: ' . implode(', ', $validas)];
+        }
+
+        return ['MODULOS_ACTIVOS', self::OK, 'modulos activos: ' . implode(', ', $pedidas)];
     }
 
     /**

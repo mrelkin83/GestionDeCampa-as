@@ -2483,6 +2483,280 @@ CREATE TABLE IF NOT EXISTS `recurso_movimientos` (
         FOREIGN KEY (`prestamo_id`) REFERENCES `recurso_movimientos` (`id`) ON DELETE SET NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
+-- Voluntarios, equipos y puerta a puerta (migracion 2026_12_08_170_voluntarios_brigadas.sql).
+CREATE TABLE IF NOT EXISTS `voluntarios` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `documento` VARCHAR(20) NULL COMMENT 'Unico por campana si viene',
+    `telefono` VARCHAR(20) NULL,
+    `correo` VARCHAR(150) NULL,
+    `barrio` VARCHAR(100) NULL COMMENT 'Barrio o vereda',
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `votante_id` BIGINT UNSIGNED NULL COMMENT 'Ficha de votante de la misma persona, si existe (unico por campana)',
+    `user_id` BIGINT UNSIGNED NULL COMMENT 'Usuario de la plataforma (unico por campana)',
+    `habilidades` SET('brigadista', 'conductor', 'testigo', 'logistica', 'digital', 'juridico', 'call_center', 'otro') NOT NULL DEFAULT '',
+    `disponibilidad` VARCHAR(255) NULL,
+    `estado` ENUM('activo', 'inactivo') NOT NULL DEFAULT 'activo',
+    `consentimiento_fecha` DATETIME NOT NULL COMMENT 'Cuando autorizo el tratamiento de sus datos (obligatorio)',
+    `consentimiento_medio` VARCHAR(30) NOT NULL COMMENT 'formulario_web, verbal_registrado, whatsapp, importacion, evento, llamada, puerta_a_puerta, otro',
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `voluntarios_campana_documento_unique` (`campana_id`, `documento`),
+    UNIQUE KEY `voluntarios_campana_votante_unique` (`campana_id`, `votante_id`),
+    UNIQUE KEY `voluntarios_campana_user_unique` (`campana_id`, `user_id`),
+    KEY `voluntarios_campana_estado_nombre_index` (`campana_id`, `estado`, `nombre`),
+    KEY `voluntarios_municipio_id_foreign` (`municipio_id`),
+    KEY `voluntarios_votante_id_foreign` (`votante_id`),
+    KEY `voluntarios_user_id_foreign` (`user_id`),
+    CONSTRAINT `voluntarios_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `voluntarios_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `voluntarios_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `voluntarios_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `equipos` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `tipo` ENUM('territorial', 'puerta_a_puerta', 'logistica', 'testigos', 'comunicaciones', 'otro') NOT NULL DEFAULT 'puerta_a_puerta',
+    `coordinador_voluntario_id` BIGINT UNSIGNED NULL,
+    `coordinador_user_id` BIGINT UNSIGNED NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `zona` VARCHAR(100) NULL,
+    `barrio` VARCHAR(100) NULL,
+    `estado` ENUM('activo', 'inactivo') NOT NULL DEFAULT 'activo',
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `equipos_campana_nombre_unique` (`campana_id`, `nombre`),
+    KEY `equipos_campana_estado_index` (`campana_id`, `estado`),
+    KEY `equipos_coordinador_voluntario_id_foreign` (`coordinador_voluntario_id`),
+    KEY `equipos_coordinador_user_id_foreign` (`coordinador_user_id`),
+    KEY `equipos_municipio_id_foreign` (`municipio_id`),
+    CONSTRAINT `equipos_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `equipos_coordinador_voluntario_id_foreign`
+        FOREIGN KEY (`coordinador_voluntario_id`) REFERENCES `voluntarios` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `equipos_coordinador_user_id_foreign`
+        FOREIGN KEY (`coordinador_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `equipos_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `equipo_miembros` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `equipo_id` BIGINT UNSIGNED NOT NULL,
+    `voluntario_id` BIGINT UNSIGNED NOT NULL,
+    `rol_en_equipo` VARCHAR(60) NULL,
+    `desde` DATE NULL,
+    `hasta` DATE NULL COMMENT 'Salida del equipo; NULL = sigue',
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `equipo_miembros_equipo_voluntario_unique` (`equipo_id`, `voluntario_id`),
+    KEY `equipo_miembros_voluntario_id_index` (`voluntario_id`, `equipo_id`),
+    CONSTRAINT `equipo_miembros_equipo_id_foreign`
+        FOREIGN KEY (`equipo_id`) REFERENCES `equipos` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `equipo_miembros_voluntario_id_foreign`
+        FOREIGN KEY (`voluntario_id`) REFERENCES `voluntarios` (`id`) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `territorios_brigada` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `municipio_id` BIGINT UNSIGNED NULL,
+    `zona` VARCHAR(100) NULL COMMENT 'Zona o comuna',
+    `barrio` VARCHAR(100) NULL COMMENT 'Barrio o vereda',
+    `puesto_votacion_id` BIGINT UNSIGNED NULL,
+    `viviendas_estimadas` INT UNSIGNED NOT NULL DEFAULT 0,
+    `equipo_id` BIGINT UNSIGNED NULL,
+    `responsable_voluntario_id` BIGINT UNSIGNED NULL,
+    `fecha_inicio` DATE NULL,
+    `fecha_fin` DATE NULL,
+    `estado` ENUM('pendiente', 'en_curso', 'terminado') NOT NULL DEFAULT 'pendiente',
+    `notas` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `territorios_brigada_campana_estado_index` (`campana_id`, `estado`),
+    KEY `territorios_brigada_equipo_id_index` (`equipo_id`),
+    KEY `territorios_brigada_municipio_id_foreign` (`municipio_id`),
+    KEY `territorios_brigada_puesto_votacion_id_foreign` (`puesto_votacion_id`),
+    KEY `territorios_brigada_responsable_id_foreign` (`responsable_voluntario_id`),
+    CONSTRAINT `territorios_brigada_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `territorios_brigada_municipio_id_foreign`
+        FOREIGN KEY (`municipio_id`) REFERENCES `municipios` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `territorios_brigada_puesto_votacion_id_foreign`
+        FOREIGN KEY (`puesto_votacion_id`) REFERENCES `puestos_votacion` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `territorios_brigada_equipo_id_foreign`
+        FOREIGN KEY (`equipo_id`) REFERENCES `equipos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `territorios_brigada_responsable_id_foreign`
+        FOREIGN KEY (`responsable_voluntario_id`) REFERENCES `voluntarios` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Una fila por visita. La fecha y la hora las pone SIEMPRE el servidor. `direccion_clave` es la direccion normalizada
+-- (minusculas, sin signos) para contar viviendas distintas. `ficha_creada` = 1 si la visita creo una ficha NUEVA de
+-- votante con autorizacion. Indices: el tablero agrega por (campana, territorio) y por (campana, dia) sin tocar la tabla.
+CREATE TABLE IF NOT EXISTS `visitas_puerta` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `territorio_id` BIGINT UNSIGNED NOT NULL,
+    `voluntario_id` BIGINT UNSIGNED NULL,
+    `registrado_por` BIGINT UNSIGNED NULL,
+    `fecha` DATE NOT NULL,
+    `fecha_hora` DATETIME NOT NULL,
+    `direccion` VARCHAR(255) NOT NULL,
+    `direccion_clave` VARCHAR(120) NOT NULL,
+    `resultado` ENUM('contactado', 'ausente', 'rechazo', 'direccion_invalida', 'volver') NOT NULL,
+    `votante_id` BIGINT UNSIGNED NULL,
+    `ficha_creada` TINYINT(1) NOT NULL DEFAULT 0,
+    `observaciones` VARCHAR(1000) NULL,
+    `lat` DECIMAL(9, 6) NULL,
+    `lng` DECIMAL(9, 6) NULL,
+    `cliente_uid` VARCHAR(40) NULL COMMENT 'Identificador generado por el telefono: evita duplicar al reenviar',
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `visitas_puerta_cliente_uid_unique` (`cliente_uid`),
+    KEY `visitas_puerta_tablero_index` (`campana_id`, `territorio_id`, `fecha`, `resultado`, `ficha_creada`, `direccion_clave`),
+    KEY `visitas_puerta_dia_index` (`campana_id`, `fecha`, `resultado`, `ficha_creada`),
+    KEY `visitas_puerta_usuario_dia_index` (`campana_id`, `registrado_por`, `fecha`),
+    KEY `visitas_puerta_territorio_hora_index` (`territorio_id`, `fecha_hora`),
+    KEY `visitas_puerta_voluntario_id_foreign` (`voluntario_id`),
+    KEY `visitas_puerta_votante_id_foreign` (`votante_id`),
+    KEY `visitas_puerta_registrado_por_foreign` (`registrado_por`),
+    CONSTRAINT `visitas_puerta_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `visitas_puerta_territorio_id_foreign`
+        FOREIGN KEY (`territorio_id`) REFERENCES `territorios_brigada` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `visitas_puerta_voluntario_id_foreign`
+        FOREIGN KEY (`voluntario_id`) REFERENCES `voluntarios` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `visitas_puerta_registrado_por_foreign`
+        FOREIGN KEY (`registrado_por`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `visitas_puerta_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+-- Entrega 5: bajas de comunicacion por canal y call center (migracion 2026_12_08_180).
+CREATE TABLE IF NOT EXISTS `bajas_comunicacion` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `votante_id` BIGINT UNSIGNED NOT NULL,
+    `canal` ENUM('sms', 'whatsapp', 'email', 'llamada') NOT NULL,
+    `medio` VARCHAR(30) NOT NULL COMMENT 'sms, whatsapp, enlace_correo, queja_correo, llamada, manual',
+    `palabra` VARCHAR(40) NULL COMMENT 'Palabra clave que pidio la baja (STOP, BAJA...)',
+    `user_id` BIGINT UNSIGNED NULL COMMENT 'Usuario que la registro (llamada, manual)',
+    `fecha` DATETIME NOT NULL,
+    `levantada_at` DATETIME NULL COMMENT 'Si no es NULL la baja se dejo sin efecto',
+    `levantada_por` BIGINT UNSIGNED NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `bajas_comunicacion_votante_canal_index` (`votante_id`, `canal`, `levantada_at`),
+    KEY `bajas_comunicacion_campana_fecha_index` (`campana_id`, `fecha`),
+    KEY `bajas_comunicacion_user_id_foreign` (`user_id`),
+    KEY `bajas_comunicacion_levantada_por_foreign` (`levantada_por`),
+    CONSTRAINT `bajas_comunicacion_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `bajas_comunicacion_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `bajas_comunicacion_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `bajas_comunicacion_levantada_por_foreign`
+        FOREIGN KEY (`levantada_por`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `guiones_llamada` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `titulo` VARCHAR(150) NOT NULL,
+    `texto` TEXT NOT NULL COMMENT 'Con campos simples: {nombre}, {apellido}, {municipio}, {barrio}, {puesto}',
+    `preguntas` JSON NULL COMMENT '[{"clave":"p1","texto":"...","opciones":["Si","No"]}] (opciones opcionales)',
+    `activo` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_by` BIGINT UNSIGNED NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `guiones_llamada_campana_index` (`campana_id`, `activo`),
+    KEY `guiones_llamada_created_by_foreign` (`created_by`),
+    CONSTRAINT `guiones_llamada_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `guiones_llamada_created_by_foreign`
+        FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `campanas_llamadas` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `nombre` VARCHAR(150) NOT NULL,
+    `objetivo` TEXT NULL,
+    `segmento_id` BIGINT UNSIGNED NULL,
+    `filtros` JSON NULL COMMENT 'Filtros simples del CRM: municipio_id, puesto_votacion_id, barrio, intencion_voto, lider_asignado_id',
+    `guion_id` BIGINT UNSIGNED NULL,
+    `fecha_inicio` DATE NULL,
+    `fecha_fin` DATE NULL,
+    `max_intentos` TINYINT UNSIGNED NULL COMMENT 'NULL = el valor de config/callcenter.php',
+    `estado` ENUM('borrador', 'activa', 'pausada', 'finalizada') NOT NULL DEFAULT 'borrador',
+    `created_by` BIGINT UNSIGNED NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `campanas_llamadas_campana_estado_index` (`campana_id`, `estado`),
+    KEY `campanas_llamadas_segmento_id_foreign` (`segmento_id`),
+    KEY `campanas_llamadas_guion_id_foreign` (`guion_id`),
+    KEY `campanas_llamadas_created_by_foreign` (`created_by`),
+    CONSTRAINT `campanas_llamadas_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `campanas_llamadas_segmento_id_foreign`
+        FOREIGN KEY (`segmento_id`) REFERENCES `segmentos` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campanas_llamadas_guion_id_foreign`
+        FOREIGN KEY (`guion_id`) REFERENCES `guiones_llamada` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `campanas_llamadas_created_by_foreign`
+        FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `llamadas` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `campana_id` BIGINT UNSIGNED NOT NULL,
+    `campana_llamada_id` BIGINT UNSIGNED NOT NULL,
+    `votante_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NULL COMMENT 'Operador al que se asigno',
+    `asignada_at` DATETIME NOT NULL,
+    `asignacion_vence_at` DATETIME NOT NULL COMMENT 'Pasada esta hora sin resultado, la asignacion queda libre',
+    `iniciada_at` DATETIME NULL,
+    `resuelta_at` DATETIME NULL,
+    `resultado` ENUM('contesto', 'no_contesto', 'ocupado', 'numero_errado', 'buzon', 'volver_a_llamar', 'no_volver_a_llamar') NULL COMMENT 'NULL = asignada, sin resolver',
+    `duracion_seg` INT UNSIGNED NULL,
+    `respuestas` JSON NULL,
+    `proxima_llamada_at` DATETIME NULL,
+    `observaciones` TEXT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (`id`),
+    KEY `llamadas_cl_votante_index` (`campana_llamada_id`, `votante_id`, `resultado`),
+    KEY `llamadas_cl_user_index` (`campana_llamada_id`, `user_id`, `resultado`),
+    KEY `llamadas_user_abiertas_index` (`user_id`, `resultado`, `asignacion_vence_at`),
+    KEY `llamadas_campana_resuelta_index` (`campana_id`, `resuelta_at`),
+    KEY `llamadas_votante_id_foreign` (`votante_id`),
+    CONSTRAINT `llamadas_campana_id_foreign`
+        FOREIGN KEY (`campana_id`) REFERENCES `campanas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `llamadas_campana_llamada_id_foreign`
+        FOREIGN KEY (`campana_llamada_id`) REFERENCES `campanas_llamadas` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `llamadas_votante_id_foreign`
+        FOREIGN KEY (`votante_id`) REFERENCES `votantes` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `llamadas_user_id_foreign`
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+
 -- Control de migraciones incrementales (scripts/migrar.php).
 CREATE TABLE IF NOT EXISTS `schema_migrations` (
     `migracion` VARCHAR(255) NOT NULL,

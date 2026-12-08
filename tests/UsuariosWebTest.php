@@ -467,6 +467,13 @@ comprobar('queda auditado (campana.editada) sin exponer el documento del candida
 
 $r = $enviar($adminA, '/ajustes/campana', ['municipio_id' => $mpioOtro->getKey(), 'nombre' => 'Mal municipio'] + $campos);
 comprobar('un municipio de otro departamento se rechaza', Campana::find($campanaA->getKey())->getAttribute('nombre') === 'Campana A renombrada');
+$r = $enviar($adminA, '/ajustes/campana', ['tipo_eleccion' => 'segunda_vuelta', 'nombre' => 'Mal segunda vuelta'] + $campos);
+comprobar('segunda vuelta en una alcaldia que no es Bogota se rechaza', Campana::find($campanaA->getKey())->getAttribute('nombre') === 'Campana A renombrada' && Campana::find($campanaA->getKey())->getAttribute('tipo_eleccion') === 'primera_vuelta');
+$servicioCampana = new \App\Services\Admin\CampanaAdminService();
+$mpioBogota = Municipio::create(['codigo' => '11001', 'codigo_departamento' => '11', 'codigo_municipio' => '001', 'nombre' => 'Bogota, D.C.', 'departamento_id' => $deptoOtro->getKey(), 'tipo' => 'distrito']);
+comprobar('validarRelaciones rechaza segunda vuelta fuera de Bogota', isset($servicioCampana->validarRelaciones(['tipo_eleccion' => 'segunda_vuelta', 'cargo_electoral_id' => $cargo->getKey(), 'departamento_id' => $depto->getKey(), 'municipio_id' => $mpio->getKey()])['tipo_eleccion']));
+comprobar('validarRelaciones admite segunda vuelta con Alcalde y municipio 11001', !isset($servicioCampana->validarRelaciones(['tipo_eleccion' => 'segunda_vuelta', 'cargo_electoral_id' => $cargo->getKey(), 'departamento_id' => $deptoOtro->getKey(), 'municipio_id' => $mpioBogota->getKey()])['tipo_eleccion']));
+comprobar('validarRelaciones no se queja de primera vuelta', !isset($servicioCampana->validarRelaciones(['tipo_eleccion' => 'primera_vuelta', 'cargo_electoral_id' => $cargo->getKey(), 'departamento_id' => $depto->getKey(), 'municipio_id' => $mpio->getKey()])['tipo_eleccion']));
 $r = $enviar($adminA, '/ajustes/campana', ['fecha_fin' => '2025-01-01', 'nombre' => 'Mal fecha'] + $campos);
 comprobar('una fecha final anterior a la inicial se rechaza', Campana::find($campanaA->getKey())->getAttribute('nombre') === 'Campana A renombrada');
 $r = $enviar($coordA, '/ajustes/campana', ['nombre' => 'Hackeada'] + $campos);

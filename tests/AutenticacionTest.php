@@ -48,7 +48,7 @@ function comprobar(string $titulo, bool $ok, string $detalle = ''): void
 echo "=== 1. Modelos y consultas ===\n";
 
 $roles = Role::query()->orderBy('id')->get();
-comprobar('7 roles cargados desde la semilla (los 6 originales y juridico)', count($roles) === 7, 'contados: ' . count($roles));
+comprobar('8 roles cargados desde la semilla (los 6 originales, juridico y brigadista)', count($roles) === 8, 'contados: ' . count($roles));
 
 $superAdmin = Role::where('name', 'super_admin')->first();
 comprobar('Role::where()->first() encuentra super_admin', $superAdmin instanceof Role);

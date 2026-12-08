@@ -137,6 +137,10 @@ final class App
                 require $path;
             }
         }
+
+        // Modulos activables (MODULOS_ACTIVOS): una ruta de un modulo inactivo no existe (404). Se evalua en cada
+        // peticion contra la configuracion vigente.
+        $router->filtrarRutas(static fn (string $uri): bool => \App\Support\Modulos::rutaActiva($uri));
     }
 
     public function handle(Request $request): Response

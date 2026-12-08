@@ -32,7 +32,8 @@ Por qué B y D no aplican a Arauca:
   dato vigente), de modo que B sería relevante únicamente si la campaña participara en elecciones de Cámara, no en las
   territoriales de octubre de 2027.
 - **D:** la regla de 40 % más 10 puntos es exclusiva del Alcalde Mayor de Bogotá. Alcaldes y gobernadores del resto del
-  país se eligen por mayoría simple.
+  país se eligen por mayoría simple. En consecuencia, la plataforma rechaza marcar una campaña como segunda vuelta
+  salvo para la Alcaldía de Bogotá (cargo de alcaldía y municipio 11001) y la Presidencia (art. 190).
 
 Para Arauca, el orden de trabajo sugerido es C, luego A, y dejar B y D como documentación.
 

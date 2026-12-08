@@ -143,6 +143,7 @@ final class VotanteWebController extends WebController
             'titulo' => (string) $votante->getAttribute('nombre_completo'),
             'votante' => $votante,
             'participacion' => $this->participacion($request, $votante),
+            'voluntario' => $this->voluntarioDe($request, $votante),
             'contactos' => $votante->contactos()
                 ->orderBy('contactos.created_at', 'desc')
                 ->orderBy('contactos.id', 'desc')
@@ -314,6 +315,35 @@ final class VotanteWebController extends WebController
         $usuario = $request->user();
 
         return $usuario !== null && ($usuario->hasRole('super_admin') || $usuario->hasPermission('movilizacion.marcar'));
+    }
+
+    /**
+     * Voluntariado de esta persona para la ficha: quien puede ver voluntarios sabe si ya tiene ficha de voluntario y
+     * quien puede gestionarlos ve el boton "Crear ficha de voluntario". Null si no aplica (sin permiso o modulo apagado).
+     *
+     * @return array{id: int|null, puede_crear: bool}|null
+     */
+    private function voluntarioDe(Request $request, Votante $votante): ?array
+    {
+        $usuario = $request->user();
+
+        if ($usuario === null || !\App\Support\Modulos::rutaActiva('/voluntarios')) {
+            return null;
+        }
+
+        $puedeVer = $usuario->hasRole('super_admin') || $usuario->hasPermission('voluntarios.view');
+        $puedeCrear = $usuario->hasRole('super_admin') || $usuario->hasPermission('voluntarios.manage');
+
+        if (!$puedeVer && !$puedeCrear) {
+            return null;
+        }
+
+        $fila = \App\Core\Database::connection()->selectOne(
+            'SELECT `id` FROM `voluntarios` WHERE `campana_id` = ? AND `votante_id` = ? LIMIT 1',
+            [(int) $votante->getAttribute('campana_id'), (int) $votante->getKey()]
+        );
+
+        return ['id' => $fila === null ? null : (int) $fila['id'], 'puede_crear' => $puedeCrear];
     }
 
     /**

@@ -460,11 +460,12 @@ final class ComunicacionController extends Controller
 
         $excluidos = $this->comunicacion->excluidosDelEnvio($envio);
         $aviso = $excluidos > 0
-            ? " {$excluidos} votante(s) se excluyeron por no tener autorizacion para recibir comunicaciones (Ley 1581)."
+            ? " {$excluidos} votante(s) se excluyeron por no tener autorizacion para recibir comunicaciones (Ley 1581)" . $this->comunicacion->textoExcluidosPorMotivo($envio) . '.'
             : '';
 
         $datosEnvio = $envio->toArray();
         $datosEnvio['excluidos_sin_autorizacion'] = $excluidos;
+        $datosEnvio['excluidos_por_motivo'] = $this->comunicacion->motivosDelEnvio($envio);
 
         return $this->success(
             $datosEnvio,
@@ -713,12 +714,16 @@ final class ComunicacionController extends Controller
             );
         }
 
-        // Ley 1581: sin autorizacion previa del titular no se le escribe.
-        if (!ConsentimientoService::puedeRecibir($votante)) {
+        // Ley 1581: sin autorizacion vigente del titular (o con baja general o de este canal) no se le escribe.
+        $motivo = ConsentimientoService::motivoDeExclusion((int) $votante->getKey(), $canal);
+
+        if ($motivo !== null) {
             return $this->error(
-                'El votante no ha autorizado recibir comunicaciones (Ley 1581). Registre su consentimiento antes de enviarle mensajes.',
+                'El votante no puede recibir mensajes por este canal: '
+                . (ConsentimientoService::MOTIVOS_EXCLUSION[$motivo] ?? $motivo)
+                . ' (Ley 1581). Registre su consentimiento antes de enviarle mensajes.',
                 422,
-                ['votante_id' => ['El votante no tiene autorizacion para recibir comunicaciones.']]
+                ['votante_id' => ['El votante no tiene autorizacion para recibir comunicaciones.'], 'motivo' => [$motivo]]
             );
         }
 
@@ -733,7 +738,7 @@ final class ComunicacionController extends Controller
             'asunto' => is_string($asunto) && $asunto !== ''
                 ? $this->comunicacion->reemplazarVariables($asunto, $votante)
                 : null,
-            'contenido' => $this->comunicacion->reemplazarVariables((string) $datos['contenido'], $votante),
+            'contenido' => $this->comunicacion->contenidoParaEnvio($canal, (string) $datos['contenido'], $votante),
             'estado' => 'pendiente',
         ]);
 

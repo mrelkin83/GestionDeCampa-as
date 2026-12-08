@@ -674,13 +674,14 @@ $aplicar($pdo, $sentencias);
 $listaCo = json_decode((string) $db->selectOne("SELECT permissions FROM roles WHERE name = 'coordinador'")['permissions'], true);
 comprobar('un rol con logistica.* no se modifica (ya lo cubre el comodin)', !in_array('logistica.aprobar', $listaCo, true));
 
-// Base temporal con el esquema del ultimo commit: solo se aplica la migracion 150.
+// Base temporal desde el database/schema.sql ACTUAL (independiente de git): se QUITAN explicitamente las 5 tablas que
+// anade la migracion 150 para simular una instalacion anterior a la entrega 2, y solo se aplica esa migracion.
 $temporal = 'gestion_campanas_recursos_mig_test';
 $actual = (string) $db->selectOne('SELECT DATABASE() AS d')['d'];
-$esquemaViejo = shell_exec('git -C ' . escapeshellarg($base) . ' show HEAD:database/schema.sql');
+$esquemaViejo = (string) file_get_contents($base . '/database/schema.sql');
 
-if (!is_string($esquemaViejo) || $esquemaViejo === '') {
-    comprobar('se obtuvo el esquema anterior desde git', false, 'git show no devolvio contenido');
+if ($esquemaViejo === '') {
+    comprobar('se leyo el schema.sql actual', false, 'archivo vacio');
 } else {
     $nuevas = ['recurso_movimientos', 'recursos', 'entregas_refrigerio', 'reembolsos_movilizacion', 'cargas_combustible'];
 
@@ -693,7 +694,7 @@ if (!is_string($esquemaViejo) || $esquemaViejo === '') {
             $pdo->query($s)->closeCursor();
         }
 
-        // Si el ultimo commit ya trajera las tablas, se quitan para simular el esquema anterior a la entrega 2.
+        // Se quitan las tablas de la entrega 2 (en orden de dependencia) para simular el esquema anterior.
         foreach ($nuevas as $t) {
             $pdo->exec("DROP TABLE IF EXISTS `{$t}`");
         }

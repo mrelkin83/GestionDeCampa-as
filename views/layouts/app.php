@@ -22,6 +22,7 @@ $menu = [
     ['titulo' => 'Votantes', 'icono' => 'usuarios', 'href' => '/votantes', 'hijos' => [
         ['titulo' => 'Listado', 'href' => '/votantes'],
         ['titulo' => 'Segmentos', 'href' => '/segmentos'],
+        ['titulo' => 'Bajas de comunicación', 'href' => '/votantes/bajas'],
     ]],
     ['titulo' => 'Eventos', 'icono' => 'calendario', 'href' => '/eventos'],
     ['titulo' => 'Comunicacion', 'icono' => 'mensaje', 'href' => '/comunicacion/templates', 'hijos' => [
@@ -67,6 +68,21 @@ $menu = [
         ['titulo' => 'Recursos', 'href' => '/logistica/recursos', 'permiso' => 'logistica.view'],
         ['titulo' => 'Costos de logística', 'href' => '/logistica/costos', 'permiso' => 'logistica.view'],
     ]],
+    // Equipo y territorio (entrega 3): voluntarios, equipos y puerta a puerta; cada opcion se ve solo con su permiso.
+    ['titulo' => 'Equipo y territorio', 'icono' => 'usuarios', 'href' => '/voluntarios', 'ocultarSinHijos' => true, 'hijos' => [
+        ['titulo' => 'Voluntarios', 'href' => '/voluntarios', 'permiso' => 'voluntarios.view'],
+        ['titulo' => 'Equipos', 'href' => '/equipos', 'permiso' => 'equipos.view'],
+        ['titulo' => 'Puerta a puerta', 'href' => '/brigadas/territorios', 'permiso' => 'brigadas.view'],
+        ['titulo' => 'Avance de brigadas', 'href' => '/brigadas/avance', 'permiso' => 'brigadas.view'],
+        ['titulo' => 'Mi brigada', 'href' => '/brigadas/mi-brigada', 'permiso' => 'brigadas.registrar'],
+    ]],
+    // Call center (entrega 5): cada opcion se ve solo con su permiso; sin ninguna, el grupo se oculta.
+    ['titulo' => 'Call center', 'icono' => 'mensaje', 'href' => '/callcenter', 'ocultarSinHijos' => true, 'hijos' => [
+        ['titulo' => 'Mi cola', 'href' => '/callcenter', 'permiso' => 'callcenter.operar'],
+        ['titulo' => 'Campañas de llamadas', 'href' => '/callcenter/campanas', 'permiso' => 'callcenter.manage'],
+        ['titulo' => 'Guiones', 'href' => '/callcenter/guiones', 'permiso' => 'callcenter.manage'],
+        ['titulo' => 'Supervisión', 'href' => '/callcenter/supervision', 'permiso' => 'callcenter.manage'],
+    ]],
     // Testigos (Fase C): el menu y cada opcion solo se ven con su permiso.
     ['titulo' => 'Testigos', 'icono' => 'usuarios', 'href' => '/gestion/testigos', 'permiso' => 'testigos.view', 'hijos' => [
         ['titulo' => 'Listado', 'href' => '/gestion/testigos'],
@@ -85,6 +101,22 @@ $menu = [
     ['titulo' => 'Ajustes de IA', 'icono' => 'editar', 'href' => '/ajustes/ia', 'permiso' => 'ajustes.ia'],
     ['titulo' => 'Auditoria', 'icono' => 'ojo', 'href' => '/auditoria', 'permiso' => 'auditoria.view'],
 ];
+
+// Modulos activables por instalacion (MODULOS_ACTIVOS): un modulo inactivo desaparece del menu. Mismo criterio
+// que el Router, que responde 404 a sus rutas (App\Support\Modulos).
+$menu = array_values(array_filter(
+    $menu,
+    static fn (array $item): bool => \App\Support\Modulos::rutaActiva($item['href'])
+));
+
+foreach ($menu as $i => $item) {
+    if (isset($item['hijos'])) {
+        $menu[$i]['hijos'] = array_values(array_filter(
+            $item['hijos'],
+            static fn (array $hijo): bool => \App\Support\Modulos::rutaActiva($hijo['href'])
+        ));
+    }
+}
 
 $menu = array_values(array_filter(
     $menu,
@@ -108,6 +140,11 @@ $menu = array_values(array_filter(
     $menu,
     static fn (array $item): bool => empty($item['ocultarSinHijos']) || ($item['hijos'] ?? []) !== []
 ));
+
+// El brigadista solo trabaja en Mi brigada: el resto del menu no es suyo (el servidor tambien lo redirige).
+if ($usuario !== null && $usuario->esSoloBrigadista()) {
+    $menu = array_values(array_filter($menu, static fn (array $item): bool => $item['titulo'] === 'Equipo y territorio'));
+}
 
 /** Un destino esta activo si la ruta coincide o cuelga de el. */
 $activo = static function (string $href) use ($ruta): bool {
