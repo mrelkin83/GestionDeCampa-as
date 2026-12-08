@@ -1,0 +1,34 @@
+{
+    "id": "U3-bogota-limites-exactos",
+    "fuente": "Art. 323 (supuesto >=): 40 % exacto y 10 puntos exactos => gana en primera vuelta",
+    "tipo": "sintetico",
+    "motor": "uninominal",
+    "entrada": {
+        "candidatos": [
+            {
+                "id": "a",
+                "nombre": "a",
+                "partido": "Pa",
+                "votos": 4000
+            },
+            {
+                "id": "b",
+                "nombre": "b",
+                "partido": "Pb",
+                "votos": 3000
+            },
+            {
+                "id": "c",
+                "nombre": "c",
+                "partido": "Pc",
+                "votos": 0
+            }
+        ],
+        "blanco": 3000,
+        "bogota": true
+    },
+    "esperado": {
+        "segunda_vuelta": false,
+        "ganador": "a"
+    }
+}

@@ -1,0 +1,33 @@
+{
+    "id": "U4-empate",
+    "fuente": "Caso sintetico: empate en el primer puesto => sorteo, sin ganador",
+    "tipo": "sintetico",
+    "motor": "uninominal",
+    "entrada": {
+        "candidatos": [
+            {
+                "id": "a",
+                "nombre": "a",
+                "partido": "Pa",
+                "votos": 3000
+            },
+            {
+                "id": "b",
+                "nombre": "b",
+                "partido": "Pb",
+                "votos": 3000
+            },
+            {
+                "id": "c",
+                "nombre": "c",
+                "partido": "Pc",
+                "votos": 10
+            }
+        ]
+    },
+    "esperado": {
+        "ganador": null,
+        "diferencia_votos": 0,
+        "segunda_vuelta": false
+    }
+}

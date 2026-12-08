@@ -1,0 +1,58 @@
+{
+    "id": "L30-igual-al-umbral-alt-mayor-igual",
+    "fuente": "El mismo limite con una version alternativa de reglas (>=): A SI alcanza. Demuestra que cambiar la regla no toca el calculo",
+    "tipo": "sintetico",
+    "reglas": {
+        "version": "CO-2026.12-alt-30ge",
+        "cambios": {
+            "umbral_dos_curules": {
+                "comparacion": ">="
+            }
+        }
+    },
+    "entrada": {
+        "curules": 2,
+        "listas": [
+            {
+                "id": "A",
+                "nombre": "A",
+                "votos_logo": 150,
+                "tipo": "preferente"
+            },
+            {
+                "id": "B",
+                "nombre": "B",
+                "votos_logo": 700,
+                "tipo": "preferente"
+            },
+            {
+                "id": "C",
+                "nombre": "C",
+                "votos_logo": 100,
+                "tipo": "preferente"
+            },
+            {
+                "id": "D",
+                "nombre": "D",
+                "votos_logo": 50,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "umbral": 150,
+        "umbral_comparacion": ">=",
+        "alcanza_umbral": {
+            "A": true,
+            "C": false
+        },
+        "habilitadas": [
+            "A",
+            "B"
+        ],
+        "curules": {
+            "B": 2,
+            "A": 0
+        }
+    }
+}

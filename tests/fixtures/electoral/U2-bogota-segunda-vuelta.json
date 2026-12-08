@@ -1,0 +1,38 @@
+{
+    "id": "U2-bogota-segunda-vuelta",
+    "fuente": "Art. 323 (supuesto): 45 % pero 5 puntos de ventaja => segunda vuelta",
+    "tipo": "sintetico",
+    "motor": "uninominal",
+    "entrada": {
+        "candidatos": [
+            {
+                "id": "a",
+                "nombre": "a",
+                "partido": "Pa",
+                "votos": 4500
+            },
+            {
+                "id": "b",
+                "nombre": "b",
+                "partido": "Pb",
+                "votos": 4000
+            },
+            {
+                "id": "c",
+                "nombre": "c",
+                "partido": "Pc",
+                "votos": 1500
+            }
+        ],
+        "bogota": true
+    },
+    "esperado": {
+        "metodo": "bogota",
+        "segunda_vuelta": true,
+        "ganador": null,
+        "finalistas": [
+            "a",
+            "b"
+        ]
+    }
+}

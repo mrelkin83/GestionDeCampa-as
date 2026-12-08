@@ -1,0 +1,39 @@
+{
+    "id": "U1-alcaldia-normal",
+    "fuente": "Caso sintetico uninominal: mayoria simple",
+    "tipo": "sintetico",
+    "motor": "uninominal",
+    "entrada": {
+        "candidatos": [
+            {
+                "id": "a",
+                "nombre": "a",
+                "partido": "Pa",
+                "votos": 4000
+            },
+            {
+                "id": "b",
+                "nombre": "b",
+                "partido": "Pb",
+                "votos": 3500
+            },
+            {
+                "id": "c",
+                "nombre": "c",
+                "partido": "Pc",
+                "votos": 1000
+            }
+        ],
+        "blanco": 500,
+        "nulos": 40
+    },
+    "esperado": {
+        "metodo": "mayoria_simple",
+        "votos_validos": 9000,
+        "ganador": "a",
+        "diferencia_votos": 500,
+        "diferencia_puntos": 5.5556,
+        "segunda_vuelta": false,
+        "repeticion_blanco": false
+    }
+}

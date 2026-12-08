@@ -1,0 +1,89 @@
+{
+    "id": "T1-asamblea-cesar-moe",
+    "fuente": "MOE, ejemplo de Asamblea del Cesar (11 curules): V=100000, umbral 4545.45, cifra repartidora 7500",
+    "tipo": "referencia",
+    "entrada": {
+        "curules": 11,
+        "listas": [
+            {
+                "id": "Siembra",
+                "nombre": "Siembra",
+                "votos_logo": 35000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Fucsia",
+                "nombre": "Fucsia",
+                "votos_logo": 30000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Aguamarina",
+                "nombre": "Aguamarina",
+                "votos_logo": 15000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Cambio",
+                "nombre": "Cambio",
+                "votos_logo": 8000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Lluvia",
+                "nombre": "Lluvia",
+                "votos_logo": 6000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Cafe",
+                "nombre": "Cafe",
+                "votos_logo": 2500,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Magenta",
+                "nombre": "Magenta",
+                "votos_logo": 1500,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Rapido",
+                "nombre": "Rapido",
+                "votos_logo": 1100,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Azulito",
+                "nombre": "Azulito",
+                "votos_logo": 900,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "metodo": "cifra_repartidora",
+        "votos_validos": 100000,
+        "umbral": 4545.4545,
+        "cifra_repartidora": 7500,
+        "habilitadas": [
+            "Siembra",
+            "Fucsia",
+            "Aguamarina",
+            "Cambio",
+            "Lluvia"
+        ],
+        "curules": {
+            "Siembra": 4,
+            "Fucsia": 4,
+            "Aguamarina": 2,
+            "Cambio": 1,
+            "Lluvia": 0,
+            "Cafe": 0,
+            "Magenta": 0,
+            "Rapido": 0,
+            "Azulito": 0
+        },
+        "sorteos": []
+    }
+}

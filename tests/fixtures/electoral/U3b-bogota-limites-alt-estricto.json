@@ -1,0 +1,47 @@
+{
+    "id": "U3b-bogota-limites-alt-estricto",
+    "fuente": "Los mismos limites con regla alternativa \">\" para ambos umbrales => segunda vuelta",
+    "tipo": "sintetico",
+    "motor": "uninominal",
+    "reglas": {
+        "version": "CO-2026.12-alt-bogota-gt",
+        "cambios": {
+            "bogota": {
+                "comparacion_pct": ">",
+                "comparacion_ventaja": ">"
+            }
+        }
+    },
+    "entrada": {
+        "candidatos": [
+            {
+                "id": "a",
+                "nombre": "a",
+                "partido": "Pa",
+                "votos": 4000
+            },
+            {
+                "id": "b",
+                "nombre": "b",
+                "partido": "Pb",
+                "votos": 3000
+            },
+            {
+                "id": "c",
+                "nombre": "c",
+                "partido": "Pc",
+                "votos": 0
+            }
+        ],
+        "blanco": 3000,
+        "bogota": true
+    },
+    "esperado": {
+        "segunda_vuelta": true,
+        "ganador": null,
+        "finalistas": [
+            "a",
+            "b"
+        ]
+    }
+}

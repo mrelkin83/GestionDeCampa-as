@@ -1,0 +1,49 @@
+{
+    "id": "L30-igual-al-umbral-estricto",
+    "fuente": "Limite exacto del umbral de 2 curules con regla vigente (> estricto): N=2, V=1000, umbral 150; A con exactamente 150 NO alcanza (literal art. 263 inc. 3)",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 2,
+        "listas": [
+            {
+                "id": "A",
+                "nombre": "A",
+                "votos_logo": 150,
+                "tipo": "preferente"
+            },
+            {
+                "id": "B",
+                "nombre": "B",
+                "votos_logo": 700,
+                "tipo": "preferente"
+            },
+            {
+                "id": "C",
+                "nombre": "C",
+                "votos_logo": 100,
+                "tipo": "preferente"
+            },
+            {
+                "id": "D",
+                "nombre": "D",
+                "votos_logo": 50,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "umbral": 150,
+        "umbral_comparacion": ">",
+        "alcanza_umbral": {
+            "A": false,
+            "B": true
+        },
+        "habilitadas": [
+            "B"
+        ],
+        "curules": {
+            "B": 2,
+            "A": 0
+        }
+    }
+}

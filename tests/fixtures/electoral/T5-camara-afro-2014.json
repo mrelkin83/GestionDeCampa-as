@@ -1,0 +1,67 @@
+{
+    "id": "T5-camara-afro-2014",
+    "fuente": "Camara de Representantes, circunscripcion afro 2014 (E-26 citado por el Consejo de Estado, Seccion Quinta): V=243495, FUNECO 62004, MIO 20712. Las listas O1..O5 modelan \"otras listas\" para cuadrar V",
+    "tipo": "oficial",
+    "entrada": {
+        "curules": 2,
+        "listas": [
+            {
+                "id": "FUNECO",
+                "nombre": "FUNECO",
+                "votos_logo": 62004,
+                "tipo": "preferente"
+            },
+            {
+                "id": "MIO",
+                "nombre": "MIO",
+                "votos_logo": 20712,
+                "tipo": "preferente"
+            },
+            {
+                "id": "O1",
+                "nombre": "O1",
+                "votos_logo": 32155,
+                "tipo": "preferente"
+            },
+            {
+                "id": "O2",
+                "nombre": "O2",
+                "votos_logo": 32155,
+                "tipo": "preferente"
+            },
+            {
+                "id": "O3",
+                "nombre": "O3",
+                "votos_logo": 32155,
+                "tipo": "preferente"
+            },
+            {
+                "id": "O4",
+                "nombre": "O4",
+                "votos_logo": 32155,
+                "tipo": "preferente"
+            },
+            {
+                "id": "O5",
+                "nombre": "O5",
+                "votos_logo": 32159,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "metodo": "cociente",
+        "votos_validos": 243495,
+        "cociente": 121747.5,
+        "umbral": 36524.25,
+        "umbral_comparacion": ">",
+        "habilitadas": [
+            "FUNECO"
+        ],
+        "curules": {
+            "FUNECO": 2,
+            "MIO": 0
+        },
+        "sorteos": []
+    }
+}

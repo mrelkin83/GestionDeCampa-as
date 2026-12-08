@@ -1,0 +1,27 @@
+{
+    "id": "T6-blanco-mayoritario",
+    "fuente": "Caso sintetico: blanco 5600 de 11000 votos validos (art. 258 par. 1)",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 7,
+        "votos_blanco": 5600,
+        "listas": [
+            {
+                "id": "A",
+                "nombre": "A",
+                "votos_logo": 3000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "B",
+                "nombre": "B",
+                "votos_logo": 2400,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "votos_validos": 11000,
+        "repeticion_blanco": true
+    }
+}

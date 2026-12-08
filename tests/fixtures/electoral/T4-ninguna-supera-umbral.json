@@ -1,0 +1,66 @@
+{
+    "id": "T4-ninguna-supera-umbral",
+    "fuente": "Caso sintetico: 3 curules y ninguna lista alcanza el umbral (200); participan todas",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 3,
+        "listas": [
+            {
+                "id": "L1",
+                "nombre": "L1",
+                "votos_logo": 190,
+                "tipo": "preferente"
+            },
+            {
+                "id": "L2",
+                "nombre": "L2",
+                "votos_logo": 190,
+                "tipo": "preferente"
+            },
+            {
+                "id": "L3",
+                "nombre": "L3",
+                "votos_logo": 180,
+                "tipo": "preferente"
+            },
+            {
+                "id": "L4",
+                "nombre": "L4",
+                "votos_logo": 170,
+                "tipo": "preferente"
+            },
+            {
+                "id": "L5",
+                "nombre": "L5",
+                "votos_logo": 160,
+                "tipo": "preferente"
+            },
+            {
+                "id": "L6",
+                "nombre": "L6",
+                "votos_logo": 160,
+                "tipo": "preferente"
+            },
+            {
+                "id": "L7",
+                "nombre": "L7",
+                "votos_logo": 150,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "votos_validos": 1200,
+        "cociente": 400,
+        "umbral": 200,
+        "ninguna_alcanza_umbral": true,
+        "cifra_repartidora": 180,
+        "curules": {
+            "L1": 1,
+            "L2": 1,
+            "L3": 1,
+            "L4": 0
+        },
+        "sorteos": []
+    }
+}

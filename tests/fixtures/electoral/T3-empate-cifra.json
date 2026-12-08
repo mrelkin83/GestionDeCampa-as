@@ -1,0 +1,51 @@
+{
+    "id": "T3-empate-cifra",
+    "fuente": "Caso sintetico: 3 curules, X 1000, Y 500, Z 500; cifra 500 con tres cocientes empatados por 2 curules",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 3,
+        "listas": [
+            {
+                "id": "X",
+                "nombre": "X",
+                "votos_logo": 1000,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Y",
+                "nombre": "Y",
+                "votos_logo": 500,
+                "tipo": "preferente"
+            },
+            {
+                "id": "Z",
+                "nombre": "Z",
+                "votos_logo": 500,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "cifra_repartidora": 500,
+        "curules": {
+            "X": 1,
+            "Y": 0,
+            "Z": 0
+        },
+        "curules_en_sorteo": {
+            "X": 1,
+            "Y": 1,
+            "Z": 1
+        },
+        "sorteos": [
+            {
+                "listas": [
+                    "X",
+                    "Y",
+                    "Z"
+                ],
+                "curules_a_sortear": 2
+            }
+        ]
+    }
+}

@@ -1,0 +1,40 @@
+{
+    "id": "L50-igual-al-umbral",
+    "fuente": "Limite exacto del umbral general (>=): N=4, V=1000, umbral 125; A tiene exactamente 125 y alcanza",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 4,
+        "listas": [
+            {
+                "id": "A",
+                "nombre": "A",
+                "votos_logo": 125,
+                "tipo": "preferente"
+            },
+            {
+                "id": "B",
+                "nombre": "B",
+                "votos_logo": 500,
+                "tipo": "preferente"
+            },
+            {
+                "id": "C",
+                "nombre": "C",
+                "votos_logo": 375,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "umbral": 125,
+        "umbral_comparacion": ">=",
+        "alcanza_umbral": {
+            "A": true
+        },
+        "habilitadas": [
+            "A",
+            "B",
+            "C"
+        ]
+    }
+}

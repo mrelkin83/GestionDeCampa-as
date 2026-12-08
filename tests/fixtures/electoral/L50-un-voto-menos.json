@@ -1,0 +1,37 @@
+{
+    "id": "L50-un-voto-menos",
+    "fuente": "Limite exacto del umbral general: A con 124 (un voto menos que 125) no alcanza",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 4,
+        "listas": [
+            {
+                "id": "A",
+                "nombre": "A",
+                "votos_logo": 124,
+                "tipo": "preferente"
+            },
+            {
+                "id": "B",
+                "nombre": "B",
+                "votos_logo": 500,
+                "tipo": "preferente"
+            },
+            {
+                "id": "C",
+                "nombre": "C",
+                "votos_logo": 376,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "alcanza_umbral": {
+            "A": false
+        },
+        "habilitadas": [
+            "B",
+            "C"
+        ]
+    }
+}

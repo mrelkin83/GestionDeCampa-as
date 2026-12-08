@@ -1,0 +1,56 @@
+{
+    "id": "S112-base-restantes",
+    "fuente": "Art. 112: 7 curules con curul del segundo; base de cociente/umbral \"restantes\" (6): umbral 916.67, D (900) fuera",
+    "tipo": "sintetico",
+    "entrada": {
+        "curules": 7,
+        "segundo_acepta_curul": true,
+        "votos_blanco": 750,
+        "listas": [
+            {
+                "id": "A",
+                "nombre": "A",
+                "votos_logo": 4200,
+                "tipo": "preferente"
+            },
+            {
+                "id": "B",
+                "nombre": "B",
+                "votos_logo": 3100,
+                "tipo": "preferente"
+            },
+            {
+                "id": "C",
+                "nombre": "C",
+                "votos_logo": 1650,
+                "tipo": "preferente"
+            },
+            {
+                "id": "D",
+                "nombre": "D",
+                "votos_logo": 900,
+                "tipo": "preferente"
+            },
+            {
+                "id": "E",
+                "nombre": "E",
+                "votos_logo": 400,
+                "tipo": "preferente"
+            }
+        ]
+    },
+    "esperado": {
+        "curules_reparto": 6,
+        "umbral": 916.6667,
+        "habilitadas": [
+            "A",
+            "B",
+            "C"
+        ],
+        "curules": {
+            "A": 3,
+            "B": 2,
+            "C": 1
+        }
+    }
+}
